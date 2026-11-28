@@ -1,11 +1,46 @@
-# <img src="docs/images/logo.svg" alt="" width="32" height="32"> 跨平台网络隐私与本机环境工具包
+<p align="center">
+  <img src="docs/images/logo.svg" alt="" width="76" height="76">
+</p>
 
-查看电脑当前的路由、DNS 和防火墙状态，生成一份可离线阅读的体检单。Windows 另有防火墙规则预览和回退工具。手机端提供配置模板和核对清单。
+<h1 align="center">跨平台网络隐私与本机环境工具包</h1>
 
-[下载 v0.4.2 ZIP](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.2/cross-platform-privacy-environment-kit-v0.4.2.zip) · [打开交互工作台](https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/) · [阅读跨端实测报告](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)
+<p align="center">
+  <b>只读体检、统一路由、Windows 防泄漏护盾、配置安全快照、干净原创实测报告与离线交互工作台——按需取用，不做黑箱。</b>
+</p>
 
-<a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="版本 v0.4.2" src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.4.2-1F2A44?style=flat-square"></a>
-<a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml"><img alt="GitHub Actions 测试状态" src="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml/badge.svg"></a>
+<p align="center">
+  <a href="#这是什么"><b>这是什么</b></a>
+  &nbsp;·&nbsp;
+  <a href="#交互式展示与配置工作台ui"><b>交互工作台</b></a>
+  &nbsp;·&nbsp;
+  <a href="#快速开始"><b>快速开始</b></a>
+  &nbsp;·&nbsp;
+  <a href="#干净版跨端实测综合报告"><b>综合报告</b></a>
+  &nbsp;·&nbsp;
+  <a href="#验证到哪一步"><b>验证边界</b></a>
+  &nbsp;·&nbsp;
+  <a href="#包内目录与模块"><b>包内目录</b></a>
+  &nbsp;·&nbsp;
+  <a href="#许可与署名"><b>许可与署名</b></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit?style=flat-square&color=1D5F8A&logo=github&logoColor=white&label=Stars"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="版本 v0.4.2" src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.4.2-1F2A44?style=flat-square"></a>
+  <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="https://img.shields.io/badge/%E7%94%9F%E6%80%81%E6%9D%A1%E7%9B%AE-30%20%E9%A1%B9-1F2A44?style=flat-square"></a>
+  <a href="#验证到哪一步"><img alt="离线单元测试" src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B-1F2A44?style=flat-square"></a>
+  <img alt="需要 Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-1F2A44?style=flat-square">
+  <a href="LICENSE"><img alt="许可 MIT" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-1F2A44?style=flat-square"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml"><img alt="GitHub Actions 测试状态" src="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml/badge.svg"></a>
+</p>
+
+<p align="center">
+  <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="https://img.shields.io/badge/%E6%89%93%E5%BC%80%E4%BA%A4%E4%BA%92%E5%B7%A5%E4%BD%9C%E5%8F%B0-1D5F8A?style=for-the-badge"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.2/cross-platform-privacy-environment-kit-v0.4.2.zip"><img alt="下载发布包（v0.4.2）" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E5%8F%91%E5%B8%83%E5%8C%85-1F2A44?style=for-the-badge"></a>
+  <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="https://img.shields.io/badge/%E5%B9%B2%E5%87%80%E7%89%88%E7%BB%BC%E5%90%88%E6%8A%A5%E5%91%8A-1F2A44?style=for-the-badge"></a>
+</p>
+
+![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 30 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
 
 ## 快速开始
 
@@ -152,10 +187,10 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 
 ## 这是什么
 
-<details>
-<summary>工具设计、平台差异与架构图</summary>
+查看电脑当前的路由、DNS 和防火墙状态，生成一份可离线阅读的体检单。Windows 另有防火墙规则预览和回退工具。手机端提供配置模板和核对清单。
 
-![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 30 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
+<details>
+<summary>工具设计与平台差异</summary>
 
 - **先预览、后变更、随时可回退** — Windows 防火墙与断网脚本均强制区分 `Preview` / `Install` / `Status` / `Remove`；断网开关检测到 DHCP 网卡但漏填 `-DhcpServer` 时直接拒绝安装，避免续租被拦锁死网络。断网开关的回退办法是 `-Action Remove` 和文档里的手工撤销命令；LAN DNS Guard 安装前另外导出一份 `.wfw` 防火墙策略备份，并在日志里记录它的 SHA-256（只记录，不比对），备份位置和导回的后果见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
 - **桌面与 Android 共用同一份生态清单、离线 UI 与 Python 对账** — Windows（v2rayN）的两份生态置顶预设与 Android（v2rayNG + 离线二维码）规则包的前 4 条：30 项生态条目、`160.79.104.0/21` 与两个 Anthropic IPv6 前缀逐项相同，也都置顶阻断 UDP/443；iOS（Shadowrocket）模板是另一种写法：本地地址直连、公网 IPv6 在隧道内拒绝、其余全部走代理，没有国内直连分流，也没有 UDP/443 阻断。macOS 与 Linux 不带路由规则。离线工作台生成的路由 JSON 在单测中与 `build_routing.py` 的输出逐项比对，断网规划器在单测中与 `build_kill_switch.py` 比对规则表。
