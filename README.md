@@ -44,6 +44,8 @@
 
 ## 快速开始
 
+本页顶部的下载按钮指向已发布的 v0.4.2。下文的配置审计、路由刷新选项和 Windows 修复随本次源码修订提供，详见[未发布改动](CHANGELOG.md#未发布)。
+
 下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
 
 **Windows · PowerShell**
@@ -84,9 +86,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Inspect-WindowsFirewal
 py -3 .\audit_client_boundary.py
 ```
 
-`environment_report.py` 已内置合并 `audit_client_boundary.py`，输出三态安全摘要（**已通过 / 存在缺口 / 未知盲区 `unknown`**）与可离线双击浏览/打印存 PDF 的 HTML 体检单；自动遮盖个人用户名、自定义网卡名与本地 MCP 命令，并核查 CLI 5 项防后台外联开关与本地 MCP 桥接数量（加 `--project-dir <项目目录>` 时把该项目的 `.mcp.json` 也算进去；配置文件读不了时记为 `unknown`，不当作 0）。关于桌面端，统一体检只报告本机是否装了 Desktop；MSIX 自动写入的防火墙放行规则要看 `Inspect-WindowsFirewall.ps1` 输出的 `MsixClaudeOutboundAllowCount`。Windows 的系统 DNS 一项要每一行列了解析器的网卡记录都设成严格的系统 DoH 自动升级才算通过，TUN 网卡、虚拟网卡、没连上的网卡和 IPv6 记录（例如系统默认的 `fec0:0:0:ffff::1` 这类占位解析器）都算在内，有一行不满足就记 `unknown`；说明里按“地址族 #接口编号”列出这些行，可以用 `Get-DnsClientServerAddress` 对照。
+`environment_report.py` 已内置合并 `audit_client_boundary.py`，输出三态安全摘要（**已通过 / 存在缺口 / 未知盲区 `unknown`**）与可离线双击浏览/打印存 PDF 的 HTML 体检单；自动遮盖个人用户名、自定义网卡名与本地 MCP 命令，并核查 CLI 5 项防后台外联开关与本地 MCP 桥接数量（加 `--project-dir <项目目录>` 时把该项目的 `.mcp.json` 也算进去；配置文件读不了时记为 `unknown`，不当作 0）。指定项目时也核对其 `.claude/settings.json` 和 `.claude/settings.local.json`。离线结果反映读到的配置，不能验证运行中的 CLI 是否信任该项目，或是否受管理员策略覆盖。关于桌面端，统一体检只报告本机是否装了 Desktop；MSIX 自动写入的防火墙放行规则要看 `Inspect-WindowsFirewall.ps1` 输出的 `MsixClaudeOutboundAllowCount`。Windows 的系统 DNS 一项要每一行列了解析器的网卡记录都设成严格的系统 DoH 自动升级才算通过，TUN 网卡、虚拟网卡、没连上的网卡和 IPv6 记录（例如系统默认的 `fec0:0:0:ffff::1` 这类占位解析器）都算在内，有一行不满足就记 `unknown`；说明里按“地址族 #接口编号”列出这些行，可以用 `Get-DnsClientServerAddress` 对照。
 
-> 体检单里没有用户名和路径，但带着宿主机的时区、UTC 偏移和区域语言，转发或公开前请留意。本仓库的 `.gitignore` 忽略根目录下的 `.html`、`env-health*.html`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
+> 体检单里没有用户名和路径，但带着宿主机的时区、UTC 偏移和区域语言，转发或公开前请留意。此修订的源码和分发 ZIP 都包含 `.gitignore`，默认忽略根目录下的 `.html`、`env-health*.html`、`env-health*.json`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
 
 </details>
 
@@ -104,10 +106,10 @@ py -3 .\build_routing.py print-doh-domains
 
 - 启用严格断网开关或要求最高出口一致性时，建议使用 [routing-claude-global.json](routing-claude-global.json)，将 `domainStrategy` 设为 `AsIs` 并把 [claude-doh-domains.txt](claude-doh-domains.txt) 绑定到远端加密 DNS。其他域名策略没有测过：选了遇到 IP 规则就先解析域名的策略（如 `IPOnDemand`）时，解析到两个 Anthropic IPv6 前缀的主机名可能在 IPv6 阻断那一条就被拦下，表现为打不开。
 - 保留国内直连分流时，建议使用 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)（30 项生态条目、IPv4 网段与 IPv6/QUIC 兜底均排在 `geosite:cn` 之前）。
-- 使用 [refresh_allowlists.py](refresh_allowlists.py) 拉取上游国内直连预览时，建议显式指定已审阅的 `--commit <40位SHA>` 及 `--expected-direct-sha256` / `--expected-cidr-sha256`。`--output-directory` 必须给，请指向仓库外面的本机目录：预览写进跑自动同步的那份克隆，会成为未跟踪的文件，下一次自动同步会因为工作区不干净停下。
+- 使用 [refresh_allowlists.py](refresh_allowlists.py) 拉取上游国内直连预览时，需要沿用生态预设时加 `--claude-ecosystem`。新目录默认生成六条通用规则。使用过生态预览的目录再次刷新时，须明确选择 `--claude-ecosystem` 或 `--generic`。建议显式指定已审阅的 `--commit <40位SHA>` 及 `--expected-direct-sha256` / `--expected-cidr-sha256`。`--output-directory` 必须给，请指向仓库外面的本机目录：预览写进跑自动同步的那份克隆，会成为未跟踪的文件，下一次自动同步会因为工作区不干净停下。
 
   ```powershell
-  py -3 .\refresh_allowlists.py --output-directory "<仓库外的本机目录>" --commit <40位SHA> --expected-direct-sha256 <64位十六进制> --expected-cidr-sha256 <64位十六进制>
+  py -3 .\refresh_allowlists.py --claude-ecosystem --output-directory "<仓库外的本机目录>" --commit <40位SHA> --expected-direct-sha256 <64位十六进制> --expected-cidr-sha256 <64位十六进制>
   ```
 
 </details>
@@ -139,7 +141,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 
 #### 4. 严格断网开关与真实 TUN 连通校验
 
-完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具包请放在个人主目录下的子文件夹，这一版放在 `C:\Program Files` 下会被拒，见该文档的已知问题）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
+完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具目录须避免给普通共享用户组写入或变更权限；此修订已纠正 `C:\Program Files` 只读执行权限的误判，详见该文档第 1 条）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -Stage normal -AsJson
@@ -177,6 +179,7 @@ py -3 .\claude_local_data.py verify "<生成的快照目录>"
 py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在的本机目录>"
 ```
 
+- 备份排除 `~/.claude.json`。默认的 `claude mcp add`（local 作用域）和 user 作用域的 MCP 配置保存在这个用户文件中。迁移时单独记录服务器名称、作用域和所需环境变量，在新设备上重新添加。项目作用域的配置保存在 `.mcp.json`，备份时可用 `--project-dir` 选取对应项目。详见 [MCP 作用域说明](https://code.claude.com/docs/en/mcp#mcp-installation-scopes)。
 - `--destination` 指向的目录要事先建好，而且只有你自己能访问；不存在时报 `The destination directory does not exist.`。`recover` 恢复到一个新目录，可以直接选放快照的那个目录，但不能选快照里面。
 - Windows 默认不支持超过 260 个字符的路径。Claude Code 按项目路径给会话目录起名，名字本来就长，再放进快照目录后可能超长，这时备份或恢复会停下并提示路径过长（快照在发布前按最终路径的长度校验过，不会出现“备份报成功、事后打不开”）。把 `--destination` 选在短一点的位置（如 `D:\cb`），或者开启长路径支持：python.org 安装程序最后一页的 “Disable path length limit”，或把注册表里的 `LongPathsEnabled` 设为 1。
 - 备份前对 `settings.json`、`settings.local.json`、`.mcp.json` 做启发式的明文密钥检查（键名、常见密钥形状、URL 里的口令、命令行参数里的密钥）；这些文件不是严格 JSON（带注释、尾逗号）时按“无法确认”拒绝。藏在 URL 路径里的令牌、写成 JSON 数字的值、`-p` 这类短参数后面的值、hook 或 statusLine 命令里用空格隔开的 `--api-key 值`、`--token 值`（值是常见密钥形状的照样能查出；`.mcp.json` 参数列表里分成两项的 `--api-key`、`值`，以及命令里的 `--token=值` 也能查出）、命令里加了引号的赋值（如 `export API_TOKEN="…"`、PowerShell 的 `$env:API_TOKEN="…"`；值是 `sk-ant-`、`ghp_` 这类常见密钥形状的除外）查不出来。下面这些不算明文密钥：权限规则里的命令名（如 `Bash(gh auth token:*)`）、`--key` 后面的文件路径、对环境变量的引用（`${变量}`、`$变量`，PowerShell 的 `$env:变量`，cmd 的 `%变量%`）、grep 或 rg 的匹配模式（`'token=|password='`、`'token=\w+'`；只看第一个字符：命令里以 `|`、`\`、`(`、`[` 开头的值一律当成匹配模式放过，真密钥以这几个字符开头时也会漏掉）、`echo 'Password: not stored here'` 这类冒号后面是几个词的提示文字（`Authorization`、`Cookie`、`X-Api-Key` 等认证请求头，以及 `-H`、`--header` 后面的请求头除外，写成一项、不带空格的 `--header=名字: 值`、`-H=名字: 值` 也算）、`--token-limit=200000`、`TOKEN_LIMIT`、`COOKIE_DOMAIN` 这类以 limit、max、count、size、length、domain 等结尾的名字。hook 或 statusLine 命令里出现“名字=一个词”“名字: 一个词”时仍可能误报：看报错列出的键路径，确认不是密钥后加 `--allow-inline-secrets`。会话记录（`history.jsonl`、`projects/`）不检查。加 `--allow-inline-secrets` 会照样备份，并列出放过了哪些文件和键名。

@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from uuid import uuid4
 
-from build_routing import LOCAL_NETWORKS
+from build_routing import LOCAL_NETWORKS, ecosystem_prefix
 from config_snapshot import SnapshotError, checked_stat, hash_regular_file, local_path, tolerate_unencodable_output
 
 
@@ -31,7 +31,7 @@ SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 MAX_BYTES = 8 * 1024 * 1024
 ITEM = re.compile(r" +-[ \t]+'([^']+)'[ \t]*")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-VERSIONED_PREVIEW = re.compile(r"routing-\d{8}T\d{12}Z-[0-9a-f]{8}\.json")
+VERSIONED_PREVIEW = re.compile(r"routing-(?P<ecosystem>ecosystem-)?\d{8}T\d{12}Z-[0-9a-f]{8}\.json")
 DIRECT = "direct"
 PROXY = "proxy"
 FAKE_NETWORKS = [ipaddress.ip_network(value) for value in ("198.18.0.0/15", "fc00::/18")]
@@ -164,11 +164,12 @@ def cidr_entries(data):
     return list(dict.fromkeys(compiled))
 
 
-def compile_rules(domains, networks):
+def compile_rules(domains, networks, *, claude_ecosystem=False):
     def rule(label, outbound, **match):
         return {"remarks": label, "outboundTag": outbound, "enabled": True, **match}
 
-    return [
+    prefix = ecosystem_prefix() if claude_ecosystem else []
+    return prefix + [
         rule("Local domains", DIRECT, domain=["geosite:private"]),
         rule("Local networks", DIRECT, ip=list(LOCAL_NETWORKS)),
         rule("External domain category", PROXY, domain=["geosite:geolocation-!cn"]),
@@ -178,7 +179,7 @@ def compile_rules(domains, networks):
     ]
 
 
-def publish_preview(directory, rules):
+def publish_preview(directory, rules, *, claude_ecosystem=False):
     raw_dir = local_path(directory)
     if os.path.lexists(raw_dir):
         checked_stat(raw_dir)
@@ -186,7 +187,8 @@ def publish_preview(directory, rules):
     checked_stat(raw_dir)
     safe_dir = local_path(raw_dir.resolve(strict=True))
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    target = safe_dir / f"routing-{timestamp}-{uuid4().hex[:8]}.json"
+    prefix = "routing-ecosystem-" if claude_ecosystem else "routing-"
+    target = safe_dir / f"{prefix}{timestamp}-{uuid4().hex[:8]}.json"
     if os.path.lexists(target):
         raise ValueError("Target preview file already exists")
     temporary = None
@@ -205,30 +207,40 @@ def publish_preview(directory, rules):
     return target
 
 
-def recently_refreshed(directory, hours):
+def preview_times(directory, *, claude_ecosystem=False):
     raw_dir = local_path(directory)
     if not raw_dir.exists():
-        return False
+        return
     checked_stat(raw_dir)
     safe_dir = local_path(raw_dir.resolve(strict=True))
-    now = time.time()
-    cutoff = now - hours * 3600
     for path in safe_dir.glob("routing-*.json"):
-        if not VERSIONED_PREVIEW.fullmatch(path.name):
+        match = VERSIONED_PREVIEW.fullmatch(path.name)
+        if not match or bool(match.group("ecosystem")) != claude_ecosystem:
             continue
         try:
             info = checked_stat(path)
         except (OSError, SnapshotError):
             continue
-        if stat.S_ISREG(info.st_mode) and cutoff <= info.st_mtime <= now + 2.0:
-            return True
-    return False
+        if stat.S_ISREG(info.st_mode):
+            yield info.st_mtime
+
+
+def recently_refreshed(directory, hours, *, claude_ecosystem=False):
+    now = time.time()
+    cutoff = now - hours * 3600
+    return any(cutoff <= mtime <= now + 2.0
+               for mtime in preview_times(directory, claude_ecosystem=claude_ecosystem))
 
 
 def main(argv=None):
     tolerate_unencodable_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-directory", type=Path, required=True)
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--claude-ecosystem", action="store_true",
+                        help="Keep the packaged ecosystem rule prefix before the expanded split rules.")
+    policy.add_argument("--generic", action="store_true",
+                        help="Explicitly select the original six-rule split preview without the ecosystem prefix.")
     parser.add_argument("--from-directory", type=Path, help="Read the two saved lists instead of fetching.")
     parser.add_argument("--commit", type=_validated_commit,
                         help="Pin an exact 40-char upstream git commit SHA instead of rolling release.")
@@ -237,10 +249,24 @@ def main(argv=None):
     parser.add_argument("--expected-cidr-sha256", type=_validated_sha256,
                         help="Require cncidr.txt to match this SHA-256 digest.")
     parser.add_argument("--max-age-hours", type=int, choices=range(1, 169), metavar="1-168",
-                        help="Skip if this directory already has a fresh versioned preview.")
+                        help="Skip a rolling upstream fetch if this mode has a fresh preview. Explicit sources and hashes are checked on every run.")
     args = parser.parse_args(argv)
     try:
-        if args.max_age_hours and recently_refreshed(args.output_directory, args.max_age_hours):
+        if not (args.generic or args.claude_ecosystem):
+            existing = preview_times(args.output_directory, claude_ecosystem=True)
+            if next(existing, None) is not None:
+                raise ValueError("This directory contains an ecosystem preview; select --claude-ecosystem or --generic")
+        policy_name = (
+            "external-first split with packaged ecosystem prefix" if args.claude_ecosystem
+            else "generic six-rule external-first split (no ecosystem prefix)"
+        )
+        print(f"Preview policy: {policy_name}. Custom client rules are not merged.")
+        requested_inputs = any((
+            args.commit, args.from_directory, args.expected_direct_sha256, args.expected_cidr_sha256,
+        ))
+        if args.max_age_hours and not requested_inputs and recently_refreshed(
+            args.output_directory, args.max_age_hours, claude_ecosystem=args.claude_ecosystem,
+        ):
             print("A recent preview already exists. No files were changed.")
             return 0
         if args.from_directory is None:
@@ -257,11 +283,15 @@ def main(argv=None):
             raise ValueError("cncidr.txt SHA-256 did not match --expected-cidr-sha256")
         domains = domain_entries(raw_domains)
         networks = cidr_entries(raw_networks)
-        target = publish_preview(args.output_directory, compile_rules(domains, networks))
+        rules = compile_rules(domains, networks, claude_ecosystem=args.claude_ecosystem)
+        target = publish_preview(args.output_directory, rules, claude_ecosystem=args.claude_ecosystem)
     except (OSError, SnapshotError, ValueError, HTTPException) as error:
         print(f"Refresh stopped: {error}. Existing previews were retained.", file=sys.stderr)
         return 1
     print(f"Preview: {target}")
+    source = ("local direct.txt and cncidr.txt" if args.from_directory is not None
+              else f"Loyalsoldier/clash-rules @ {args.commit or DEFAULT_REF}")
+    print(f"List source: {source}")
     print(f"Domains: {len(domains)}. CIDRs: {len(networks)}.")
     print(f"direct.txt SHA-256: {direct_sha}")
     print(f"cncidr.txt SHA-256: {cidr_sha}")

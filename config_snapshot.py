@@ -627,6 +627,18 @@ def _trusted_windows_system_root():
     return (os.environ.get("SystemRoot") or "").strip()
 
 
+def windows_powershell(system_root):
+    """Return the native PowerShell executable under the supplied Windows directory."""
+    root = Path(system_root)
+    powershell_path = Path("WindowsPowerShell") / "v1.0" / "powershell.exe"
+    if os.environ.get("PROCESSOR_ARCHITEW6432"):
+        # WOW64 redirects System32. Its Sysnative alias reaches 64-bit PowerShell.
+        sysnative = root / "Sysnative" / powershell_path
+        if sysnative.is_file():
+            return str(sysnative)
+    return str(root / "System32" / powershell_path)
+
+
 def ensure_v2rayn_stopped():
     if os.name != "nt":
         raise SnapshotError(
@@ -636,11 +648,10 @@ def ensure_v2rayn_stopped():
     system_root = _trusted_windows_system_root()
     if not system_root:
         raise SnapshotError("Could not locate Windows PowerShell.")
-    powershell = Path(system_root) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     quoted_names = ", ".join(f"'{name}'" for name in PROXY_PROCESS_NAMES)
     result = subprocess.run(
         [
-            str(powershell),
+            windows_powershell(system_root),
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",

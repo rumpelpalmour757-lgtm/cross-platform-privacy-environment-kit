@@ -2,7 +2,16 @@
 
 ## 未发布
 
-v0.4.2 以后合并、还没有发版的改动。这一节没有改任何 `.ps1` 脚本。
+v0.4.2 之后的修订。本节包括尚未发布的 PowerShell、Python 和打包改动。
+
+### 环境审计与备份
+
+- 修正两份 Windows 管理脚本的目录 ACL 写权限掩码，正常读取和执行授权不再触发写权限警告。LAN DNS Guard 安装前检查有效防火墙配置排除的网卡、持久和有效规则的来源；用互斥锁串行执行安装与删除，分阶段验证并明确报告回退结果。核对计划只覆盖计划列出的私网地址与 TCP/UDP 53。仍须在 Windows 本机验证真实流量。
+- Unix 和 Windows 的隧道识别支持 `Meta`、`Meta0` 等编号名称，以及 `meta_tun`、`Meta-TUN1` 等明确标识隧道的名称。探测按活动路由的接口判断，避开名称相似的物理网卡；已有的分地址族验收限制见 [Windows 说明](WINDOWS-KILL-SWITCH.md)。
+- Claude Code 配置审计按控制用途合并环境变量别名，分别报告反馈调查和 WebFetch 安全预检的配置。读取用户配置和所选项目的共享/本地配置，来源损坏或项目是否受信任会改变结论时保留未知。输出不包含服务器地址、命令或变量值。参考 [环境变量](https://code.claude.com/docs/en/env-vars) 和 [设置项](https://code.claude.com/docs/en/settings-reference)。
+- 名单刷新可用 `--claude-ecosystem` 沿用随包规则的四条前缀，或用 `--generic` 生成原有六条分流规则。新旧模式使用独立预览文件。
+- 备份扫描区分短选项 `-H` 和 `-h`。迁移说明补充了用户状态文件中 local/user 作用域的 MCP 配置。Windows 的进程停用检查和体检共用系统 PowerShell 定位，在 WOW64 中优先使用可用的 Sysnative。
+- 导出 ZIP 时保留 `.gitignore`，以便在解压目录新建 Git 仓库时自动忽略本机体检报告、日志和防火墙备份。以 `env-health` 开头的 JSON 体检报告也留在本机。
 
 ### CI 和发布流程（`.github/workflows/`、`tools/ci/`）
 
@@ -26,7 +35,7 @@ v0.4.2 以后合并、还没有发版的改动。这一节没有改任何 `.ps1`
 
 ### 升级要注意
 
-- `claude_local_data.py`、`test_claude_local_data.py` 在本机源目录维护，这次直接在仓库里改了。用自动同步的，先把这两个文件拷回源目录，否则下一次同步会把它们列为人工改动并停下（见 [AUTO-UPDATE.md](AUTO-UPDATE.md) 的“仓库里人工改过的文件”）。其余改动的文件只在仓库里维护。
+- `claude_local_data.py`、`test_claude_local_data.py` 在本机源目录维护，此前直接在仓库里改过。用自动同步的，先把这两个文件拷回源目录，否则下一次同步会把它们列为人工改动并停下（见 [AUTO-UPDATE.md](AUTO-UPDATE.md) 的“仓库里人工改过的文件”）。这次源码修订也修改了多个在本机源目录维护的 Python 和 PowerShell 文件；使用自动同步时须同步这些对应文件。
 
 ### 没有验证的
 

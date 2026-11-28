@@ -61,7 +61,7 @@ foreach ($entry in @{
 }
 $startupNamePattern = '(?i)v2rayn|clash.verge|mihomo.party|clash.party|sing.box|flclash|nekoray|hiddify|surge|tailscale'
 $installedNamePattern = '^(?i:v2rayN|Clash Verge(?: Rev)?|Clash for Windows|Mihomo Party|Clash Party|FlClash|NekoRay|Surge|Hiddify|Tailscale)(?:\s|$)'
-$tunnelPattern = '(?i)(?:^|[\s_.-])(?:u?tun\d*|wintun\d*|wireguard|tailscale|sing[-_]?box|mihomo|clash)(?:$|[\s_.-])'
+$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
 $genericInterfacePattern = '^(?i:Ethernet(?:\s+\d+)?|Wi-Fi(?:\s+\d+)?|WLAN(?:\s+\d+)?|Local Area Connection(?:\s*\*?\s*\d+)?|Loopback Pseudo-Interface\s+\d+|vEthernet\s*\(Default Switch\)|以太网(?:\s+\d+)?|无线网络连接(?:\s+\d+)?|本地连接(?:\s*\*?\s*\d+)?)$'
 
 function Add-WarningOnce {
@@ -121,10 +121,10 @@ function Protect-LocalPath {
 }
 
 function Protect-InterfaceAlias {
-    param([string]$Alias, [int]$Index)
+    param([string]$Alias, [int]$Index, [bool]$TunnelCandidate)
     if ([string]::IsNullOrWhiteSpace($Alias)) { return "<Interface#$Index>" }
     if ($Alias -match $genericInterfacePattern) { return $Alias }
-    if ($Alias -match $tunnelPattern) { return "<TunnelInterface#$Index>" }
+    if ($TunnelCandidate) { return "<TunnelInterface#$Index>" }
     return "<CustomInterface#$Index>"
 }
 
@@ -338,16 +338,20 @@ $systemProxy = Invoke-LocalProbe 'Current user system proxy' {
 
 $tunnelCandidates = @(Invoke-LocalProbe 'Tunnel adapter candidates' {
     Get-NetAdapter -IncludeHidden -ErrorAction Stop |
-        Where-Object { "$($_.Name) $($_.InterfaceDescription)" -match $tunnelPattern } |
+        Where-Object {
+            $_.HardwareInterface -eq $false -and
+            ($_.Name -match $tunnelPattern -or $_.InterfaceDescription -match $tunnelPattern)
+        } |
         ForEach-Object {
             [pscustomobject]@{
-                InterfaceLabel = Protect-InterfaceAlias ([string]$_.Name) ([int]$_.ifIndex)
+                InterfaceLabel = Protect-InterfaceAlias ([string]$_.Name) ([int]$_.ifIndex) $true
                 ifIndex        = $_.ifIndex
                 Status         = [string]$_.Status
             }
         }
 })
 
+$tunnelIndexes = @($tunnelCandidates | ForEach-Object { $_.ifIndex })
 $dns = @(Invoke-LocalProbe 'Interface DNS configuration' {
     Get-DnsClientServerAddress -ErrorAction Stop |
         ForEach-Object {
@@ -357,7 +361,7 @@ $dns = @(Invoke-LocalProbe 'Interface DNS configuration' {
             if ($family -eq '2') { $family = 'IPv4' }
             if ($family -eq '23') { $family = 'IPv6' }
             [pscustomobject]@{
-                InterfaceLabel        = Protect-InterfaceAlias ([string]$_.InterfaceAlias) ([int]$_.InterfaceIndex)
+                InterfaceLabel        = Protect-InterfaceAlias ([string]$_.InterfaceAlias) ([int]$_.InterfaceIndex) ($_.InterfaceIndex -in $tunnelIndexes)
                 InterfaceIndex        = $_.InterfaceIndex
                 Family                = $family
                 ServerCount           = $addresses.Count

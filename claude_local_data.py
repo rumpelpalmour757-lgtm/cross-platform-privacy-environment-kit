@@ -105,9 +105,9 @@ AUTH_HEADER_NAMES = {
     "x-access-token", "x-token", "private-token", "x-goog-api-key",
 }
 # Command-line options that take a "Name: value" header.
-HEADER_FLAGS = ("-h", "--header", "-header", "-headers")
+HEADER_FLAG = re.compile(r"-H|(?i:--header|-headers?)")
 # The same options written with "=" and no space: --header=Name: value, -H=Name: value.
-HEADER_FLAG_EQUALS = re.compile(r"(?:^|(?<=[\s'\"]))(-h|--header|-header|-headers)=", re.IGNORECASE)
+HEADER_FLAG_EQUALS = re.compile(r"(?:^|(?<=[\s'\"]))(" + HEADER_FLAG.pattern + r")=")
 FLAG_PATTERN = re.compile(r"^-{1,2}([A-Za-z][A-Za-z0-9_-]*)$")
 MAX_LISTED_FINDINGS = 10
 # Windows refuses longer paths unless long paths are enabled (folders: 248 characters).
@@ -214,7 +214,7 @@ def _header_has_secret(literal, match):
     # Several words after "Name:" are prose, as in echo 'Password: not stored here', unless
     # the text is the value of a header option such as curl -H.
     before = literal[:match.start(1)].rstrip(" \t'\"=").split()
-    return bool(before) and before[-1].casefold() in HEADER_FLAGS
+    return bool(before) and HEADER_FLAG.fullmatch(before[-1]) is not None
 
 
 def _string_has_secret(text):
@@ -256,7 +256,7 @@ def _find_inline_secrets(document):
                     previous = node[index - 1] if index else None
                     # An item right after -H or --header is that option's "Name: value", so it is
                     # checked as a header value even when the value has several words.
-                    after_header_flag = isinstance(previous, str) and previous.casefold() in HEADER_FLAGS
+                    after_header_flag = isinstance(previous, str) and HEADER_FLAG.fullmatch(previous) is not None
                     if _string_has_secret(item) or (after_header_flag and _string_has_secret(f"{previous} {item}")):
                         findings.append(item_path)
                     elif (

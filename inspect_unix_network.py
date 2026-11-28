@@ -23,8 +23,8 @@ TUNNEL_KINDS = {
     "ip6tnl", "ipip", "sit", "vti", "vti6", "xfrm",
 }
 TUNNEL_NAME = re.compile(
-    r"(?:(?:tun|tap|utun|ppp|wg|tailscale|ipsec)(?:\d+|[-_].+)?|"
-    r"(?:sing[-_]?box|mihomo|clash)(?:[-_].+)?)"
+    r"(?:meta(?:[-_]tun)?[0-9]*|(?:tun|tap|utun|wintun|ppp|wg|wireguard|tailscale|ipsec|"
+    r"sing[-_]?box|mihomo|clash)[0-9]*(?:[-_].+)?)"
 )
 RESOLVECTL_HEADER = re.compile(r"^(?:Global|Link \d+ \([^\n]*\)):(.*)$", re.MULTILINE)
 SPLIT_IPV4_PREFIXES = {"0.0.0.0/1", "128.0.0.0/1"}
@@ -57,7 +57,7 @@ def read_local_file(path):
 def interface_kind(name, link_kinds):
     name = name.lower()
     link_kind = link_kinds.get(name, "")
-    if link_kind in TUNNEL_KINDS or TUNNEL_NAME.fullmatch(name):
+    if link_kind in TUNNEL_KINDS:
         return "tunnel_candidate"
     if name == "lo" or name == "lo0" or link_kind == "loopback":
         return "loopback"
@@ -65,11 +65,18 @@ def interface_kind(name, link_kinds):
         r"^(?:br[0-9-]|docker|veth|vlan|vmnet|virbr)", name,
     ):
         return "virtual_or_bridge"
+    if TUNNEL_NAME.fullmatch(name):
+        return "tunnel_candidate"
     if name.startswith("wl"):
         return "wifi_candidate"
     if name.startswith(("en", "eth")):
         return "wired_or_wifi_candidate"
     return "other_or_unknown"
+
+
+def _iproute_link_down(row):
+    flags = row.get("flags", [])
+    return isinstance(flags, list) and ("linkdown" in flags or "dead" in flags)
 
 
 def _iproute_prefixes(text, allowed_destinations):
@@ -83,10 +90,14 @@ def _iproute_prefixes(text, allowed_destinations):
             continue
         candidates = [row.get("dev")]
         nexthops = row.get("nexthops", [])
-        if isinstance(nexthops, list):
-            candidates.extend(hop.get("dev") for hop in nexthops if isinstance(hop, dict))
+        eligible = row.get("type", "unicast") == "unicast" and not _iproute_link_down(row)
+        if isinstance(nexthops, list) and nexthops:
+            active_hops = [hop for hop in nexthops if isinstance(hop, dict) and not _iproute_link_down(hop)]
+            candidates.extend(hop.get("dev") for hop in active_hops)
+            if not row.get("dev") and not active_hops:
+                eligible = False
         interfaces = tuple(name for name in candidates if isinstance(name, str) and name)
-        routes.append((row.get("type", "unicast") == "unicast", interfaces))
+        routes.append((eligible, interfaces))
     return routes
 
 

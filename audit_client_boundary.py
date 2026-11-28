@@ -14,7 +14,7 @@ import stat
 # Client state files grow with per-project history; read them up to this size.
 MAX_JSON_BYTES = 32 * 1024 * 1024
 UNREAD_STATES = ("not_regular_file", "too_large", "invalid_json", "unreadable")
-FLAG_ON_VALUES = ("1", "true", "yes")
+FLAG_ON_VALUES = ("1", "true", "yes", "on")
 FLAG_OFF_VALUES = ("0", "false", "no", "off")
 
 CLI_ANTI_TELEMETRY_KEYS = (
@@ -24,6 +24,20 @@ CLI_ANTI_TELEMETRY_KEYS = (
     "DISABLE_AUTOUPDATER",
     "DISABLE_GROWTHBOOK",
 )
+
+
+# https://code.claude.com/docs/en/env-vars distinguishes presence from boolean switches.
+PRESENCE_FLAGS = {
+    "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+}
+AUDITED_ENV_KEYS = CLI_ANTI_TELEMETRY_KEYS + (
+    "DO_NOT_TRACK", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+    "CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL",
+)
+CORE_CONTROLS = ("telemetryOptOut", "errorReportingOptOut", "autoUpdatesDisabled",
+                 "featureFlagsDisabled", "nonessentialTrafficDisabled")
+MISSING = object()
+UNKNOWN = object()
 
 
 def _utc_offset_hours(now_local):
@@ -106,28 +120,46 @@ def _load_json_file(file_path):
         return None, "absent"
     except (OSError, ValueError):
         return None, "unreadable"
-    if not stat.S_ISREG(info.st_mode):
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         return None, "not_regular_file"
     if info.st_size > MAX_JSON_BYTES:
         return None, "too_large"
     try:
-        raw = Path(file_path).read_text(encoding="utf-8-sig")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(file_path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+                return None, "not_regular_file"
+            payload = stream.read(MAX_JSON_BYTES + 1)
+        if len(payload) > MAX_JSON_BYTES:
+            return None, "too_large"
+        raw = payload.decode("utf-8-sig")
     except OSError:
         return None, "unreadable"
     except UnicodeError:
         return None, "invalid_json"
     if not raw.strip():
-        return None, "read"
+        return {}, "read"
     try:
         return json.loads(raw), "read"
     except (ValueError, RecursionError):
         return None, "invalid_json"
 
 
-def _settings_env(data):
-    if isinstance(data, dict) and isinstance(data.get("env"), dict):
-        return {str(key): str(val) for key, val in data["env"].items() if val is not None}
-    return {}
+def _load_project_json(project, relative_path):
+    path = Path(project)
+    # Treat the explicitly supplied project and its .claude child as entry points, not symlink targets.
+    for component in ("", *Path(relative_path).parts[:-1]):
+        path = path / component
+        try:
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None, "absent"
+        except OSError:
+            return None, "unreadable"
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None, "not_regular_file"
+    return _load_json_file(Path(project) / relative_path)
 
 
 def _mcp_entry_count(data):
@@ -143,29 +175,73 @@ def _project_scoped_mcp_count(data):
     return sum(_mcp_entry_count(entry) for entry in projects.values())
 
 
-def _flag_enabled(value):
-    return str(value or "").strip().lower() in FLAG_ON_VALUES
-
-
-def _flag_undetermined(process_value, settings_value):
-    """True when the values read do not settle whether a switch is on.
-
-    That is a value outside the plain on/off spellings, or the process
-    environment and settings.json disagreeing: which of the two the client
-    applies last is not checked here.
-    """
-    states = set()
-    for value in (process_value, settings_value):
-        text = str(value or "").strip().lower()
-        if not text:
+def _observed_setting(layers, key, env=None):
+    """For a normal terminal launch with these settings loaded, higher files win per key."""
+    value = MISSING if env is None else env.get(key, MISSING)
+    for data, state in layers:
+        if state == "absent":
             continue
-        if text in FLAG_ON_VALUES:
-            states.add(True)
-        elif text in FLAG_OFF_VALUES:
-            states.add(False)
-        else:
-            return True
-    return len(states) > 1
+        if state != "read" or not isinstance(data, dict):
+            value = UNKNOWN
+            continue
+        entries = data if env is None else data.get("env", {})
+        if not isinstance(entries, dict):
+            value = UNKNOWN
+        elif key in entries:
+            value = entries[key]
+    return value
+
+
+def _base_url_configured(layers, env):
+    value = _observed_setting(layers, "ANTHROPIC_BASE_URL", env)
+    if value is MISSING:
+        return False
+    return bool(value.strip()) if isinstance(value, str) else None
+
+
+def _switch_state(key, value):
+    if value is MISSING or value == "":
+        return False
+    if not isinstance(value, str):
+        return None
+    if key in PRESENCE_FLAGS:
+        return True
+    if value.lower() in FLAG_ON_VALUES:
+        return True
+    if value.lower() in FLAG_OFF_VALUES:
+        return False
+    return None
+
+
+def _any_switch(*states):
+    if True in states:
+        return True
+    return None if None in states else False
+
+
+def _audit_privacy_controls(layers, env):
+    raw = {key: _observed_setting(layers, key, env) for key in AUDITED_ENV_KEYS}
+    switches = {key: _switch_state(key, value) for key, value in raw.items()}
+    bundle = switches["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]
+    telemetry = _any_switch(bundle, switches["DISABLE_TELEMETRY"], switches["DO_NOT_TRACK"])
+    feature_keys = ("CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "DISABLE_GROWTHBOOK")
+    # The two names refer to one control. The docs do not specify how opposing aliases resolve.
+    aliases = {switches[key] for key in feature_keys if raw[key] is not MISSING}
+    feature = aliases.pop() if len(aliases) == 1 else (None if aliases else False)
+    preflight = _observed_setting(layers, "skipWebFetchPreflight")
+    controls = {
+        "telemetryOptOut": telemetry,
+        "errorReportingOptOut": _any_switch(bundle, switches["DISABLE_ERROR_REPORTING"]),
+        "autoUpdatesDisabled": _any_switch(bundle, switches["DISABLE_AUTOUPDATER"]),
+        "featureFlagsDisabled": _any_switch(telemetry, feature),
+        "nonessentialTrafficDisabled": bundle,
+        "feedbackSurveyOptOutSwitch": switches["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"],
+        "surveyToOwnOtelSwitch": switches["CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL"],
+        "skipWebFetchPreflight": False if preflight is MISSING else (
+            preflight if type(preflight) is bool else None
+        ),
+    }
+    return switches, controls
 
 
 def collect_boundary_audit(system=None, home=None, env=None, now_local=None, config_dir=None, project_dir=None):
@@ -187,7 +263,28 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         cli_state_files.append(cli_dir / ".claude.json")
     cli_state_present = any(_safe_exists(path) for path in cli_state_files)
     settings_data, settings_state = _load_json_file(cli_dir / "settings.json")
-    settings_env = _settings_env(settings_data)
+    settings_layers = {"user": (settings_data, settings_state)}
+    if project_dir is not None:
+        for scope, name in (("project", "settings.json"), ("projectLocal", "settings.local.json")):
+            settings_layers[scope] = _load_project_json(project_dir, Path(".claude") / name)
+    layers = list(settings_layers.values())
+    switches, controls = _audit_privacy_controls(layers, env_map)
+    whitespace_presence = []
+    for key in sorted(PRESENCE_FLAGS):
+        value = _observed_setting(layers, key, env_map)
+        if isinstance(value, str) and value and not value.strip():
+            whitespace_presence.append(key)
+    base_url_set = _base_url_configured(layers, env_map)
+    project_comparison = None
+    if project_dir is not None:
+        user_switches, user_controls = _audit_privacy_controls(layers[:1], env_map)
+        # If loading the project changes a conclusion, the audit cannot establish it without trust evidence.
+        if user_controls != controls:
+            project_comparison = {"withProjectFiles": controls, "withoutProjectFiles": user_controls}
+        switches = {key: value if value == user_switches[key] else None for key, value in switches.items()}
+        controls = {key: value if value == user_controls[key] else None for key, value in controls.items()}
+        if base_url_set != _base_url_configured(layers[:1], env_map):
+            base_url_set = None
 
     desktop_appdata_present = False
     desktop_msix_present = False
@@ -221,7 +318,7 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         cli_mcp_count += _mcp_entry_count(data) + _project_scoped_mcp_count(data)
         cli_mcp_unreadable += int(state in UNREAD_STATES)
     if project_dir is not None:
-        data, state = _load_json_file(Path(project_dir) / ".mcp.json")
+        data, state = _load_project_json(project_dir, ".mcp.json")
         cli_mcp_count += _mcp_entry_count(data)
         cli_mcp_unreadable += int(state in UNREAD_STATES)
     local_mcp_bridges = {
@@ -235,59 +332,63 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
     }
 
     env_flags = {
-        "ANTHROPIC_BASE_URL_set": bool(
-            (env_map.get("ANTHROPIC_BASE_URL") or settings_env.get("ANTHROPIC_BASE_URL") or "").strip()
-        ),
+        "ANTHROPIC_BASE_URL_set": base_url_set,
         "CLAUDE_CONFIG_DIR_set": bool(config_override),
-        "HTTP_PROXY_set": bool((env_map.get("HTTP_PROXY") or env_map.get("http_proxy") or "").strip()),
-        "HTTPS_PROXY_set": bool((env_map.get("HTTPS_PROXY") or env_map.get("https_proxy") or "").strip()),
-        "ALL_PROXY_set": bool((env_map.get("ALL_PROXY") or env_map.get("all_proxy") or "").strip()),
-        "NO_PROXY_set": bool((env_map.get("NO_PROXY") or env_map.get("no_proxy") or "").strip()),
+        "HTTP_PROXY_set": any((env_map.get(key) or "").strip() for key in ("HTTP_PROXY", "http_proxy")),
+        "HTTPS_PROXY_set": any((env_map.get(key) or "").strip() for key in ("HTTPS_PROXY", "https_proxy")),
+        "ALL_PROXY_set": any((env_map.get(key) or "").strip() for key in ("ALL_PROXY", "all_proxy")),
+        "NO_PROXY_set": any((env_map.get(key) or "").strip() for key in ("NO_PROXY", "no_proxy")),
     }
-
-    cli_anti_telemetry = {
-        f"{key}_enabled": _flag_enabled(env_map.get(key) or settings_env.get(key))
-        for key in CLI_ANTI_TELEMETRY_KEYS
-    }
-    cli_anti_telemetry_undetermined = [
-        key for key in CLI_ANTI_TELEMETRY_KEYS
-        if _flag_undetermined(env_map.get(key), settings_env.get(key))
-    ]
 
     desktop_present = desktop_appdata_present or desktop_msix_present
-    cli_present = _safe_exists(cli_dir) or cli_state_present
+    project_settings_present = any(state != "absent" for _, state in layers[1:])
+    cli_present = _safe_exists(cli_dir) or cli_state_present or project_settings_present or settings_state != "absent"
     warnings = []
     if desktop_present:
         warnings.append(
             "Native Claude Desktop data footprint detected. Desktop reads host OS locale/timezone directly "
             "and issues cold-start network requests (Sentry, first-party events, updates) even when logged out."
         )
-    if cli_present:
+    if cli_present or any(state is not False for state in switches.values()):
         warnings.append(
-            "Local Claude Code CLI footprint detected. CLI reads host OS timezone, sends non-disableable "
-            "metadata.user_id on API requests, and reports custom ANTHROPIC_BASE_URL hostnames to GrowthBook."
+            "Static settings for an ordinary Claude Code terminal launch. Settings files override the "
+            "audit process environment. Only user settings and files directly under an explicitly supplied "
+            "project's .claude directory are inspected; project-local values override shared project values. "
+            "Workspace trust, worktree-root settings, managed policy, command-line settings, hosted launch "
+            "overrides, client version and actual traffic were not verified."
         )
+        if controls["nonessentialTrafficDisabled"] is False:
+            warnings.append("The broad nonessential-traffic opt-out is unset or off in the inspected sources.")
+        if None in controls.values():
+            warnings.append("Some privacy settings could not be determined from the inspected sources.")
+        if controls["telemetryOptOut"] is True and switches["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"] is not True:
+            warnings.append("The metrics opt-out also opts out of Anthropic-bound session surveys.")
+        if controls["skipWebFetchPreflight"] is True:
+            warnings.append("skipWebFetchPreflight disables the WebFetch hostname safety check; other requests are independent.")
+        if switches["CLAUDE_CODE_DISABLE_FEATURE_FLAGS"]:
+            warnings.append("The newer feature flag switch requires Claude Code v2.1.319 or later.")
+        if switches["DISABLE_GROWTHBOOK"]:
+            warnings.append("The legacy feature flag switch requires Claude Code v2.1.124 or later.")
+        if switches["CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL"]:
+            warnings.append(
+                "The survey-to-OTel switch can route ratings to your own collector when Anthropic-bound "
+                "survey traffic is disabled. An active collector and survey delivery were not verified."
+            )
+    if whitespace_presence:
+        warnings.append("Whitespace-only settings were observed for presence-based switches: "
+                        + ", ".join(whitespace_presence)
+                        + ". Claude Code documents any nonempty string as enabling these opt-outs.")
     if env_flags["ANTHROPIC_BASE_URL_set"]:
-        warnings.append(
-            "ANTHROPIC_BASE_URL is set in the environment. Keep host CLI sessions strictly separated from "
-            "isolated web browser profiles."
-        )
-    if cli_present and not (
-        cli_anti_telemetry["DISABLE_TELEMETRY_enabled"]
-        and cli_anti_telemetry["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC_enabled"]
-    ):
-        warnings.append(
-            "Claude CLI telemetry/non-essential traffic switches (DISABLE_TELEMETRY=1 and "
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1) are not both enabled; cold-start CLI runs "
-            "may still contact api.anthropic.com:443 even when logged out or using a custom base URL."
-        )
+        warnings.append("A custom API base URL is configured in the inspected sources. Its value is redacted.")
     if desktop_mcp_count > 0 or cli_mcp_count > 0:
         warnings.append(
             "Local MCP / host-tool bridge configuration detected. Local MCP servers run in the host OS "
             "context and may expose host clock, timezone, or local filesystem metadata into sessions; "
             "review enabled bridges when strict host isolation is required."
         )
-    unreadable_configs = desktop_mcp_unreadable + cli_mcp_unreadable
+    unreadable_configs = desktop_mcp_unreadable + cli_mcp_unreadable + sum(
+        state in UNREAD_STATES for _, state in layers[1:]
+    )
     if unreadable_configs:
         warnings.append(
             f"{unreadable_configs} local client configuration file(s) exist but could not be read "
@@ -310,12 +411,17 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         "localClientFootprints": {
             "claudeCliConfigDirPresent": _safe_exists(cli_dir),
             "claudeCliStateFilePresent": cli_state_present,
+            "claudeProjectSettingsPresent": project_settings_present,
             "claudeDesktopDataPresent": desktop_appdata_present,
             "claudeDesktopMsixPresent": desktop_msix_present,
         },
         "environmentVariableFlags": env_flags,
-        "cliAntiTelemetryFlags": cli_anti_telemetry,
-        "cliAntiTelemetryUndetermined": cli_anti_telemetry_undetermined,
+        "cliAntiTelemetryFlags": {f"{key}_enabled": state for key, state in switches.items()},
+        "cliAntiTelemetryUndetermined": [key for key, state in switches.items() if state is None],
+        "cliPrivacyControls": controls,
+        "cliWhitespacePresenceFlags": whitespace_presence,
+        "cliPrivacyProjectComparison": project_comparison,
+        "cliSettingsSources": {scope: state for scope, (_, state) in settings_layers.items()},
         "cliSettingsReadState": settings_state,
         "localMcpBridges": local_mcp_bridges,
         "boundaryNotes": warnings or [
@@ -327,7 +433,7 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config-dir", type=Path, help="Override the Claude CLI configuration directory.")
-    parser.add_argument("--project-dir", type=Path, help="Also count MCP entries in this project's .mcp.json.")
+    parser.add_argument("--project-dir", type=Path, help="Inspect the two .claude settings files and .mcp.json directly in this project.")
     args = parser.parse_args(argv)
     result = collect_boundary_audit(config_dir=args.config_dir, project_dir=args.project_dir)
     print(json.dumps(result, indent=2, ensure_ascii=True))

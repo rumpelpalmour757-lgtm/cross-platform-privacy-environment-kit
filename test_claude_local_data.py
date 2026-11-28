@@ -304,6 +304,24 @@ class ClaudeLocalDataTests(unittest.TestCase):
                 message = self.assertRefused(json.dumps(settings), "Inline API keys")
                 self.assertNotIn(fake, message)
 
+    def test_lowercase_help_flag_is_not_a_header_option(self):
+        # These topic descriptions have several words, unlike a plain-text credential.
+        topic = "X-Session-Secret: rotation and renewal"
+        self.assertBacksUp({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": f'example -h "{topic}"'},
+            {"type": "command", "command": f'example -h="{topic}"'},
+        ]}]}, "mcpServers": {"s": {"args": ["-h", topic, f"-h={topic}"]}}})
+
+        for flag in ("-H", "--hEaDeR", "-Header", "-Headers"):
+            for args in ([flag, topic], [f"{flag}={topic}"]):
+                with self.subTest(args=args):
+                    self.assertRefused(json.dumps({"mcpServers": {"s": {"args": args}}}), "mcpServers.s.args")
+
+        # A recognized Authorization header still identifies a literal, regardless of the flag.
+        self.assertRefused(json.dumps({"mcpServers": {"s": {
+            "args": ["-h", "Authorization: Basic example-only"],
+        }}}), "mcpServers.s.args")
+
     def test_inline_secret_check_reads_header_options_written_with_equals(self):
         # --header=Name: value and -H=Name: value are one argument-list item, with no space
         # after the option; they are read like the two-item form "--header", "Name: value".

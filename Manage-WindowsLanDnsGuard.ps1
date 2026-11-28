@@ -9,7 +9,8 @@ DHCP (67/68), LAN sharing, loopback, and virtual TUN adapters unaffected.
 Preview computes the rule plan natively in PowerShell without invoking external interpreters or
 changing the host. Install and Remove require an elevated local Windows console, verify that the
 script directory is not writable by shared unprivileged groups, export a firewall policy backup
-with SHA-256 hash before Install, and write a private redacted log.
+before a new Install and record its SHA-256. Install stages and verifies all four rules.
+Remove leaves unrelated rules alone and reports any remaining rules.
 #>
 [CmdletBinding()]
 param(
@@ -111,11 +112,15 @@ function New-LanDnsGuardPlan {
 
 function Assert-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Install and Remove must run from an elevated local PowerShell console.'
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Install and Remove must run from an elevated local PowerShell console.'
+        }
+        $identity.User
+    } finally {
+        $identity.Dispose()
     }
-    $identity.User
 }
 
 function Assert-UnlinkedLocalDirectory {
@@ -145,6 +150,36 @@ function Assert-UnlinkedLocalDirectory {
     $full
 }
 
+function Get-SharedWriteGrant {
+    # Which allow entries let a shared, unprivileged group change a file, or add, rename or delete
+    # files in a directory? Read and execute rights pass (for example the Users entry on
+    # C:\Program Files). Request rules in SID form to avoid localized account names.
+    param([object[]]$Rule)
+    $groupNames = @{
+        'S-1-1-0'      = 'Everyone'
+        'S-1-5-4'      = 'INTERACTIVE'
+        'S-1-5-11'     = 'Authenticated Users'
+        'S-1-5-32-545' = 'Users'
+        'S-1-5-32-546' = 'Guests'
+    }
+    # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles, WriteAttributes,
+    # Delete, ChangePermissions and TakeOwnership (0x000D0156 = 852310), plus GENERIC_ALL and
+    # GENERIC_WRITE. Write, Modify and FullControl all contain one of these bits.
+    $changeRights = [long]0x000D0156 -bor [long]0x10000000 -bor [long]0x40000000
+    @(foreach ($entry in @($Rule)) {
+        if ($null -eq $entry) { continue }
+        if ([string]$entry.AccessControlType -ne 'Allow') { continue }
+        # Inherit-only entries apply to items created later inside a directory, not to the item itself.
+        if (([int]$entry.PropagationFlags -band 2) -ne 0) { continue }
+        $sid = [string]$entry.IdentityReference
+        if (-not $groupNames.ContainsKey($sid)) { continue }
+        $rights = ([long]$entry.FileSystemRights) -band 0xFFFFFFFFL
+        if (($rights -band $changeRights) -ne 0) {
+            [pscustomobject]@{ Group = $groupNames[$sid]; Sid = $sid; Rights = [string]$entry.FileSystemRights }
+        }
+    })
+}
+
 function Assert-SafeElevatedScriptPath {
     if (-not $PSCommandPath) { return }
     $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
@@ -155,20 +190,11 @@ function Assert-SafeElevatedScriptPath {
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
     if ($drive.DriveFormat -notin @('NTFS', 'ReFS')) { return }
 
-    $sharedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-32-546')
-    $writeMask = [Security.AccessControl.FileSystemRights]::Write -bor
-        [Security.AccessControl.FileSystemRights]::Modify -bor
-        [Security.AccessControl.FileSystemRights]::FullControl -bor
-        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-        [Security.AccessControl.FileSystemRights]::TakeOwnership
     foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
         $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
-        foreach ($rule in $acl.Access) {
-            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            $sid = try { $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $null }
-            if ($sid -in $sharedSids -and (($rule.FileSystemRights -band $writeMask) -ne 0)) {
-                throw 'Move this kit into a private directory (such as your user profile or Program Files) before running elevated.'
-            }
+        $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
+            throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
         }
     }
 }
@@ -191,14 +217,26 @@ function Set-PrivateFileAcl {
 
 function Get-PolicySet {
     param([string]$Store)
-    @(Get-NetFirewallRule -PolicyStore $Store -ErrorAction Stop | Where-Object {
-        $_.Name -in $KnownNames -or $_.Group -eq $Group
+    @(Get-NetFirewallRule -PolicyStore $Store -TracePolicyStore:($Store -eq 'ActiveStore') -ErrorAction Stop | Where-Object {
+        $_.Name -like "$Group-*" -or $_.Group -eq $Group
     })
 }
 
 function Test-OwnedRule {
-    param($Rule)
+    param($Rule, [switch]$Effective)
+    if ($Effective) {
+        $source = $Rule.PSObject.Properties['PolicyStoreSourceType']
+        if ($null -eq $source -or [string]$source.Value -ne 'Local') { return $false }
+    }
     $Rule.Name -cin $KnownNames -and $Rule.Group -ceq $Group -and $Rule.Description -ceq $Owner
+}
+
+function Get-ForeignNames {
+    param($Persisted, $Active)
+    @(
+        $Persisted | Where-Object { $null -ne $_ -and -not (Test-OwnedRule $_) }
+        $Active | Where-Object { $null -ne $_ -and -not (Test-OwnedRule $_ -Effective) }
+    ) | ForEach-Object { [string]$_.Name } | Sort-Object -Unique
 }
 
 function Test-SameSet {
@@ -240,16 +278,22 @@ function Test-Any {
 }
 
 function Test-RulesMatch {
-    param($Actual, $Plan, [bool]$Enabled)
+    param($Actual, $Plan, [bool]$Enabled, [switch]$Effective)
     if (@($Actual).Count -ne @($Plan.Rules).Count) { return $false }
     foreach ($entry in $Plan.Rules) {
         $matched = @($Actual | Where-Object { $_.Name -ceq $entry.Name })
         if ($matched.Count -ne 1) { return $false }
         $rule = $matched[0]
-        if (-not (Test-OwnedRule $rule) -or [string]$rule.Direction -ne 'Outbound' -or
+        if (-not (Test-OwnedRule $rule -Effective:$Effective) -or [string]$rule.Direction -ne 'Outbound' -or
             [string]$rule.Action -ne 'Block' -or [string]$rule.Profile -ne 'Any' -or
-            (([string]$rule.Enabled -eq 'True') -ne $Enabled)) {
+            [string]$rule.Enabled -ne [string]$Enabled) {
             return $false
+        }
+        if ($Effective) {
+            $status = $rule.PSObject.Properties['EnforcementStatus']
+            if ($null -eq $status) { return $false }
+            $states = @($status.Value)
+            if ($states.Count -ne 1 -or [string]$states[0] -notin @('Full', '1')) { return $false }
         }
         $addresses = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
         $ports = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
@@ -257,6 +301,15 @@ function Test-RulesMatch {
         $types = $rule | Get-NetFirewallInterfaceTypeFilter -ErrorAction Stop
         $application = $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop
         $service = $rule | Get-NetFirewallServiceFilter -ErrorAction Stop
+        $security = @($rule | Get-NetFirewallSecurityFilter -ErrorAction Stop)
+        if ($security.Count -ne 1) { return $false }
+        $security = $security[0]
+        if (-not (Test-Any $rule.Owner) -or
+            -not (Test-Any $security.LocalUser) -or -not (Test-Any $security.RemoteUser) -or
+            -not (Test-Any $security.RemoteMachine) -or [string]$security.Authentication -ne 'NotRequired' -or
+            [string]$security.Encryption -ne 'NotRequired' -or [string]$security.OverrideBlockRules -ne 'False') {
+            return $false
+        }
         $protocol = Normalize-Protocol ([string]$ports.Protocol)
         $actualAddresses = @($addresses.RemoteAddress | ForEach-Object { Normalize-RemoteAddress $_ })
         if ($protocol -cne $entry.Protocol -or
@@ -288,6 +341,13 @@ function Get-GuardPrerequisites {
         if ([string]$firewallProfile.Enabled -ne 'True' -or [string]$firewallProfile.AllowLocalFirewallRules -eq 'False') {
             throw 'All profiles must have Windows Firewall and local rule merging enabled.'
         }
+        foreach ($disabled in @($firewallProfile.DisabledInterfaceAliases | Where-Object { $_ -and $_ -ne 'NotConfigured' })) {
+            foreach ($alias in $Plan.InterfaceAliases) {
+                if ($disabled -eq 'Any' -or $alias -like $disabled) {
+                    throw "The $($firewallProfile.Name) firewall profile excludes a selected adapter."
+                }
+            }
+        }
     }
     $allAdapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
     $physical = @($allAdapters | Where-Object { $_.HardwareInterface -eq $true })
@@ -317,6 +377,41 @@ function Remove-OwnedRules {
         }
     }
     $removed
+}
+
+function Write-GuardLog {
+    param([string]$Event, $Data)
+    if ($null -eq $logWriter -or $null -eq $logPath) { return }
+    try {
+        $logWriter.WriteLine(([ordered]@{ Utc = [DateTime]::UtcNow.ToString('o'); Event = $Event; Action = $Action; Data = $Data } |
+            ConvertTo-Json -Depth 6 -Compress))
+    } catch {
+        if ($Action -ne 'Remove') { throw }
+        $script:logPath = $null
+        [Console]::Error.WriteLine("WARNING: Remove continues with an incomplete log: $($_.Exception.Message)")
+    }
+}
+
+function Close-GuardLog {
+    param($Stream)
+    if ($null -eq $Stream) { return }
+    try {
+        $Stream.Dispose()
+    } catch {
+        if ($Action -ne 'Remove') { throw }
+        [Console]::Error.WriteLine("WARNING: Could not close the Remove log: $($_.Exception.Message)")
+    }
+}
+
+function Export-GuardBackup {
+    param([string]$BackupPath, $OperatorSid)
+    $netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
+    & $netsh advfirewall export $backupPath | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($backupPath)) {
+        throw 'Failed to export Windows Firewall backup before Install.'
+    }
+    Set-PrivateFileAcl -FilePath $backupPath -OperatorSid $operatorSid
+    (Get-FileHash -LiteralPath $BackupPath -Algorithm SHA256).Hash
 }
 
 function Resolve-TargetAliases {
@@ -351,10 +446,16 @@ if ($Action -eq 'Status') {
     $active = @(Get-PolicySet 'ActiveStore')
     $matched = $null
     $prereq = $null
+    $reason = $null
     if ($null -ne $plan) {
-        $prereq = Get-GuardPrerequisites -Plan $plan
-        $coverageOk = $AllowUncoveredPhysicalAdapters.IsPresent -or $prereq.AllActivePhysicalCovered
-        $matched = $coverageOk -and (Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true)
+        try {
+            $prereq = Get-GuardPrerequisites -Plan $plan
+            $coverageOk = $AllowUncoveredPhysicalAdapters.IsPresent -or $prereq.AllActivePhysicalCovered
+            $matched = $coverageOk -and (Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true -Effective)
+        } catch {
+            $matched = $false
+            $reason = $_.Exception.Message
+        }
     }
     [pscustomobject][ordered]@{
         ObservedAtUtc            = [DateTime]::UtcNow.ToString('o')
@@ -363,100 +464,222 @@ if ($Action -eq 'Status') {
         ActiveCount              = $active.Count
         PersistedNames           = @($persisted | ForEach-Object { $_.Name } | Sort-Object)
         ActiveNames              = @($active | ForEach-Object { $_.Name } | Sort-Object)
+        ForeignOrUnexpectedRules = @(Get-ForeignNames $persisted $active)
+        CheckError               = $reason
+        EffectiveBlockVerified   = $false
         MatchedPlan              = $matched
         AllActivePhysicalCovered = if ($null -ne $prereq) { $prereq.AllActivePhysicalCovered } else { $null }
     } | ConvertTo-Json -Depth 5
+    # Like the kill switch: exit code 2 when a plan was given and the rules do not match it.
+    if ($matched -eq $false) { exit 2 }
     exit 0
 }
 
 $operatorSid = Assert-Elevated
 Assert-SafeElevatedScriptPath
-$safeLogDir = Assert-UnlinkedLocalDirectory -Path $LogDirectory -Label 'LogDirectory'
-$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
-$logPath = Join-Path $safeLogDir "CPPEK-LanDnsGuard-$stamp.jsonl"
 
-$fileStream = [IO.File]::Open($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
-$logWriter = [IO.StreamWriter]::new($fileStream, [Text.UTF8Encoding]::new($false))
+# Install needs its private log. Remove carries on without one, so that a broken log location
+# cannot keep the rules in place.
+$logPath = $null
+$fileStream = $null
+$logWriter = $null
+$safeLogDir = $null
+$stamp = '{0}-{1}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), [Guid]::NewGuid().ToString('N')
+$mutex = $null
+$ownsMutex = $false
+$created = @()
+$creating = $null
+$exitCode = 0
 try {
-    Set-PrivateFileAcl -FilePath $logPath -OperatorSid $operatorSid
-    if ($Action -eq 'Remove') {
-        $foreign = @(Get-PolicySet 'PersistentStore' | Where-Object { -not (Test-OwnedRule $_) })
-        if ($foreign.Count -gt 0) {
-            throw 'Refusing to remove unmanaged firewall rules sharing this rule group or prefix.'
+    $mutex = [Threading.Mutex]::new($false, "Global\$Group")
+    try {
+        $ownsMutex = $mutex.WaitOne(0)
+    } catch [Threading.AbandonedMutexException] {
+        $ownsMutex = $true
+    }
+    if (-not $ownsMutex) { throw 'Another operation is already managing these rules.' }
+
+    $alreadyInstalled = $false
+    if ($Action -eq 'Install') {
+        $prereq = Get-GuardPrerequisites -Plan $plan
+        if (-not $prereq.AllActivePhysicalCovered -and -not $AllowUncoveredPhysicalAdapters) {
+            throw "At least one active physical adapter is not covered ($($prereq.OtherActivePhysicalAdapters -join ', ')). Pass -IncludeAllPhysicalAdapters or -AllowUncoveredPhysicalAdapters."
         }
-        $removed = Remove-OwnedRules -Names $KnownNames
-        $logWriter.WriteLine(([ordered]@{ Utc = [DateTime]::UtcNow.ToString('o'); Action = 'Remove'; RemovedCount = @($removed).Count } | ConvertTo-Json -Compress))
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $active = @(Get-PolicySet 'ActiveStore')
+        $foreign = @(Get-ForeignNames $persisted $active)
+        if ($foreign.Count) {
+            throw "Nothing was changed: these firewall rules share this rule group or these rule names but were not created by this script: $($foreign -join ', '). Inspect them (see WINDOWS-KILL-SWITCH.md) before installing."
+        }
+        if ($persisted.Count -or $active.Count) {
+            # Rules from an earlier Install: never deleted here, so a failed Install cannot leave the
+            # host with fewer rules than before.
+            if (-not ((Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true -Effective))) {
+                throw 'Nothing was changed: LAN DNS Guard rules are already installed but differ from this plan (other adapters, disabled, or edited). To change the adapters, run -Action Remove first, then -Action Install with the new parameters.'
+            }
+            $alreadyInstalled = $true
+        }
+    }
+
+    try {
+        $safeLogDir = Assert-UnlinkedLocalDirectory -Path $LogDirectory -Label 'LogDirectory'
+        $logPath = Join-Path $safeLogDir "CPPEK-LanDnsGuard-$stamp.jsonl"
+        $fileStream = [IO.File]::Open($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        Set-PrivateFileAcl -FilePath $logPath -OperatorSid $operatorSid
+        $logWriter = [IO.StreamWriter]::new($fileStream, [Text.UTF8Encoding]::new($false))
+        $logWriter.AutoFlush = $true
+    } catch {
+        $logProblem = $_.Exception.Message
+        if ($null -ne $fileStream) {
+            Close-GuardLog $fileStream
+            # CreateNew succeeded, but no record has been written to this attempt's log.
+            try { [IO.File]::Delete($logPath) } catch {
+                [Console]::Error.WriteLine("WARNING: Could not clean up the empty log: $($_.Exception.Message)")
+            }
+        }
+        $fileStream = $null
+        $logWriter = $null
+        if ($Action -ne 'Remove') { throw }
+        [Console]::Error.WriteLine("WARNING: No log is written for this Remove: $logProblem")
+        $logPath = $null
+    }
+    Write-GuardLog 'started' @{ PolicyGroup = $Group }
+
+    if ($Action -eq 'Remove') {
+        $removed = @(Remove-OwnedRules -Names $KnownNames)
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $active = @(Get-PolicySet 'ActiveStore')
+        $ownedLeft = @(
+            $persisted | Where-Object { Test-OwnedRule $_ }
+            $active | Where-Object { Test-OwnedRule $_ -Effective }
+        )
+        if ($ownedLeft.Count) {
+            throw "Some rules created by this kit remain visible after Remove: $($ownedLeft.Name -join ', '). Run Status and retry Remove locally."
+        }
+        # Rules left in the group, or with these names, that this script did not create exactly as
+        # listed (for example a description edited in wf.msc). They are left alone and reported.
+        $remaining = @(@($persisted) + @($active) | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
+        $result = [ordered]@{
+            Status         = if ($remaining.Count) { 'removed-other-rules-remain' } else { 'removed' }
+            Action         = 'Remove'
+            Group          = $Group
+            RemovedCount   = $removed.Count
+            RemovedNames   = $removed
+            RemainingRules = $remaining
+        }
+        if ($remaining.Count) {
+            $result.NextStep = 'Inspect the remaining rules and their policy sources with Get-NetFirewallRule -PolicyStore ActiveStore -TracePolicyStore. They may still block DNS.'
+            $exitCode = 2
+        }
+        Write-GuardLog $result.Status @{ RemovedCount = $removed.Count; RemainingCount = $remaining.Count }
+        $result.LogPath = $logPath
+        [pscustomobject]$result | ConvertTo-Json -Depth 4
+    } elseif ($alreadyInstalled) {
+        Write-GuardLog 'already-installed' @{ InterfaceCount = @($plan.InterfaceAliases).Count; RuleCount = @($plan.Rules).Count }
         [pscustomobject][ordered]@{
-            Action       = 'Remove'
-            Group        = $Group
-            RemovedCount = @($removed).Count
-            RemovedNames = @($removed)
-            LogPath      = $logPath
+            Status         = 'already-installed'
+            Action         = 'Install'
+            Group          = $Group
+            InterfaceCount = @($plan.InterfaceAliases).Count
+            RuleCount      = @($plan.Rules).Count
+            LogPath        = $logPath
+            Verified       = $true
+            EffectiveBlockVerified = $false
         } | ConvertTo-Json -Depth 4
-        exit 0
-    }
+    } else {
+        $backupPath = Join-Path $safeLogDir "CPPEK-LanDnsGuard-before-$stamp.wfw"
+        $backupHash = Export-GuardBackup $backupPath $operatorSid
+        Write-GuardLog 'backup' @{ BackupSha256 = $backupHash }
 
-    $prereq = Get-GuardPrerequisites -Plan $plan
-    if (-not $prereq.AllActivePhysicalCovered -and -not $AllowUncoveredPhysicalAdapters) {
-        throw 'At least one active physical adapter is not covered. Pass -IncludeAllPhysicalAdapters or -AllowUncoveredPhysicalAdapters.'
-    }
-    $foreign = @(Get-PolicySet 'PersistentStore' | Where-Object { -not (Test-OwnedRule $_) })
-    if ($foreign.Count -gt 0) {
-        throw 'Refusing to overwrite unmanaged firewall rules sharing this rule group or prefix.'
-    }
+        # Stage all four rules disabled, check them, then enable them together.
+        foreach ($entry in $plan.Rules) {
+            $creating = $entry.Name
+            New-NetFirewallRule -PolicyStore PersistentStore `
+                -Name $entry.Name `
+                -DisplayName $entry.Name `
+                -Group $Group `
+                -Description $Owner `
+                -Direction Outbound `
+                -Action Block `
+                -Enabled False `
+                -Profile Any `
+                -InterfaceAlias $plan.InterfaceAliases `
+                -Protocol $entry.Protocol `
+                -RemotePort $entry.RemotePorts `
+                -RemoteAddress $entry.RemoteAddresses `
+                -ErrorAction Stop | Out-Null
+            $created += $entry.Name
+            $creating = $null
+        }
+        if (-not (Test-RulesMatch @(Get-PolicySet 'PersistentStore') $plan $false)) {
+            throw 'The staged firewall rules differ from the plan.'
+        }
+        Write-GuardLog 'staged' @{ RuleNames = $created; Enabled = $false }
+        Enable-NetFirewallRule -PolicyStore PersistentStore -Name $created -ErrorAction Stop | Out-Null
 
-    $backupPath = Join-Path $safeLogDir "CPPEK-LanDnsGuard-before-$stamp.wfw"
-    $netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
-    & $netsh advfirewall export $backupPath | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($backupPath)) {
-        throw 'Failed to export Windows Firewall backup before Install.'
+        $prereq = Get-GuardPrerequisites -Plan $plan
+        if (-not $prereq.AllActivePhysicalCovered -and -not $AllowUncoveredPhysicalAdapters) {
+            throw 'An active physical adapter is no longer covered.'
+        }
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $active = @(Get-PolicySet 'ActiveStore')
+        if (-not (Test-RulesMatch $persisted $plan $true) -or -not (Test-RulesMatch $active $plan $true -Effective)) {
+            throw 'Verification after enabling the rules failed.'
+        }
+        Write-GuardLog 'installed' @{
+            InterfaceCount = @($plan.InterfaceAliases).Count
+            RuleCount      = @($plan.Rules).Count
+            BackupSha256   = $backupHash
+        }
+        [pscustomobject][ordered]@{
+            Status         = 'installed'
+            Action         = 'Install'
+            Group          = $Group
+            InterfaceCount = @($plan.InterfaceAliases).Count
+            RuleCount      = @($plan.Rules).Count
+            BackupPath     = $backupPath
+            BackupSha256   = $backupHash
+            LogPath        = $logPath
+            Verified       = $true
+            EffectiveBlockVerified = $false
+        } | ConvertTo-Json -Depth 4
     }
-    Set-PrivateFileAcl -FilePath $backupPath -OperatorSid $operatorSid
-    $backupHash = (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash
-
-    [void](Remove-OwnedRules -Names $KnownNames)
-    foreach ($entry in $plan.Rules) {
-        New-NetFirewallRule -PolicyStore PersistentStore `
-            -Name $entry.Name `
-            -DisplayName $entry.Name `
-            -Group $Group `
-            -Description $Owner `
-            -Direction Outbound `
-            -Action Block `
-            -Enabled True `
-            -Profile Any `
-            -InterfaceAlias $plan.InterfaceAliases `
-            -Protocol $entry.Protocol `
-            -RemotePort $entry.RemotePorts `
-            -RemoteAddress $entry.RemoteAddresses `
-            -ErrorAction Stop | Out-Null
+} catch {
+    $original = $_
+    $rollback = $null
+    if ($created.Count) {
+        # Take away what this attempt added before reporting the error.
+        try {
+            [void](Remove-OwnedRules -Names $created)
+            $left = @(
+                Get-PolicySet 'PersistentStore' | Where-Object { $_.Name -cin $created -and (Test-OwnedRule $_) }
+                Get-PolicySet 'ActiveStore' | Where-Object { $_.Name -cin $created -and (Test-OwnedRule $_ -Effective) }
+            )
+            if ($left.Count) { throw 'Some rules created by this attempt remain visible.' }
+            $rollback = 'completed'
+        } catch {
+            $rollback = 'incomplete-run-Remove-locally'
+        }
     }
-
-    $persisted = @(Get-PolicySet 'PersistentStore')
-    $active = @(Get-PolicySet 'ActiveStore')
-    if (-not (Test-RulesMatch $persisted $plan $true) -or -not (Test-RulesMatch $active $plan $true)) {
-        [void](Remove-OwnedRules -Names $KnownNames)
-        throw 'Verification after Install failed; newly added rules were rolled back.'
+    try {
+        Write-GuardLog 'failed' @{ Rollback = $rollback; UnconfirmedRuleName = $creating; ErrorType = $original.Exception.GetType().Name }
+    } catch {
+        # Report the log path and rollback finding even if the log disk failed.
     }
-
-    $logWriter.WriteLine(([ordered]@{
-        Utc            = [DateTime]::UtcNow.ToString('o')
-        Action         = 'Install'
-        InterfaceCount = @($plan.InterfaceAliases).Count
-        RuleCount      = @($plan.Rules).Count
-        BackupSha256   = $backupHash
-    } | ConvertTo-Json -Compress))
-
-    [pscustomobject][ordered]@{
-        Action         = 'Install'
-        Group          = $Group
-        InterfaceCount = @($plan.InterfaceAliases).Count
-        RuleCount      = @($plan.Rules).Count
-        BackupPath     = $backupPath
-        BackupSha256   = $backupHash
-        LogPath        = $logPath
-        Verified       = $true
-    } | ConvertTo-Json -Depth 4
+    $logText = if ($logPath) { $logPath } else { 'none' }
+    $uncertain = ''
+    if ($null -ne $creating) {
+        # A failed New call may have created a rule, or another writer may have taken the name.
+        # Ownership cannot be attributed to this attempt by its static description alone.
+        $uncertain = " Creation of '$creating' was not confirmed. That name was left alone. Inspect Status."
+    }
+    if ($null -ne $rollback) {
+        throw "$($original.Exception.Message) Rollback of the rules added by this attempt: $rollback (Install only adds rules when none exist, so no earlier rules were removed).$uncertain Log: $logText"
+    }
+    throw "$($original.Exception.Message)$uncertain Log: $logText"
 } finally {
-    $logWriter.Dispose()
+    if ($ownsMutex) { $mutex.ReleaseMutex() }
+    if ($null -ne $mutex) { $mutex.Dispose() }
+    if ($null -ne $logWriter) { Close-GuardLog $logWriter } else { Close-GuardLog $fileStream }
 }
+exit $exitCode

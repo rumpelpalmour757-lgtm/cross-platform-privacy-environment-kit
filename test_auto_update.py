@@ -660,10 +660,31 @@ class NewFileTests(SandboxTestCase):
                 self.assertIn(reason, output)
                 self.assertFalse((box.repo / name).exists())
 
+    def test_allow_new_cannot_publish_named_json_reports_even_with_a_gitignore_exception(self):
+        box = self.box
+        # A checkout may have a local exception to the default ignore policy.
+        box.commit_by_hand(".gitignore", box.read(".gitignore") + "\n!env-health*.json\n")
+        config = "mobile/public-rules.json"
+        report = "mobile/env-health-office.json"
+        for name in (config, report):
+            write(box.source / name, "{}\n")
+        before = box.head()
+        code, output = box.update("--allow-new", config, "--allow-new", report)
+        self.assertEqual(code, 2, output)
+        self.assertIn("never synced", output)
+        self.assertEqual(before, box.head())
+        self.assertFalse((box.repo / report).exists())
+
+        code, output = box.update("--allow-new", config)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(box.git("show", "--name-only", "--format=", "HEAD"), config)
+        self.assertFalse((box.repo / report).exists())
+
     def test_local_tool_output_is_never_copied(self):
         box = self.box
         local_output = [
-            "env-health.html", "mobile/env-health.html", "evidence/routes.json", "evidence/dns.txt",
+            "env-health.html", "mobile/env-health.html", "env-health.json", "mobile/env-health-today.json",
+            "evidence/routes.json", "evidence/dns.txt",
             "CPPEK-LanDnsGuard-before-20260105.wfw", "CPPEK-KillSwitch-20260105.jsonl",
             "notes/scratch.bak", ".DS_Store", ".vscode/settings.json", ".venv/pyvenv.cfg", ".env",
             "guiConfigs/guiNConfig.json", "sources/article.md", "research-reports/a.md",
@@ -680,7 +701,8 @@ class NewFileTests(SandboxTestCase):
 
     def test_gitignore_keeps_local_output_out_and_kit_files_in(self):
         box = self.box
-        ignored = ["env-health.html", "report.html", "mobile/env-health.html", "evidence/routes.json",
+        ignored = ["env-health.html", "report.html", "mobile/env-health.html", "env-health.json",
+                   "mobile/env-health-today.json", "evidence/routes.json",
                    "a.wfw", "logs/a.jsonl", ".env", ".venv/x", ".vscode/x", ".claude/x", ".DS_Store",
                    "x.bak", "guiConfigs/x", "guiNConfig.json", "sources/x.md", "docs/research-reports/x.md",
                    "THIRD-PARTY-NOTICE.md"]

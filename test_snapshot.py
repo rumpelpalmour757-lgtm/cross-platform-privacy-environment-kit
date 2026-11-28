@@ -385,6 +385,35 @@ class ConfigSnapshotTests(unittest.TestCase):
         for name in ("v2rayN", "xray", "sing-box", "v2ray", "mihomo", "hysteria2", "tuic-client", "naive"):
             self.assertIn(f"'{name}'", arguments[-1])
 
+    def test_restore_process_check_uses_native_windows_powershell(self):
+        relative_exe = Path("WindowsPowerShell") / "v1.0" / "powershell.exe"
+        sysnative_exe = self.root / "Sysnative" / relative_exe
+        sysnative_exe.parent.mkdir(parents=True)
+        for wow64, available, expected in (
+            (True, False, "System32"), (True, True, "Sysnative"), (False, True, "System32")
+        ):
+            env = {"SystemRoot": str(self.root)}
+            if wow64:
+                env["PROCESSOR_ARCHITEW6432"] = "AMD64"
+            if available:
+                sysnative_exe.touch()
+            else:
+                sysnative_exe.unlink(missing_ok=True)
+            windows = SimpleNamespace(name="nt", environ=env)
+            with (
+                self.subTest(wow64=wow64, available=available),
+                patch.object(snapshots, "os", windows),
+                patch.object(snapshots.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=b"0")) as run,
+            ):
+                snapshots.ensure_v2rayn_stopped()
+                self.assertEqual(run.call_args.args[0][0], str(self.root / expected / relative_exe))
+
+    def test_non_windows_restore_process_check_stops_before_launch(self):
+        with patch.object(snapshots, "os", SimpleNamespace(name="posix")), patch.object(snapshots.subprocess, "run") as run:
+            with self.assertRaisesRegex(snapshots.SnapshotError, "requires Windows"):
+                snapshots.ensure_v2rayn_stopped()
+            run.assert_not_called()
+
     def test_restore_promotes_verified_copy_and_preserves_previous(self):
         path = self.create()
         self.marker.write_text("current", encoding="utf-8")

@@ -66,6 +66,49 @@ class RefreshTests(unittest.TestCase):
         ])
         self.assertEqual(rules[-1]["port"], "0-65535")
 
+    def test_ecosystem_refresh_preserves_packaged_prefix_and_expanded_lists(self):
+        preset = Path(__file__).with_name("routing-claude-ecosystem.json")
+        packaged = json.loads(preset.read_text(encoding="utf-8"))
+        domains = domain_entries(DOMAINS)
+        networks = cidr_entries(NETWORKS)
+        generic = compile_rules(domains, networks)
+        combined = compile_rules(domains, networks, claude_ecosystem=True)
+        self.assertEqual(combined[:4], packaged[:4])
+        self.assertEqual(combined[4:], generic)
+        self.assertEqual(generic[3]["domain"], domains)
+        self.assertEqual(generic[4]["ip"], networks)
+
+    def test_switching_preview_policy_requires_a_choice_and_keeps_previous_files(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors:
+            args = ["--output-directory", folder, "--max-age-hours", "24"]
+            root = Path(folder)
+            with patch("refresh_allowlists.read_payload", side_effect=[DOMAINS, NETWORKS]):
+                self.assertEqual(main(args), 0)
+            generic, = root.glob("routing-*.json")
+            original = generic.read_bytes()
+            with patch("refresh_allowlists.read_payload", side_effect=[DOMAINS, NETWORKS]):
+                self.assertEqual(main(args + ["--claude-ecosystem"]), 0)
+            ecosystem, = root.glob("routing-ecosystem-*.json")
+            self.assertEqual(len(json.loads(ecosystem.read_bytes())), 10)
+            self.assertEqual(generic.read_bytes(), original)
+            with patch("refresh_allowlists.read_payload", side_effect=AssertionError("unexpected fetch")):
+                self.assertEqual(main(args), 1)
+                self.assertIn("--claude-ecosystem or --generic", errors.getvalue())
+                self.assertEqual(main(args + ["--claude-ecosystem"]), 0)
+                self.assertEqual(main(args + ["--generic"]), 0)
+            self.assertEqual(set(root.iterdir()), {generic, ecosystem})
+            self.assertIn("generic six-rule", output.getvalue())
+            self.assertIn("with packaged ecosystem prefix", output.getvalue())
+
+    def test_cached_preview_does_not_skip_an_explicit_hash_check(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            args = ["--output-directory", folder, "--max-age-hours", "24"]
+            with patch("refresh_allowlists.read_payload", side_effect=[DOMAINS, NETWORKS]):
+                self.assertEqual(main(args), 0)
+            with patch("refresh_allowlists.read_payload", side_effect=[DOMAINS, NETWORKS]):
+                self.assertEqual(main(args + ["--expected-cidr-sha256", "0" * 64]), 1)
+            self.assertEqual(len(list(Path(folder).iterdir())), 1)
+
     def test_blocks_http_downgrade_and_cross_host_redirects(self):
         handler = _StrictHttpsRedirectHandler()
         req = Request("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt")
