@@ -65,21 +65,24 @@ ANTHROPIC_IPV4_CIDRS = [
 ]
 
 
+def ecosystem_prefix():
+    """The ordered prefix shared by the packaged templates and refreshed previews."""
+    rules = [
+        {"remarks": "Block QUIC UDP 443", "network": "udp", "port": "443", "outboundTag": "block"},
+        {"remarks": "Block Anthropic IPv6 (502 guard)", "ip": list(ANTHROPIC_IPV6_BLOCK), "outboundTag": "block"},
+        {"remarks": "Claude and peripheral ecosystem", "domain": list(CLAUDE_ECOSYSTEM_DOMAINS), "outboundTag": "proxy"},
+        {"remarks": "Anthropic IPv4 CIDR", "ip": list(ANTHROPIC_IPV4_CIDRS), "outboundTag": "proxy"},
+    ]
+    return [dict(rule, enabled=True) for rule in rules]
+
+
 def build_rules(external_first_xray=False, global_proxy=False, claude_ecosystem=False):
     if external_first_xray and global_proxy:
         raise ValueError("Choose either --external-first-xray or --global-proxy, not both.")
-    rules = []
-    if claude_ecosystem:
-        rules.extend([
-            {"remarks": "Block QUIC UDP 443", "network": "udp", "port": "443", "outboundTag": "block"},
-            {"remarks": "Block Anthropic IPv6 (502 guard)", "ip": list(ANTHROPIC_IPV6_BLOCK), "outboundTag": "block"},
-            {"remarks": "Claude and peripheral ecosystem", "domain": list(CLAUDE_ECOSYSTEM_DOMAINS), "outboundTag": "proxy"},
-            {"remarks": "Anthropic IPv4 CIDR", "ip": list(ANTHROPIC_IPV4_CIDRS), "outboundTag": "proxy"},
-        ])
-    rules.extend([
+    rules = [
         {"remarks": "Local domains", "domain": ["geosite:private"], "outboundTag": "direct"},
         {"remarks": "Local address ranges", "ip": list(LOCAL_NETWORKS), "outboundTag": "direct"},
-    ])
+    ]
     if not global_proxy:
         if external_first_xray:
             rules.append({
@@ -92,7 +95,8 @@ def build_rules(external_first_xray=False, global_proxy=False, claude_ecosystem=
             {"remarks": "Domestic IP ranges", "ip": ["geoip:cn"], "outboundTag": "direct"},
         ])
     rules.append({"remarks": "Remaining traffic", "port": "0-65535", "outboundTag": "proxy"})
-    return [dict(rule, enabled=True) for rule in rules]
+    prefix = ecosystem_prefix() if claude_ecosystem else []
+    return prefix + [dict(rule, enabled=True) for rule in rules]
 
 
 def validate_rules(rules, external_first_xray=False, global_proxy=False, claude_ecosystem=False):

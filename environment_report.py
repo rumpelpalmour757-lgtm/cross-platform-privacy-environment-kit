@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 import audit_client_boundary
-from config_snapshot import SnapshotError, checked_stat
+from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,7 +38,7 @@ CHECK_LABELS_ZH = {
     "system_dns_observations": "系统 DNS 与加密传输观测",
     "firewall_and_fail_closed": "防火墙默认出站与断线兜底",
     "host_client_boundary": "宿主机原生客户端边界",
-    "cli_anti_telemetry_switches": "CLI 5 项防后台外联开关",
+    "cli_anti_telemetry_switches": "CLI 隐私和后台请求配置",
     "local_mcp_host_bridges": "本地 MCP 与宿主机桥接工具",
     "claude_local_data_audit": "本地 Claude 数据脱敏盘点",
     "exit_ip_reputation": "出口 IP 历史信誉与代理库标记",
@@ -55,17 +55,6 @@ def _decode_json_bytes(raw):
     except UnicodeDecodeError:
         encoding = locale.getpreferredencoding(False) or "utf-8"
         return raw.decode(encoding)
-
-
-def _windows_powershell(system_root):
-    root = Path(system_root)
-    powershell_path = Path("WindowsPowerShell") / "v1.0" / "powershell.exe"
-    if os.environ.get("PROCESSOR_ARCHITEW6432"):
-        # Sysnative is Windows' native system directory alias for WOW64 processes.
-        sysnative = root / "Sysnative" / powershell_path
-        if sysnative.is_file():
-            return str(sysnative)
-    return str(root / "System32" / powershell_path)
 
 
 def _ensure_unlinked_script(script_path):
@@ -576,6 +565,63 @@ def _evaluate_firewall_check(platform_name, network_data):
     )
 
 
+CLI_FOOTPRINTS = ("claudeCliConfigDirPresent", "claudeCliStateFilePresent")
+DESKTOP_FOOTPRINTS = ("claudeDesktopDataPresent", "claudeDesktopMsixPresent")
+
+
+def _footprint_state(footprints, keys):
+    """Known present if either path exists, known absent only if both were observed absent."""
+    if any(footprints.get(key) is True for key in keys):
+        return True
+    if all(footprints.get(key) is False for key in keys):
+        return False
+    return None
+
+
+def _privacy_check(boundary, has_cli):
+    controls = boundary.get("cliPrivacyControls")
+    unread = _is_unread_state(boundary.get("cliSettingsReadState"))
+    flags = boundary.get("cliAntiTelemetryFlags")
+    project_present = (boundary.get("localClientFootprints") or {}).get("claudeProjectSettingsPresent") is True
+    if (has_cli is False and not project_present and not unread and isinstance(flags, dict)
+            and all(value is False for value in flags.values()) and not boundary.get("cliAntiTelemetryUndetermined")
+            and (controls is None or (isinstance(controls, dict) and
+                 all(controls.get(key) is False for key in audit_client_boundary.CORE_CONTROLS)))):
+        status, detail = "pass", "No Claude CLI footprint or enabled switch observed in the inspected locations."
+    elif isinstance(controls, dict):
+        unknown = [key for key in audit_client_boundary.CORE_CONTROLS if type(controls.get(key)) is not bool]
+        gaps = [key for key in audit_client_boundary.CORE_CONTROLS if controls.get(key) is False]
+        if unknown:
+            status, detail = "unknown", "Configuration undetermined for: " + ", ".join(unknown) + "."
+        elif has_cli is False and not project_present and boundary.get("cliAntiTelemetryUndetermined"):
+            status, detail = "unknown", "The inspected environment contains undetermined switch values."
+        elif gaps:
+            status, detail = "gap", "Opt-outs not configured for: " + ", ".join(gaps) + "."
+        else:
+            status, detail = "pass", "The inspected sources configure the metrics, error, update, feature-flag and broad nonessential-traffic opt-outs."
+        if boundary.get("cliWhitespacePresenceFlags"):
+            detail += " A presence-based switch contained only whitespace; Claude Code treats any nonempty value as set."
+        detail += " Static evidence for an ordinary terminal launch; traffic, client version and managed or session overrides were not verified."
+    else:
+        # Earlier reports carry individual switches but no per-purpose or project evidence.
+        flags = boundary.get("cliAntiTelemetryFlags") or {}
+        keys = audit_client_boundary.CLI_ANTI_TELEMETRY_KEYS
+        undetermined = [key for key in keys if key in (boundary.get("cliAntiTelemetryUndetermined") or [])]
+        if unread:
+            status = "unknown"
+            detail = f"Claude CLI settings.json could not be read ({_read_state_text(boundary['cliSettingsReadState'])})."
+        elif undetermined:
+            status, detail = "unknown", "Switch state could not be determined for: " + ", ".join(undetermined) + "."
+        elif any(flags.get(f"{key}_enabled") is False for key in keys):
+            status, detail = "gap", "One or more legacy switch observations were off."
+        elif all(flags.get(f"{key}_enabled") is True for key in keys):
+            status, detail = "pass", "The older audit recorded all five legacy switches as enabled."
+        else:
+            status, detail = "unknown", "The saved audit lacks a complete set of legacy switch observations."
+    return _make_check("cli_anti_telemetry_switches", "client_boundary",
+                       "Claude Code privacy and background request settings", status, "static_config", detail)
+
+
 def build_tri_state_summary(report):
     platform_name = report.get("platform") or "unknown"
     network = report.get("network") if isinstance(report.get("network"), dict) else {}
@@ -632,7 +678,7 @@ def build_tri_state_summary(report):
         checks.append(_make_check(
             "cli_anti_telemetry_switches",
             "client_boundary",
-            "Claude CLI 5 anti-telemetry switches",
+            "Claude Code privacy and background request settings",
             "unknown",
             "static_config",
             f"Client boundary audit unavailable ({reason}).",
@@ -647,12 +693,8 @@ def build_tri_state_summary(report):
         ))
     else:
         footprints = boundary_data.get("localClientFootprints") or {}
-        has_desktop = bool(
-            footprints.get("claudeDesktopDataPresent") or footprints.get("claudeDesktopMsixPresent")
-        )
-        has_cli = bool(
-            footprints.get("claudeCliConfigDirPresent") or footprints.get("claudeCliStateFilePresent")
-        )
+        has_desktop = _footprint_state(footprints, DESKTOP_FOOTPRINTS)
+        has_cli = _footprint_state(footprints, CLI_FOOTPRINTS)
         if has_desktop or has_cli:
             present_parts = []
             if has_desktop:
@@ -673,75 +715,13 @@ def build_tri_state_summary(report):
                 "host_client_boundary",
                 "client_boundary",
                 "Host native client boundary",
-                "pass",
+                "pass" if has_cli is False and has_desktop is False else "unknown",
                 "static_config",
-                "No native Claude Desktop or CLI data footprint detected in default host locations.",
+                "No native Claude Desktop or CLI data footprint detected in inspected host locations."
+                if has_cli is False and has_desktop is False else "Native client footprint observations are incomplete.",
             ))
 
-        flags = boundary_data.get("cliAntiTelemetryFlags") or {}
-        if not has_cli:
-            checks.append(_make_check(
-                "cli_anti_telemetry_switches",
-                "client_boundary",
-                "Claude CLI 5 anti-telemetry switches",
-                "pass",
-                "static_config",
-                "No local Claude CLI footprint detected; CLI anti-telemetry switches are not required.",
-            ))
-        else:
-            disabled_flags = [
-                key[:-8] if key.endswith("_enabled") else key
-                for key, enabled in flags.items()
-                if not enabled
-            ]
-            settings_state = boundary_data.get("cliSettingsReadState")
-            undetermined = boundary_data.get("cliAntiTelemetryUndetermined")
-            undetermined = [str(name) for name in undetermined] if isinstance(undetermined, list) else []
-            if _is_unread_state(settings_state):
-                not_enabled = [name for name in disabled_flags if name not in undetermined]
-                undetermined_note = (
-                    f" Values not recognized as on or off: {', '.join(undetermined)}." if undetermined else ""
-                )
-                checks.append(_make_check(
-                    "cli_anti_telemetry_switches",
-                    "client_boundary",
-                    "Claude CLI 5 anti-telemetry switches",
-                    "unknown",
-                    "static_config",
-                    f"Claude CLI settings.json exists but could not be read ({_read_state_text(settings_state)}), "
-                    "so switch values set there were not evaluated. Not enabled through the process "
-                    f"environment: {', '.join(not_enabled) or 'none'}.{undetermined_note}",
-                ))
-            elif undetermined:
-                checks.append(_make_check(
-                    "cli_anti_telemetry_switches",
-                    "client_boundary",
-                    "Claude CLI 5 anti-telemetry switches",
-                    "unknown",
-                    "static_config",
-                    f"Switch state could not be determined for: {', '.join(undetermined)} (the process environment "
-                    "and settings.json disagree, and which one the client applies was not verified, or a value "
-                    "is not one of 1/true/yes or 0/false/no/off).",
-                ))
-            elif flags and not disabled_flags:
-                checks.append(_make_check(
-                    "cli_anti_telemetry_switches",
-                    "client_boundary",
-                    "Claude CLI 5 anti-telemetry switches",
-                    "pass",
-                    "static_config",
-                    "All 5 CLI anti-telemetry and non-essential traffic switches are enabled.",
-                ))
-            else:
-                missing_list = ", ".join(disabled_flags) if disabled_flags else "unverified"
-                checks.append(_make_check(
-                    "cli_anti_telemetry_switches",
-                    "client_boundary",
-                    "Claude CLI 5 anti-telemetry switches",
-                    "gap",
-                    "static_config",
-                    f"Local Claude CLI detected with disabled anti-telemetry switch(es): {missing_list}.",
-                ))
+        checks.append(_privacy_check(boundary_data, has_cli))
 
         mcp = boundary_data.get("localMcpBridges")
         if not isinstance(mcp, dict):
@@ -891,7 +871,7 @@ def build_report(system, config_dir=None, project_dir=None, evidence_directory=N
             report["network"] = {"status": "unavailable", "reason": "collector-script-invalid"}
         else:
             command = [
-                _windows_powershell(system_root),
+                windows_powershell(system_root),
                 "-NoLogo",
                 "-NoProfile",
                 "-NonInteractive",
@@ -964,10 +944,11 @@ def render_html_report(report):
 
     undetermined_flags = boundary.get("cliAntiTelemetryUndetermined")
     undetermined_flags = set(undetermined_flags) if isinstance(undetermined_flags, list) else set()
+    legacy_unread = "cliPrivacyControls" not in boundary and _is_unread_state(boundary.get("cliSettingsReadState"))
     flag_chips = []
     for key, enabled in anti_flags.items():
         short_key = key[:-8] if key.endswith("_enabled") else key
-        if short_key in undetermined_flags:
+        if short_key in undetermined_flags or type(enabled) is not bool or legacy_unread:
             cls, state_txt = "pill-unknown", "未确定"
         else:
             cls = "pill-pass" if enabled else "pill-gap"
@@ -977,7 +958,24 @@ def render_html_report(report):
         )
     flags_html = " ".join(flag_chips) if flag_chips else "<span class=\"muted\">未采集</span>"
     if _is_unread_state(boundary.get("cliSettingsReadState")):
-        flags_html += "<div class=\"muted\">settings.json 未能读取，以上仅反映进程环境变量。</div>"
+        flags_html += '<div class="muted">用户 settings.json 未能读取。</div>'
+    controls = boundary.get("cliPrivacyControls")
+    if isinstance(controls, dict):
+        labels = {
+            "telemetryOptOut": "使用遥测退出", "errorReportingOptOut": "错误报告退出",
+            "autoUpdatesDisabled": "停用自动更新", "featureFlagsDisabled": "停用功能标志获取",
+            "nonessentialTrafficDisabled": "非必要流量总开关",
+            "feedbackSurveyOptOutSwitch": "显式停用反馈调查", "surveyToOwnOtelSwitch": "调查发往自己的 OTel 收集器（可选）",
+            "skipWebFetchPreflight": "跳过 WebFetch 域名安全预检（可选）",
+        }
+        control_rows = []
+        for key, label in labels.items():
+            value = controls.get(key)
+            state = "已配置" if value is True else ("未启用" if value is False else "未确定")
+            control_rows.append(f"<li>{label}：{state}</li>")
+        flags_html = "<ul>" + "".join(control_rows) + "</ul>" + flags_html
+        if boundary.get("cliPrivacyProjectComparison"):
+            flags_html += '<div class="muted">项目设置载入与否会改变结果；本次未验证工作区信任。两种情况见 JSON。</div>'
 
     notes_html = "".join(f"<li>{_escape(note)}</li>" for note in notes) or "<li>无额外提示。</li>"
     pretty_json = _escape(json.dumps(report, indent=2, ensure_ascii=False))
@@ -988,8 +986,9 @@ def render_html_report(report):
     tz_name = _escape(host_env.get("timezoneName", "unknown"))
     utc_offset = _escape(host_env.get("utcOffsetHours", "unknown"))
     detected_locale = _escape(host_env.get("detectedLocale", "unknown"))
-    desktop_flag = "检测到" if (footprints.get("claudeDesktopDataPresent") or footprints.get("claudeDesktopMsixPresent")) else "未检测到"
-    cli_flag = "检测到" if (footprints.get("claudeCliConfigDirPresent") or footprints.get("claudeCliStateFilePresent")) else "未检测到"
+    presence_labels = {True: "检测到", False: "未检测到", None: "未确定"}
+    desktop_flag = presence_labels[_footprint_state(footprints, DESKTOP_FOOTPRINTS)]
+    cli_flag = presence_labels[_footprint_state(footprints, CLI_FOOTPRINTS)]
     mcp_summary = (
         f"Desktop {int(mcp.get('claudeDesktopMcpServerCount') or 0)} 项 / "
         f"CLI {int(mcp.get('claudeCliMcpServerCount') or 0)} 项"
@@ -1220,7 +1219,7 @@ def render_html_report(report):
           <div><strong>本地 MCP 桥接数量</strong> {_escape(mcp_summary)}</div>
         </div>
         <div>
-          <div style="font-size:13.5px; font-weight:600; margin-bottom:6px;">CLI 5 项防后台外联开关</div>
+          <div style="font-size:13.5px; font-weight:600; margin-bottom:6px;">CLI 隐私和后台请求配置</div>
           <div>{flags_html}</div>
           <div style="font-size:13.5px; font-weight:600; margin:12px 0 4px;">边界提醒</div>
           <ul>{notes_html}</ul>

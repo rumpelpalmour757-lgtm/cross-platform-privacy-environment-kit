@@ -1,0 +1,228 @@
+"""Run the LAN DNS command against in-memory policy stores; never call Windows Firewall."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+LAN = "Manage-WindowsLanDnsGuard.ps1"
+SHELL = shutil.which("powershell.exe") or shutil.which("pwsh")
+MOCKS = r"""
+# Do not touch the system, even when the test runs elevated on a Windows host.
+function Assert-Elevated { 'test-operator' }
+function Assert-SafeElevatedScriptPath {}
+function Assert-UnlinkedLocalDirectory { param($Path,$Label) $Path }
+function Set-PrivateFileAcl { param($FilePath,$OperatorSid) }
+function Export-GuardBackup { param($BackupPath,$OperatorSid) 'test-hash' }
+function Get-Service {
+    @([pscustomobject]@{Status='Running'},[pscustomobject]@{Status='Running'})
+}
+function Get-NetAdapter {
+    param([switch]$IncludeHidden)
+    [pscustomobject]@{ Name='Wi-Fi'; Status='Up'; HardwareInterface=$true }
+}
+function Get-NetFirewallProfile {
+    param($PolicyStore)
+    foreach ($name in 'Domain','Public','Private') {
+        $aliases = if ($name -eq 'Public') { $env:GUARD_EXCLUSION } else { 'NotConfigured' }
+        [pscustomobject]@{Name=$name; Enabled='True'; AllowLocalFirewallRules='True'; DisabledInterfaceAliases=$aliases}
+    }
+}
+$script:rules = @{}
+function New-MockRule {
+    param($Name,$Protocol,$RemoteAddress)
+    [pscustomobject]@{Name=$Name; Group=$Group; Description=$Owner; Direction='Outbound'; Action='Block'
+        Profile='Any'; Enabled='False'; PolicyStoreSourceType='Local'; EnforcementStatus='Full'; Owner=''
+        Protocol=$Protocol; RemoteAddress=$RemoteAddress}
+}
+function Get-NetFirewallRule {
+    param($PolicyStore,[switch]$TracePolicyStore)
+    if ($PolicyStore -eq 'ActiveStore' -and -not $TracePolicyStore) { throw 'Effective store was not traced.' }
+    if ($PolicyStore -eq 'ActiveStore' -and $env:GUARD_CASE -eq 'foreign') {
+        $foreign = New-MockRule $KnownNames[0] 'UDP' $LanIPv4Prefixes
+        $foreign.PolicyStoreSourceType = 'GroupPolicy'
+        $foreign
+    }
+    if ($PolicyStore -eq 'ActiveStore' -and $env:GUARD_CASE -eq 'prefix') {
+        $other = New-MockRule "$Group-unexpected" 'UDP' $LanIPv4Prefixes
+        $other.Group = 'Unrelated group'
+        $other
+    }
+    foreach ($rule in $script:rules.Values) {
+        $copy = $rule.PSObject.Copy()
+        if ($PolicyStore -eq 'ActiveStore' -and $env:GUARD_CASE -eq 'inactive') {
+            $copy.EnforcementStatus = 'InterfaceResolutionEmpty'
+        }
+        $copy
+    }
+}
+function New-NetFirewallRule {
+    param($PolicyStore,$Name,$DisplayName,$Group,$Description,$Direction,$Action,$Enabled,$Profile,
+          $InterfaceAlias,$Protocol,$RemotePort,$RemoteAddress)
+    if ($Enabled -ne 'False') { throw 'Created an enabled rule directly.' }
+    $script:rules[$Name] = New-MockRule $Name $Protocol $RemoteAddress
+    "new $Name" | Add-Content (Join-Path $LogDirectory calls)
+    if ($env:GUARD_CASE -eq 'partial' -and $script:rules.Count -eq 2) { throw 'failed after creation' }
+}
+function Enable-NetFirewallRule {
+    param($PolicyStore,$Name)
+    if ($script:rules.Count -ne 4) { throw 'Enabled before all rules existed.' }
+    foreach ($n in $Name) { $script:rules[$n].Enabled='True' }
+    'enable' | Add-Content (Join-Path $LogDirectory calls)
+}
+function Remove-NetFirewallRule {
+    param($PolicyStore,$Name)
+    if ($PolicyStore -ne 'PersistentStore') { throw 'Tried to remove active/group-policy rule.' }
+    if (-not $script:rules.ContainsKey($Name)) { throw 'Tried to delete an unrelated rule.' }
+    $script:rules.Remove($Name)
+    "remove $Name" | Add-Content (Join-Path $LogDirectory calls)
+}
+function Get-NetFirewallAddressFilter { process { [pscustomobject]@{RemoteAddress=$_.RemoteAddress;LocalAddress='Any'} } }
+function Get-NetFirewallPortFilter { process { [pscustomobject]@{Protocol=$_.Protocol;RemotePort='53';LocalPort='Any'} } }
+function Get-NetFirewallInterfaceFilter { process { [pscustomobject]@{InterfaceAlias='Wi-Fi'} } }
+function Get-NetFirewallInterfaceTypeFilter { process { [pscustomobject]@{InterfaceType='Any'} } }
+function Get-NetFirewallApplicationFilter { process { [pscustomobject]@{Program='Any'} } }
+function Get-NetFirewallSecurityFilter {
+    process {
+        $user = if ($env:GUARD_CASE -eq 'restricted') { 'D:(A;;CC;;;SY)' } else { 'Any' }
+        [pscustomobject]@{LocalUser=$user;RemoteUser='Any';RemoteMachine='Any';Authentication='NotRequired';
+                          Encryption='NotRequired';OverrideBlockRules='False'}
+    }
+}
+function Get-NetFirewallServiceFilter { process { [pscustomobject]@{Service='Any'} } }
+if ($env:GUARD_CASE -eq 'already') {
+    foreach ($r in (New-LanDnsGuardPlan -Aliases @('Wi-Fi')).Rules) {
+        $script:rules[$r.Name] = New-MockRule $r.Name $r.Protocol $r.RemoteAddresses
+        $script:rules[$r.Name].Enabled = 'True'
+    }
+}
+"""
+
+
+@unittest.skipUnless(SHELL, "PowerShell is required for mocked NetSecurity tests")
+class LanDnsGuardSafetyTests(unittest.TestCase):
+    def invoke(self, action, case="", exclusion="", lock=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "guard.ps1"
+            text = (ROOT / LAN).read_text(encoding="utf-8")
+            # Bypass only the platform gate; all firewall cmdlets, elevation and OS ACL calls are mocked.
+            text = text.replace("[Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT", "$false", 1)
+            # Isolate the test mutex from real runs and other tests.
+            namespace = "Global\\GuardFixture-" + root.name
+            text = text.replace('"Global\\$Group"', f'"{namespace}"', 1)
+            mock = MOCKS
+            if lock:
+                # A separate thread must own it: a mutex is recursive on a single thread.
+                mock += r"""
+$ready = [Threading.ManualResetEventSlim]::new()
+$holder = [PowerShell]::Create()
+[void]$holder.AddScript({
+    param($key,$ready)
+    $m = [Threading.Mutex]::new($false,$key); [void]$m.WaitOne()
+    try { $ready.Set(); Start-Sleep -Seconds 4 } finally { $m.ReleaseMutex(); $m.Dispose() }
+}).AddArgument('NAMESPACE').AddArgument($ready)
+[void]$holder.BeginInvoke()
+if (-not $ready.Wait(10000)) { throw 'Test mutex holder did not start.' }
+""".replace("NAMESPACE", namespace)
+            self.assertEqual(text.count("\n$plan = $null\n"), 1)
+            script.write_text(text.replace("\n$plan = $null\n", "\n" + mock + "\n$plan = $null\n", 1), encoding="utf-8-sig")
+            command = [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                       "-File", str(script), "-Action", action, "-LogDirectory", str(root), "-InterfaceAlias", "Wi-Fi"]
+            result = subprocess.run(command, capture_output=True, timeout=25,
+                                    env=dict(os.environ, GUARD_CASE=case, GUARD_EXCLUSION=exclusion))
+            calls = root / "calls"
+            # PS 5.1 and 7 both write ASCII test markers, which do not depend on the active code page.
+            mutations = calls.read_text(encoding="ascii").splitlines() if calls.exists() else []
+            logs = [[json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+                    for log in root.glob("*.jsonl")]
+            return result.returncode, result.stdout, result.stderr, mutations, logs
+
+    def test_preview_and_failed_preflight_leave_no_files_or_rules(self):
+        for action, case, excluded, lock, expected in [
+            ("Preview", "", "Any", False, 0),
+            ("Install", "", "Any", False, 1),
+            ("Install", "", "Wi-*", False, 1),
+            ("Install", "", "Wi-Fi", False, 1),
+            ("Install", "foreign", "", False, 1),
+            ("Install", "prefix", "", False, 1),
+            ("Install", "", "", True, 1),
+        ]:
+            with self.subTest(action=action, case=case, excluded=excluded, lock=lock):
+                code, _, err, changes, logs = self.invoke(action, case, excluded, lock)
+                self.assertEqual(code, expected, err)
+                self.assertEqual((changes, logs), ([], []))
+
+    def test_status_exposes_exclusion_and_external_rule(self):
+        for case, excluded in [("", "Wi-*"), ("foreign", "")]:
+            with self.subTest(case=case):
+                code, out, err, mutations, logs = self.invoke("Status", case, excluded)
+                self.assertEqual(code, 2, err)
+                status = json.loads(out)
+                self.assertFalse(status["MatchedPlan"])
+                if excluded:
+                    self.assertIn("excludes", status["CheckError"])
+                else:
+                    self.assertEqual(len(status["ForeignOrUnexpectedRules"]), 1)
+                self.assertEqual((mutations, logs), ([], []))
+
+    def test_fresh_install_retry_and_partial_rollback(self):
+        for case in ("fresh", "already", "partial", "inactive", "restricted"):
+            with self.subTest(case=case):
+                code, out, err, mutations, logs = self.invoke("Install", case)
+                self.assertEqual(len(logs), 1)
+                if case in ("fresh", "already"):
+                    self.assertEqual(code, 0, err)
+                    self.assertTrue(json.loads(out)["Verified"])
+                    if case == "already":
+                        self.assertEqual(mutations, [])
+                    else:
+                        self.assertEqual(sum(x.startswith("new ") for x in mutations), 4)
+                        self.assertEqual(mutations[-1], "enable")
+                else:
+                    self.assertNotEqual(code, 0)
+                    new = [x.split(" ", 1)[1] for x in mutations if x.startswith("new ")]
+                    removed = [x.split(" ", 1)[1] for x in mutations if x.startswith("remove ")]
+                    self.assertEqual(len(new), 2 if case == "partial" else 4, err)
+                    if case == "partial":
+                        self.assertCountEqual(removed, new[:-1])
+                        self.assertEqual(logs[0][-1]["Data"]["UnconfirmedRuleName"], new[-1])
+                        self.assertEqual(logs[0][-1]["Data"]["Rollback"], "completed")
+                    else:
+                        self.assertCountEqual(new, removed)
+
+    def test_remove_leaves_foreign_effective_rule_visible(self):
+        code, out, err, changes, _ = self.invoke("Remove", "foreign")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(changes, [])
+        self.assertEqual(len(json.loads(out)["RemainingRules"]), 1)
+
+    def test_shared_acl_grants_distinguish_read_and_change_bits(self):
+        scripts = [LAN, "Manage-WindowsKillSwitch.ps1"]
+        for name in scripts:
+            with self.subTest(script=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                function = text.split("function Get-SharedWriteGrant {", 1)[1].split("\n}", 1)[0]
+                command = "function Get-SharedWriteGrant {" + function + "\n}\n" + r"""
+$ace = [pscustomobject]@{IdentityReference='S-1-5-32-545'; FileSystemRights=0;
+                        AccessControlType='Allow'; PropagationFlags=0}
+foreach ($right in 2,4,16,64,256,65536,262144,524288,0x40000000,0x10000000) {
+    $ace.FileSystemRights=$right
+    if (@(Get-SharedWriteGrant $ace).Count -ne 1) { throw "Allowed write permission $right" }
+}
+foreach ($right in 131209,131241,1048576,0x20000000,197055) {
+    $ace.FileSystemRights=$right; $ace.PropagationFlags=0
+    if ($right -eq 197055) { $ace.PropagationFlags=2 }
+    if (@(Get-SharedWriteGrant $ace).Count) { throw "Rejected read/execute or inherit-only $right" }
+}
+"""
+                result = subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-Command", command],
+                                        capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

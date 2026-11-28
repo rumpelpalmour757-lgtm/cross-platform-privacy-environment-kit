@@ -3,7 +3,7 @@
 本工具在指定物理网卡上创建持久化的 Windows Defender 防火墙出站阻断规则。代理客户端或 TUN 退出后，规则仍由 Windows 防火墙服务执行。
 
 > **安全加固说明**：
-> - `Manage-WindowsKillSwitch.ps1` 现已完全采用原生 PowerShell 计算规则，**不再在管理员权限下调用外部 `py.exe` 或外部 Python 脚本**，并在运行前检查脚本所在目录有没有给普通共享用户组（Everyone、Users、Authenticated Users、Guests）授权。**这一版的检查过严**：这几个用户组只要有任何允许项（包括只读）就拒绝，所以目前请把工具包放在个人主目录下的子文件夹（例如 `%USERPROFILE%\cppek-kit`）；放在 `C:\Program Files` 下时 `Install` 和 `Remove` 都会被拒，见文末[已知问题](#已知问题v042-未修)第 1 条。不要放在公共可写分区的根目录，也不要放在被 OneDrive 接管的“桌面”“文档”里（上级目录带重解析点属性时可能报 `Script directory must be a real directory without redirected parents.`）。请放在 NTFS 盘上：在 FAT32、exFAT（常见于 U 盘）上脚本不检查目录权限，任何本机用户都能改这些脚本。
+> - `Manage-WindowsKillSwitch.ps1` 现已完全采用原生 PowerShell 计算规则，**不再在管理员权限下调用外部 `py.exe` 或外部 Python 脚本**。本修订中的两个管理脚本检查普通共享用户组是否获准写入、删除、修改权限或取得所有权。只读、执行和同步权限可以通过这一项；目录若另有可写授权，仍会被拒。可将工具包解压到受保护的个人目录或 `C:\Program Files` 下权限合适的子目录。不要放在公共可写分区的根目录，也不要放在被 OneDrive 接管的“桌面”“文档”里（上级目录带重解析点属性时可能报 `Script directory must be a real directory without redirected parents.`）。请放在 NTFS 盘上：在 FAT32、exFAT（常见于 U 盘）上脚本不检查目录权限，任何本机用户都能改这些脚本。
 > - 默认要求覆盖**所有当前处于连接（Up）状态的物理网卡**（推荐直接使用 `-IncludeAllPhysicalAdapters` 把机器上所有有线/无线物理网卡一次全部纳入），防止漏掉第二张活动网卡。新增 USB 共享网络或扩展坞网卡后，要先 `-Action Remove` 再用新参数 `-Action Install`，见下文[更新保护范围](#更新保护范围新网卡新上游)。
 > - **虚拟网卡选不进保护范围，不保证覆盖。** `-IncludeAllPhysicalAdapters` 只取物理网卡；用 `-InterfaceAlias` 指定虚拟网卡（例如 Hyper-V 虚拟交换机的 `vEthernet` 网卡）会报 `The selected physical adapter could not be identified`。处于连接状态的非隧道虚拟网卡会列在 `Install`、`Status` 输出的 `Prerequisites.ActiveVirtualNonTunnelAdapters` 里，但脚本不发警告，`ConfigurationMatched` 照样是 `true`，这一项不为空时不要当作已受保护。建了 Hyper-V 外部虚拟交换机以后主机流量会改从 `vEthernet` 网卡出去，这时只绑物理网卡名的规则还拦不拦得住，没有实测；WSL2、虚拟机 NAT、移动热点共享这类由主机转发的流量是否经过这些规则，也没有实测。
 > - 对例外 IP（上游地址与可选 DHCP 地址）已同步封堵 ICMPv4、IGMP、IP-in-IP、IPv6-in-IPv4（6to4/ISATAP）、GRE、ESP、AH 与 SCTP 这 8 种协议；其余协议号发往这些地址的流量没有封。
@@ -197,6 +197,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Remove
 ```
 
+规则的目标是所列局域网地址段的 TCP/UDP 53；853 端口不在此计划内。带网卡参数的 `Status` 会分别核对本地持久规则和 ActiveStore 的有效规则，也检查防火墙配置是否排除了所选网卡。配置与计划一致仅代表这次配置检查通过；要判断流量是否确实被阻断，还需要单独的流量证据。
+
 该规则不依赖具体路由器 IP（切换 `192.168.0.1` / `192.168.1.1` / `192.168.5.1` 或手机热点均自动生效），且不影响路由器 80/443 管理页、DHCP（67/68）、局域网文件共享及 TUN 虚拟网卡。
 
 **装之前要知道的副作用：**
@@ -208,15 +210,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 
 ### `.wfw` 备份和日志
 
-- 每次 `Install` 前，脚本用 `netsh advfirewall export` 把整机的防火墙策略导出到 `-LogDirectory`（默认 `%LOCALAPPDATA%`）下的 `CPPEK-LanDnsGuard-before-<UTC 时间>.wfw`，日志是同一目录下的 `CPPEK-LanDnsGuard-<UTC 时间>.jsonl`。备份的 SHA-256 记进日志和 `Install` 的输出（`BackupSha256`）：脚本只记录这个值，之后不拿它比对，也不提供还原命令。
-- 每装一次多一份备份，不会自动删除，请自己清理旧的。
+- 首次安装规则前，脚本用 `netsh advfirewall export` 把整机的防火墙策略导出到 `-LogDirectory`（默认 `%LOCALAPPDATA%`）下的 `CPPEK-LanDnsGuard-before-<UTC 时间>.wfw`，日志是同一目录下的 `CPPEK-LanDnsGuard-<UTC 时间>.jsonl`。备份的 SHA-256 记进日志和 `Install` 的输出（`BackupSha256`）：脚本只记录这个值，之后不拿它比对，也不提供还原命令。
+- 已有配置完全匹配时返回 `already-installed`，不再导出备份。真正重新安装会生成新的备份，旧备份需自行清理。自定义日志目录时应选择个人控制的 NTFS/ReFS 目录；其他文件系统无法提供相同的文件 ACL。
 - 一般用不到它：卸载规则用 `-Action Remove` 或下面的手工撤销。确实要整份恢复时，在管理员 PowerShell 里运行 `netsh advfirewall import "<备份文件的完整路径>"`。导入会用备份**整份替换**当前的防火墙策略，备份之后新加或改过的所有规则都会丢掉；如果那份备份是在断网开关装着的时候导出的，导回去会把断网开关的阻断规则一起带回来。（“整份替换”是按 netsh 的通常行为说的，本工具包没有实测。）
 - `.wfw` 文件里是整机的防火墙规则，含各个程序的安装路径（路径里常带 Windows 用户名），不要发给别人或传到公开的地方。
 - 断网开关不导出 `.wfw`，见文首。
 
 ### LAN DNS Guard 的手工撤销
 
-工具目录无法访问、脚本跑不起来，或者 `Remove` 报 `Refusing to remove unmanaged firewall rules sharing this rule group or prefix.` 时，在本机管理员 PowerShell 里直接输入（不是脚本，不受执行策略限制）：
+工具目录无法访问或脚本跑不起来时，在本机管理员 PowerShell 里直接输入（不是脚本，不受执行策略限制）：
 
 ```powershell
 $group = 'CPPEK-LanDnsGuard-v1'
@@ -227,7 +229,7 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 } | ForEach-Object { Remove-NetFirewallRule -PolicyStore PersistentStore -Name $_.Name }
 ```
 
-然后列出同组和同前缀剩下的规则。`Remove` 拒绝卸载，通常是因为同组里有一条规则的名字、规则组或描述对不上（比如有人在 `wf.msc` 里改过描述）：
+如果 `Remove` 返回 `removed-other-rules-remain`（退出码 2），按 `RemainingRules` 核对剩下的规则。先列出本地持久规则，再将查询中的 `PersistentStore` 替换为 `ActiveStore`，核对组策略等来源的有效规则。
 
 ```powershell
 Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
@@ -239,9 +241,9 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 ## 已知问题（v0.4.2 未修）
 
-v0.4.2 没有改任何 `.ps1` 脚本。下面几条已经确认，修改要在 Windows 真机上验证后才发布；在那之前请按这里的办法处理。
+下面保留 v0.4.2 已知问题的原编号，并标注本修订中的处理结果。真实 Windows 主机上的安装、断线和撤销仍需实测。
 
-1. **工具包放在 `C:\Program Files` 下时，`Install` 和 `Remove` 都会被拒。** 两个管理脚本的目录权限检查算错了掩码：Everyone、Users 等共享用户组只要有任何允许项（包括 Program Files 默认给的只读和执行）就拒绝，报错是 `Move this kit into a private directory (such as your user profile or Program Files) before running elevated.`，提示里的 Program Files 恰好装不了。放在个人主目录下的子文件夹不受影响。如果装了断网开关以后才把工具包挪进 Program Files，又需要恢复网络：在管理员 PowerShell 里用上文的[手工撤销命令](#脚本跑不起来时的手工撤销)（它们不调用脚本，不做这项检查）；或者把整个工具包文件夹复制到 `%USERPROFILE%` 下的子文件夹，在那里运行 `-Action Remove`。LAN DNS Guard 同样处理，手工撤销见上一节。
+1. **v0.4.2 的目录 ACL 误判（本修订已修）。** 旧脚本把包含读取权限的复合枚举也计入了写掩码，Program Files 的普通只读执行授权会触发拒绝。本修订只检查独立的写入、删除和权限变更位。仍使用 v0.4.2 ZIP 的用户可在个人目录运行旧脚本，或参考上文的[手工撤销命令](#脚本跑不起来时的手工撤销)。
 2. **断网开关 `Remove` 输出 `removed` 以后，同组里仍可能留着规则。** `Remove` 只删名字、规则组、描述三项都和脚本一致的规则；描述被人在 `wf.msc` 里改过，或者机器上有以后版本用同一规则组建的规则时，这些规则不会被删，输出照样是 `removed`，网络可能仍被拦着。上文的手工撤销命令用的是同一组过滤条件，也删不掉它们。确认办法，三选一：
    - 运行 `-Action Status`（不带其他参数），输出里的 `ForeignOrUnexpectedRules` 应为空；
    - 打开 `wf.msc` → 出站规则 → 右侧“按组筛选”，选 `CPPEK-KillSwitch-v1`，应当一条都没有；
@@ -255,7 +257,7 @@ v0.4.2 没有改任何 `.ps1` 脚本。下面几条已经确认，修改要在 W
      ```
 
    列出来的确实是本工具包建的规则（名字以 `CPPEK-KillSwitch-v1-` 开头）时，在管理员窗口逐个删除：`Remove-NetFirewallRule -PolicyStore PersistentStore -Name '<规则名>'`。
-3. **LAN DNS Guard 的 `Install` 中途失败时，原来的规则不会恢复。** 脚本先删掉已有的 4 条规则，再逐条新建并直接启用。某一条创建失败时，前面已经建好的规则留在系统里并处于启用状态（防护只剩半套）；建完以后读回校验不一致时，脚本删掉这次新建的规则并报 `Verification after Install failed; newly added rules were rolled back.`，原来那套这时也已经删了（防护没有了）。两种情况都不会把人锁在网外，但防护不完整。失败时日志文件是空的，日志目录里会多一份 `.wfw` 备份。处理：按上一节“LAN DNS Guard 的手工撤销”删掉同组剩下的规则，回到没安装的状态，再重新运行 `Install`。
+3. **v0.4.2 的 LAN DNS Guard 部分安装（本修订已处理）。** 有旧配置时先核对，匹配则直接返回，不匹配须显式卸载。首次安装分阶段创建禁用规则、复核、启用并再次检查；出错时尝试撤销本次已确认创建的规则。若创建命令本身报错，该规则名会留待核查。若未能确认回退完整，需用 `Status` 核对。修改前的预检失败不会生成空日志。
 4. **`Test-ProxyState.ps1` 默认把 IPv4 和 IPv6 混在一起预检。** `-AddressFamily` 默认是 `auto`：隧道网卡上只要有 IPv4 或 IPv6 任意一条默认路由就算预检通过，`curl` 也不限定地址族。TUN 只接管 IPv4、物理网卡上还有原生 IPv6 默认路由时，`-Stage normal` 可能通过预检，请求却走 IPv6 从物理网卡直连，测试站点看到真实的 IPv6 地址，结果仍显示符合预期。TUN 只接管 IPv4 时，请显式加 `-AddressFamily ipv4`。预检也不比较路由的跃点数。
-5. **LAN DNS Guard 遇到对不上的规则时整体拒绝卸载和安装**，报错不说是哪一条。按上一节的手工撤销处理。
+5. **外来防火墙规则。** 本修订的 LAN DNS Guard 在安装前检查规则来源；卸载只处理属于本工具包的本地规则。若仍有外来规则，会列出剩余名称并以非零退出，见上文手工核查步骤。
 6. **`Preview` 能出计划、`Install` 却报 `The selected physical adapter could not be identified`。** 文中查看网卡用的是 `Get-NetAdapter -Physical`，脚本核对网卡时看的是 `HardwareInterface` 属性，个别网卡两种口径给出的结果可能不同（没有实测）。用 `Get-NetAdapter -IncludeHidden | Select-Object Name, HardwareInterface, Status` 看这张网卡的 `HardwareInterface` 是否为 `True`。

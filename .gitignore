@@ -9,6 +9,7 @@ routing-global.json
 # 本机生成的体检单、证据目录、防火墙备份和日志：只留在本机
 /*.html
 env-health*.html
+env-health*.json
 evidence/
 *.wfw
 *.jsonl

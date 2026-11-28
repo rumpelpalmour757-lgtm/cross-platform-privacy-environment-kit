@@ -66,7 +66,7 @@ class ClientBoundaryAuditTests(unittest.TestCase):
         self.assertTrue(report["environmentVariableFlags"]["HTTPS_PROXY_set"])
         self.assertGreaterEqual(len(report["boundaryNotes"]), 3)
         self.assertFalse(report["cliAntiTelemetryFlags"]["DISABLE_TELEMETRY_enabled"])
-        self.assertTrue(any("DISABLE_TELEMETRY=1" in note for note in report["boundaryNotes"]))
+        self.assertTrue(any("broad nonessential-traffic opt-out is unset" in note for note in report["boundaryNotes"]))
 
     def test_reads_cli_settings_anti_telemetry_switches_without_leaking_secrets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,8 +94,8 @@ class ClientBoundaryAuditTests(unittest.TestCase):
         self.assertNotIn(secret_token, serialized)
         self.assertNotIn(secret_base, serialized)
         self.assertTrue(report["environmentVariableFlags"]["ANTHROPIC_BASE_URL_set"])
-        self.assertTrue(all(report["cliAntiTelemetryFlags"].values()))
-        self.assertFalse(any("DISABLE_TELEMETRY=1" in note for note in report["boundaryNotes"]))
+        self.assertTrue(all(report["cliPrivacyControls"][key] for key in boundary.CORE_CONTROLS))
+        self.assertFalse(any("broad nonessential-traffic opt-out is unset" in note for note in report["boundaryNotes"]))
 
     def test_counts_local_mcp_bridges_without_leaking_server_names_or_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -287,7 +287,7 @@ class ClientBoundaryAuditTests(unittest.TestCase):
 
         def denied(settings):
             settings.write_text("{}", encoding="utf-8")
-            return patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied"))
+            return patch.object(os, "open", side_effect=PermissionError(13, "Permission denied"))
 
         cases = (
             ("too_large", oversized), ("invalid_json", not_json), ("invalid_json", utf16),
@@ -302,35 +302,160 @@ class ClientBoundaryAuditTests(unittest.TestCase):
                 self.assertEqual(report["cliSettingsReadState"], expected)
                 self.assertEqual(report["localMcpBridges"]["claudeCliMcpUnreadableConfigCount"], 1)
 
-    def test_switches_that_cannot_be_settled_are_listed_as_undetermined(self):
-        cases = {
-            "environment off, settings on": ({"DISABLE_TELEMETRY": "0"}, {"DISABLE_TELEMETRY": "1"}, True),
-            "environment on, settings off": ({"DISABLE_TELEMETRY": "true"}, {"DISABLE_TELEMETRY": False}, True),
-            "unrecognized value": ({"DISABLE_TELEMETRY": "on"}, {}, True),
-            "unrecognized settings value": ({}, {"DISABLE_TELEMETRY": "enabled"}, True),
-            "both on": ({"DISABLE_TELEMETRY": "1"}, {"DISABLE_TELEMETRY": "yes"}, False),
-            "environment only": ({"DISABLE_TELEMETRY": "1"}, {}, False),
-            "settings only": ({}, {"DISABLE_TELEMETRY": True}, False),
-            "plain off": ({"DISABLE_TELEMETRY": "0"}, {}, False),
-            "empty environment value": ({"DISABLE_TELEMETRY": ""}, {"DISABLE_TELEMETRY": "1"}, False),
-        }
-        for name, (process_env, settings_env, undetermined) in cases.items():
-            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / ".claude").mkdir()
-                (root / ".claude" / "settings.json").write_text(json.dumps({"env": settings_env}), encoding="utf-8")
-                report = self._audit(root, env=process_env)
-                self.assertEqual("DISABLE_TELEMETRY" in report["cliAntiTelemetryUndetermined"], undetermined)
-                self.assertNotIn("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", report["cliAntiTelemetryUndetermined"])
+    def test_switch_values_follow_each_variables_documented_semantics(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # The existing field keeps its meaning: the process environment is read first.
+            for key in boundary.AUDITED_ENV_KEYS:
+                for raw in ("", "0", "false", "no", "off", "1", "TRUE", "yes", "On", "unrecognized"):
+                    with self.subTest(key=key, raw=raw):
+                        report = self._audit(Path(tmp), env={key: raw})
+                        if key in boundary.PRESENCE_FLAGS:
+                            expected = bool(raw)
+                        elif raw == "unrecognized":
+                            expected = None
+                        else:
+                            expected = raw.lower() in ("1", "true", "yes", "on")
+                        self.assertIs(report["cliAntiTelemetryFlags"][key + "_enabled"], expected)
+                        self.assertEqual(key in report["cliAntiTelemetryUndetermined"], expected is None)
+
+    def test_ordinary_terminal_settings_override_shell_including_explicit_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".claude").mkdir()
-            (root / ".claude" / "settings.json").write_text(
-                json.dumps({"env": {"DISABLE_TELEMETRY": "1"}}), encoding="utf-8",
-            )
-            report = self._audit(root, env={"DISABLE_TELEMETRY": "0"})
+            cli = root / ".claude"
+            cli.mkdir()
+            (cli / "settings.json").write_text(json.dumps({"env": {
+                "DISABLE_TELEMETRY": "", "DO_NOT_TRACK": "1", "ANTHROPIC_BASE_URL": "private-base",
+            }}), encoding="utf-8")
+            report = self._audit(root, env={
+                "DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "  ", "ANTHROPIC_BASE_URL": "  ",
+                "HTTPS_PROXY": " ", "https_proxy": "private-proxy",
+            })
         self.assertFalse(report["cliAntiTelemetryFlags"]["DISABLE_TELEMETRY_enabled"])
+        self.assertTrue(report["cliPrivacyControls"]["telemetryOptOut"])
+        self.assertTrue(report["cliPrivacyControls"]["featureFlagsDisabled"])
+        self.assertFalse(report["cliPrivacyControls"]["errorReportingOptOut"])
+        self.assertTrue(report["environmentVariableFlags"]["ANTHROPIC_BASE_URL_set"])
+        self.assertTrue(report["environmentVariableFlags"]["HTTPS_PROXY_set"])
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_whitespace_only_presence_switch_is_explained_and_settings_can_clear_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf = root / ".claude"
+            conf.mkdir()
+            key = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+            alone = self._audit(root, env={key: " "})
+            self.assertTrue(alone["cliPrivacyControls"]["nonessentialTrafficDisabled"])
+            self.assertEqual(alone["cliWhitespacePresenceFlags"], [key])
+            self.assertTrue(any("Whitespace-only" in note for note in alone["boundaryNotes"]))
+            (conf / "settings.json").write_text(json.dumps({"env": {key: ""}}))
+            cleared = self._audit(root, env={key: " "})
+            self.assertFalse(cleared["cliPrivacyControls"]["nonessentialTrafficDisabled"])
+            self.assertEqual(cleared["cliWhitespacePresenceFlags"], [])
+
+    def test_project_shared_then_local_settings_and_unknown_trust(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "secret-project"
+            folder = project / ".claude"
+            folder.mkdir(parents=True)
+            (folder / "settings.json").write_text(json.dumps({
+                "env": {"DO_NOT_TRACK": "1", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS": "1"},
+                "skipWebFetchPreflight": True,
+            }), encoding="utf-8")
+            (folder / "settings.local.json").write_text(json.dumps({
+                "env": {"DO_NOT_TRACK": "0", "ANTHROPIC_BASE_URL": "private-endpoint"},
+            }), encoding="utf-8")
+            base = self._audit(root)
+            report = self._audit(root, project_dir=project)
+            self.assertEqual(base["cliSettingsSources"], {"user": "absent"})
+            self.assertFalse(base["cliPrivacyControls"]["featureFlagsDisabled"])
+        self.assertEqual(report["cliSettingsSources"], {"user":"absent", "project":"read", "projectLocal":"read"})
+        controls = report["cliPrivacyControls"]
+        self.assertFalse(controls["telemetryOptOut"])
+        self.assertIsNone(controls["featureFlagsDisabled"])
+        self.assertIsNone(controls["skipWebFetchPreflight"])
+        self.assertIsNone(report["environmentVariableFlags"]["ANTHROPIC_BASE_URL_set"])
+        self.assertTrue(report["cliPrivacyProjectComparison"]["withProjectFiles"]["skipWebFetchPreflight"])
+        self.assertTrue(report["cliPrivacyProjectComparison"]["withProjectFiles"]["featureFlagsDisabled"])
+        self.assertNotIn("private-endpoint", json.dumps(report))
+        self.assertNotIn("secret-project", json.dumps(report))
+
+    def test_linked_project_root_is_not_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            actual = root / "elsewhere"
+            (actual / ".claude").mkdir(parents=True)
+            (actual / ".claude" / "settings.json").write_text('{"skipWebFetchPreflight":true}')
+            (actual / ".mcp.json").write_text('{"mcpServers":{"secret-entry":{}}}')
+            try:
+                project.symlink_to(actual, target_is_directory=True)
+            except OSError:
+                self.skipTest("Creating a symlink requires privilege on this host")
+            result = self._audit(root, project_dir=project)
+            self.assertEqual(result["cliSettingsSources"]["project"], "not_regular_file")
+            self.assertEqual(result["localMcpBridges"]["claudeCliMcpServerCount"], 0)
+            self.assertEqual(result["localMcpBridges"]["claudeCliMcpUnreadableConfigCount"], 1)
+            self.assertIsNone(result["cliPrivacyControls"]["skipWebFetchPreflight"])
+
+    def test_json_reader_checks_the_size_again_after_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_bytes(b"{}")
+            open_file = os.open
+            def grow_then_open(name, flags):
+                path.write_bytes(b'{"abcdef":"abcdef"}')
+                return open_file(name, flags)
+            with patch.object(boundary, "MAX_JSON_BYTES", 8), patch.object(os, "open", side_effect=grow_then_open):
+                self.assertEqual(boundary._load_json_file(path), (None, "too_large"))
+
+    def test_unread_higher_priority_file_can_mask_enabled_user_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            user_conf = root / ".claude"
+            user_conf.mkdir()
+            (user_conf / "settings.json").write_text(json.dumps({
+                "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, "skipWebFetchPreflight": True,
+            }), encoding="utf-8")
+            project = root / "project"
+            conf = project / ".claude"
+            conf.mkdir(parents=True)
+            (conf / "settings.local.json").write_text("{bad", encoding="utf-8")
+            report = self._audit(root, project_dir=project)
+            self.assertEqual(report["cliSettingsSources"]["projectLocal"], "invalid_json")
+            self.assertTrue(all(state is None for state in report["cliPrivacyControls"].values()))
+            self.assertIsNone(report["environmentVariableFlags"]["ANTHROPIC_BASE_URL_set"])
+            self.assertTrue(any("could not be read" in note for note in report["boundaryNotes"]))
+            # A readable higher file overrides an unread lower one for only the keys it defines.
+            (conf / "settings.local.json").replace(conf / "settings.json")
+            (conf / "settings.local.json").write_text('{"skipWebFetchPreflight":true}', encoding="utf-8")
+            report = self._audit(root, project_dir=project)
+            self.assertTrue(report["cliPrivacyControls"]["skipWebFetchPreflight"])
+            self.assertIsNone(report["cliPrivacyControls"]["telemetryOptOut"])
+
+    def test_feature_aliases_optional_settings_and_bad_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf = root / ".claude"
+            conf.mkdir()
+            for key in ("DISABLE_GROWTHBOOK", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS"):
+                report = self._audit(root, env={key: "1"})
+                self.assertTrue(report["cliPrivacyControls"]["featureFlagsDisabled"])
+                self.assertFalse(report["cliPrivacyControls"]["telemetryOptOut"])
+            (conf / "settings.json").write_text(json.dumps({
+                "env": {"CLAUDE_CODE_DISABLE_FEATURE_FLAGS":"off", "DISABLE_GROWTHBOOK":"1",
+                        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"1", "CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL":"1",
+                        "DO_NOT_TRACK": {"secret-key":"secret-data"}}, "skipWebFetchPreflight":"true",
+            }), encoding="utf-8")
+            report = self._audit(root)
+        controls = report["cliPrivacyControls"]
+        self.assertTrue(controls["feedbackSurveyOptOutSwitch"])
+        self.assertTrue(controls["surveyToOwnOtelSwitch"])
+        self.assertIsNone(controls["skipWebFetchPreflight"])
+        self.assertIsNone(controls["featureFlagsDisabled"])
+        self.assertIsNone(controls["telemetryOptOut"])
+        self.assertFalse(controls["nonessentialTrafficDisabled"])
+        self.assertNotIn("secret-", json.dumps(report))
 
     def test_relocated_config_dir_state_file_is_counted(self):
         with tempfile.TemporaryDirectory() as tmp:

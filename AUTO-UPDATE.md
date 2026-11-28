@@ -22,7 +22,7 @@
    - 要覆盖或删除的文件被人工改过：停下，见下文“仓库里人工改过的文件”。
    - 要写入或删除的文件是符号链接或 Windows 的目录联接（junction，`mklink /J` 建的那种），或者在这样的目录里；要新增的文件在工作区里已经有同名文件；要覆盖或删除的文件在工作区里和最后一次提交不一样：停下并列出，什么都不动。这几种情况正常不会出现，出现了说明 `git status` 漏看了东西，或者照写会写到链接指向的地方。
    - 源目录里的新文件和仓库已跟踪的文件名只差大小写（比如源目录里把 `Test-ProxyState.ps1` 改名成了 `Test-Proxystate.ps1`）：停下并列出。Windows 和 macOS 把这两个名字当成同一个文件，没法“加一个、删一个”。只改了大小写的，先在仓库里 `git mv 旧名 新名` 并提交，再运行；这个文件的最后一次提交成了手工提交，源目录的内容和它不一样时，下一次还会按“人工改过”停一次，确认后加 `--source-wins`。
-   - 一律不拷：被 `.gitignore` 忽略的文件（日志里列为 skipped，同一个顶层目录下的合并成一行，写明文件数）、工具包文档教人生成的本机输出（`env-health.html`、`evidence/`、`*.wfw`、`*.jsonl`）、私有资料（`research-reports/`、`sources/`、旧 `THIRD-PARTY-NOTICE.md`）、`__pycache__` 这类缓存、`routing-global.json`。
+   - 一律不拷：被 `.gitignore` 忽略的文件（日志里列为 skipped，同一个顶层目录下的合并成一行，写明文件数）、工具包文档教人生成的本机输出（`env-health*.html`、`env-health*.json`、`evidence/`、`*.wfw`、`*.jsonl`）、私有资料（`research-reports/`、`sources/`、旧 `THIRD-PARTY-NOTICE.md`）、`__pycache__` 这类缓存、`routing-global.json`。
    - 仓库目录里没跟踪的和被忽略的本机文件（`.venv/`、日志、旧 ZIP、笔记）不删也不改。
 
    日志逐个列出这次新增、覆盖、删除的文件。

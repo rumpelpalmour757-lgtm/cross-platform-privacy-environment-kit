@@ -113,11 +113,14 @@ function Assert-ProbeUrl {
 }
 
 function Test-ActiveTunnelRoutePresent {
-    $tunnelPattern = '(?i)(?:^|[\s_.-])(?:u?tun\d*|wintun\d*|wireguard|tailscale|sing[-_]?box|mihomo|clash)(?:$|[\s_.-])'
+    $tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
     try {
         $tunnelIndexes = @(
             Get-NetAdapter -IncludeHidden -ErrorAction Stop |
-                Where-Object { $_.Status -eq 'Up' -and "$($_.Name) $($_.InterfaceDescription)" -match $tunnelPattern } |
+                Where-Object {
+                    $_.Status -eq 'Up' -and $_.HardwareInterface -eq $false -and
+                    ($_.Name -match $tunnelPattern -or $_.InterfaceDescription -match $tunnelPattern)
+                } |
                 ForEach-Object { [int]$_.ifIndex }
         )
         if ($tunnelIndexes.Count -eq 0) { return $false }
@@ -128,7 +131,10 @@ function Test-ActiveTunnelRoutePresent {
         }
         $tunnelRoutes = @(
             Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop |
-                Where-Object { $_.DestinationPrefix -in $prefixes -and ([int]$_.InterfaceIndex) -in $tunnelIndexes }
+                Where-Object {
+                    $_.State -ne 'Dead' -and $_.DestinationPrefix -in $prefixes -and
+                    ([int]$_.InterfaceIndex) -in $tunnelIndexes
+                }
         )
         return ($tunnelRoutes.Count -gt 0)
     } catch {

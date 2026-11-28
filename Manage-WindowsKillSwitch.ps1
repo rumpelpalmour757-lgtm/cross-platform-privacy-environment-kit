@@ -279,6 +279,36 @@ function Assert-UnlinkedLocalDirectory {
     $full
 }
 
+function Get-SharedWriteGrant {
+    # Which allow entries let a shared, unprivileged group change a file, or add, rename or delete
+    # files in a directory? Read and execute rights pass (for example the Users entry on
+    # C:\Program Files). Request rules in SID form to avoid localized account names.
+    param([object[]]$Rule)
+    $groupNames = @{
+        'S-1-1-0'      = 'Everyone'
+        'S-1-5-4'      = 'INTERACTIVE'
+        'S-1-5-11'     = 'Authenticated Users'
+        'S-1-5-32-545' = 'Users'
+        'S-1-5-32-546' = 'Guests'
+    }
+    # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles, WriteAttributes,
+    # Delete, ChangePermissions and TakeOwnership (0x000D0156 = 852310), plus GENERIC_ALL and
+    # GENERIC_WRITE. Write, Modify and FullControl all contain one of these bits.
+    $changeRights = [long]0x000D0156 -bor [long]0x10000000 -bor [long]0x40000000
+    @(foreach ($entry in @($Rule)) {
+        if ($null -eq $entry) { continue }
+        if ([string]$entry.AccessControlType -ne 'Allow') { continue }
+        # Inherit-only entries apply to items created later inside a directory, not to the item itself.
+        if (([int]$entry.PropagationFlags -band 2) -ne 0) { continue }
+        $sid = [string]$entry.IdentityReference
+        if (-not $groupNames.ContainsKey($sid)) { continue }
+        $rights = ([long]$entry.FileSystemRights) -band 0xFFFFFFFFL
+        if (($rights -band $changeRights) -ne 0) {
+            [pscustomobject]@{ Group = $groupNames[$sid]; Sid = $sid; Rights = [string]$entry.FileSystemRights }
+        }
+    })
+}
+
 function Assert-SafeElevatedScriptPath {
     if (-not $PSCommandPath) { return }
     $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
@@ -290,20 +320,11 @@ function Assert-SafeElevatedScriptPath {
     if ($drive.DriveFormat -notin @('NTFS', 'ReFS')) { return }
 
     # Reject script execution as Administrator from directories writable by shared unprivileged SIDs.
-    $sharedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-32-546')
-    $writeMask = [Security.AccessControl.FileSystemRights]::Write -bor
-        [Security.AccessControl.FileSystemRights]::Modify -bor
-        [Security.AccessControl.FileSystemRights]::FullControl -bor
-        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-        [Security.AccessControl.FileSystemRights]::TakeOwnership
     foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
         $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
-        foreach ($rule in $acl.Access) {
-            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            $sid = try { $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $null }
-            if ($sid -in $sharedSids -and (($rule.FileSystemRights -band $writeMask) -ne 0)) {
-                throw 'Move this kit into a private directory (such as your user profile or Program Files) before running elevated.'
-            }
+        $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
+            throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
         }
     }
 }
@@ -463,11 +484,11 @@ function Get-GuardPrerequisites {
         $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases
     } | ForEach-Object { $_.Name })
 
-    $tunnelRegex = '(?i)(?:^|[\s_.-])(?:u?tun\d*|wintun\d*|wireguard|tailscale|sing[-_]?box|mihomo|clash)(?:$|[\s_.-])'
+    $tunnelRegex = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
     $virtualBridges = @($allAdapters | Where-Object {
         $_.HardwareInterface -ne $true -and $_.Status -eq 'Up' -and
         $_.Name -notin $Plan.InterfaceAliases -and
-        "$($_.Name) $($_.InterfaceDescription)" -notmatch $tunnelRegex
+        ($_.Name -notmatch $tunnelRegex -and $_.InterfaceDescription -notmatch $tunnelRegex)
     } | ForEach-Object { $_.Name })
 
     [pscustomobject]@{

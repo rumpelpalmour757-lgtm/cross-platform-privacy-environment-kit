@@ -500,7 +500,7 @@
     { id: "win-killswitch-dhcp", cat: "Windows 网络与防火墙", priority: "高", title: "启用断网开关且使用 DHCP 时已填写 -DhcpServer", desc: "防止 DHCP 续租被阻断导致租约到期突然断网（v0.3.8 起 Install 会自动拦截漏填）。" },
     { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已复核防火墙放行项与 MSIX 自动放行规则", desc: "运行 Inspect-WindowsFirewall.ps1 确认 MsixClaudeOutboundAllowCount 为 0，无多余第三方全地址出站放行。" },
     { id: "win-ipv6-idle", cat: "Windows 网络与防火墙", priority: "中", title: "已检查所有物理网卡（含断开的以太网）的 IPv6 绑定", desc: "避免日后插上有线网线或连接新热点时经物理网卡走原生 IPv6 绕行。" },
-    { id: "cli-flags", cat: "浏览器与客户端边界", priority: "高", title: "独立 CLI 环境已配置全部 5 项防后台外联开关", desc: "运行 audit_client_boundary.py 确认 DISABLE_TELEMETRY、CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC、DISABLE_ERROR_REPORTING、DISABLE_AUTOUPDATER、DISABLE_GROWTHBOOK 均为 1。" },
+    { id: "cli-flags", cat: "浏览器与客户端边界", priority: "高", title: "已核对独立 CLI 环境的后台连接配置", desc: "运行 audit_client_boundary.py，检查遥测、错误上报、更新和功能标志等项目。不要把文件读取失败或取决于项目信任的结果勾为通过。" },
     { id: "host-boundary", cat: "浏览器与客户端边界", priority: "高", title: "明确区分隔离浏览器与宿主机原生客户端边界", desc: "不把宿主机原生桌面端与隔离浏览器混用；Web 高敏会话固定在独立隔离浏览器内完成。" },
     { id: "local-mcp-bridges", cat: "浏览器与客户端边界", priority: "高", title: "已核查本地 MCP 与宿主机桥接插件（localMcpBridges）", desc: "运行 environment_report.py --html-out 或 audit_client_boundary.py 查看本地 Desktop/CLI 的 MCP 配置数量，确认没有无意间把读取宿主机时钟或本地文件的桥接工具带入隔离会话。" },
     { id: "vm-runtime-health", cat: "浏览器与客户端边界", priority: "中", title: "能区分虚拟机运行日志、网页验证和账号提示", desc: "WebGL 和 no_tpm 记录桌面端的图形与硬件状态。核对网页或账号问题时，先找提示原文、首次可见时间和时区，再对照同一客户端的记录。" },

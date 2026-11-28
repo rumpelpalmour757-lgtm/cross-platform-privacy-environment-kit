@@ -282,8 +282,10 @@ def decode_for_scan(data):
 
 def is_excluded(rel):
     """Private mirrors, caches and local tool output never take part in the sync."""
+    name = rel.name.casefold()
     return (any(part in EXCLUDED_NAMES or part in LOCAL_OUTPUT_NAMES for part in rel.parts)
-            or rel.suffix.lower() in LOCAL_OUTPUT_SUFFIXES)
+            or rel.suffix.lower() in LOCAL_OUTPUT_SUFFIXES
+            or (name.startswith("env-health") and name.endswith((".html", ".json"))))
 
 
 def in_sync_scope(rel):

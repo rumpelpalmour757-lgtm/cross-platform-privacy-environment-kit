@@ -683,8 +683,57 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertEqual(self._switches("read", True, undetermined=[])[0]["status"], "pass")
         unread, _ = self._switches("not_regular_file", False, undetermined=["DISABLE_TELEMETRY"])
         self.assertEqual(unread["status"], "unknown")
-        self.assertIn("Values not recognized as on or off: DISABLE_TELEMETRY.", unread["detail"])
-        self.assertNotIn("environment: DISABLE_TELEMETRY,", unread["detail"])
+        self.assertIn("could not be read", unread["detail"])
+
+    def test_configuration_evidence_accounts_for_bundle_scope_and_unread_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".claude").mkdir()
+            project = root / "project"
+            (project / ".claude").mkdir(parents=True)
+            env = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "0"}
+            report = audit_client_boundary.collect_boundary_audit(system="Linux", home=root, env=env)
+            key = "cli_anti_telemetry_switches"
+            self.assertEqual(checks_by_id(boundary_report(report))[key]["status"], "pass")
+            self.assertFalse(report["cliPrivacyControls"]["skipWebFetchPreflight"])
+            (project / ".claude" / "settings.json").write_text("invalid", encoding="utf-8")
+            report = audit_client_boundary.collect_boundary_audit(system="Linux", home=root, env=env, project_dir=project)
+            wrapped = boundary_report(report)
+            self.assertEqual(checks_by_id(wrapped)[key]["status"], "unknown")
+            html = render_html_report(wrapped)
+            self.assertIn("DISABLE_TELEMETRY: 未确定", html)
+            self.assertIn("跳过 WebFetch 域名安全预检（可选）：未确定", html)
+            self.assertNotIn("are not both enabled", html)
+
+    def test_project_settings_do_not_establish_a_host_installation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            folder = project / ".claude"
+            folder.mkdir(parents=True)
+            (folder / "settings.json").write_text('{"env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}')
+            boundary = audit_client_boundary.collect_boundary_audit(system="Linux", home=root, env={}, project_dir=project)
+            wrapped = boundary_report(boundary)
+            checks = checks_by_id(wrapped)
+            self.assertEqual(checks["host_client_boundary"]["status"], "pass")
+            self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "unknown")
+            self.assertIn("本地 CLI 足迹</strong> 未检测到", render_html_report(wrapped))
+
+    def test_missing_footprints_or_undetermined_env_do_not_imply_pass(self):
+        key = "cli_anti_telemetry_switches"
+        for data in ({}, {"localClientFootprints": {"claudeCliConfigDirPresent": False}}):
+            checks = checks_by_id(boundary_report(data))
+            self.assertEqual(checks["host_client_boundary"]["status"], "unknown")
+            self.assertEqual(checks[key]["status"], "unknown")
+        with tempfile.TemporaryDirectory() as tmp:
+            boundary = audit_client_boundary.collect_boundary_audit(
+                system="Linux", home=Path(tmp), env={"DO_NOT_TRACK": "strange"})
+            self.assertEqual(checks_by_id(boundary_report(boundary))[key]["status"], "unknown")
+
+    def test_incomplete_saved_flags_cannot_pass_based_on_one_enabled_key(self):
+        data = {"localClientFootprints": {"claudeCliConfigDirPresent": True},
+                "cliAntiTelemetryFlags": {"DISABLE_TELEMETRY_enabled": True}}
+        self.assertEqual(checks_by_id(boundary_report(data))["cli_anti_telemetry_switches"]["status"], "unknown")
 
     def test_incomplete_local_inventory_is_unknown_instead_of_pass(self):
         def inventory(**data):

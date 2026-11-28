@@ -276,6 +276,12 @@ class PublicReleaseTests(unittest.TestCase):
         missing_controls = sorted(set(re.findall(r'aria-controls="([^"]+)"', html)) - ids)
         self.assertEqual(missing_controls, [])
 
+    def test_release_archive_includes_the_gitignore_for_local_evidence(self):
+        self.assertTrue((REPO / ".gitignore").is_file(), "the ZIP must include .gitignore")
+        patterns = _export_ignored_patterns()
+        if patterns is not None:
+            self.assertFalse(_is_export_ignored(".gitignore", patterns))
+
     def test_release_archive_keeps_relative_links_working(self):
         """Links must not point into paths that .gitattributes leaves out of the release ZIP."""
         patterns = _export_ignored_patterns()
