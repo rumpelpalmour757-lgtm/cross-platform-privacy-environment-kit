@@ -1,90 +1,44 @@
-<p align="center">
-  <img src="docs/images/logo.svg" alt="" width="76" height="76">
-</p>
+# <img src="docs/images/logo.svg" alt="" width="32" height="32"> 跨平台网络隐私与本机环境工具包
 
-<h1 align="center">跨平台网络隐私与本机环境工具包</h1>
+查看电脑当前的路由、DNS 和防火墙状态，生成一份可离线阅读的体检单。Windows 另有防火墙规则预览和回退工具。手机端提供配置模板和核对清单。
 
-<p align="center">
-  <b>只读体检、统一路由、Windows 防泄漏护盾、配置安全快照、干净原创实测报告与离线交互工作台——按需取用，不做黑箱。</b>
-</p>
+[下载 v0.4.2 ZIP](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.2/cross-platform-privacy-environment-kit-v0.4.2.zip) · [打开交互工作台](https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/) · [阅读跨端实测报告](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)
 
-<p align="center">
-  <a href="#这是什么"><b>这是什么</b></a>
-  &nbsp;·&nbsp;
-  <a href="#交互式展示与配置工作台ui"><b>交互工作台</b></a>
-  &nbsp;·&nbsp;
-  <a href="#快速开始"><b>快速开始</b></a>
-  &nbsp;·&nbsp;
-  <a href="#干净版跨端实测综合报告"><b>综合报告</b></a>
-  &nbsp;·&nbsp;
-  <a href="#验证到哪一步"><b>验证边界</b></a>
-  &nbsp;·&nbsp;
-  <a href="#包内目录与模块"><b>包内目录</b></a>
-  &nbsp;·&nbsp;
-  <a href="#许可与署名"><b>许可与署名</b></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit?style=flat-square&color=1D5F8A&logo=github&logoColor=white&label=Stars"></a>
-  <a href="CHANGELOG.md"><img alt="版本 v0.4.2" src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.4.2-1F2A44?style=flat-square"></a>
-  <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="https://img.shields.io/badge/%E7%94%9F%E6%80%81%E6%9D%A1%E7%9B%AE-30%20%E9%A1%B9-1F2A44?style=flat-square"></a>
-  <a href="#验证到哪一步"><img alt="离线单元测试" src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B-1F2A44?style=flat-square"></a>
-  <img alt="需要 Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-1F2A44?style=flat-square">
-  <a href="LICENSE"><img alt="许可 MIT" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-1F2A44?style=flat-square"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml"><img alt="GitHub Actions 测试状态" src="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml/badge.svg"></a>
-</p>
-
-<p align="center">
-  <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="https://img.shields.io/badge/%E6%89%93%E5%BC%80%E4%BA%A4%E4%BA%92%E5%B7%A5%E4%BD%9C%E5%8F%B0-1D5F8A?style=for-the-badge"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="下载发布包（v0.4.2）" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E5%8F%91%E5%B8%83%E5%8C%85-1F2A44?style=for-the-badge"></a>
-  <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="https://img.shields.io/badge/%E5%B9%B2%E5%87%80%E7%89%88%E7%BB%BC%E5%90%88%E6%8A%A5%E5%91%8A-1F2A44?style=for-the-badge"></a>
-</p>
-
-![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 30 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
-
-## 这是什么
-
-这是一套面向 **Windows、macOS、Linux、Android、iPhone / iPad** 的开源网络隐私工程与本机环境自查工具包，主流程是：**只读体检摸清现状 → 生成并静态校验跨端路由 → 按需部署 Windows 防 DNS 旁路或严格断网开关 → 私有权限快照备份与还原**。所有脚本仅使用系统自带运行时与 Python 3.10+ 标准库，默认操作全部只读且自动脱敏本机路径，不内置客户端二进制，也不碰账号凭据。
-
-- **先预览、后变更、随时可回退** — Windows 防火墙与断网脚本均强制区分 `Preview` / `Install` / `Status` / `Remove`；断网开关检测到 DHCP 网卡但漏填 `-DhcpServer` 时直接拒绝安装，避免续租被拦锁死网络。断网开关的回退办法是 `-Action Remove` 和文档里的手工撤销命令；LAN DNS Guard 安装前另外导出一份 `.wfw` 防火墙策略备份，并在日志里记录它的 SHA-256（只记录，不比对），备份位置和导回的后果见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
-- **桌面与 Android 共用同一份生态清单、离线 UI 与 Python 对账** — Windows（v2rayN）的两份生态置顶预设与 Android（v2rayNG + 离线二维码）规则包的前 4 条：30 项生态条目、`160.79.104.0/21` 与两个 Anthropic IPv6 前缀逐项相同，也都置顶阻断 UDP/443；iOS（Shadowrocket）模板是另一种写法：本地地址直连、公网 IPv6 在隧道内拒绝、其余全部走代理，没有国内直连分流，也没有 UDP/443 阻断。macOS 与 Linux 不带路由规则。离线工作台生成的路由 JSON 在单测中与 `build_routing.py` 的输出逐项比对，断网规划器在单测中与 `build_kill_switch.py` 比对规则表。
-- **干净原创、无第三方原文镜像** — `v0.4.0` 公开前已彻底移除此前私有备份里的第三方文章与微信转发镜像目录，并重建干净的 Git 提交历史；所有外部背景仅保留公开出处链接（见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。
-- **明确的能力与合规边界** — 本项目聚焦网络隐私工程、DNS 洁净度、断线防静默回落与安全备份可靠性；仅靠网络配置不能替代服务商的使用条款或地区政策，本项目也不提供任何检测绕过或风控对抗方案。
-
-## 交互式展示与配置工作台（UI）
-
-可以直接访问在线演示 **[GitHub Pages 交互工作台](https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/)**，或者克隆/下载后在浏览器离线双击打开 [docs/index.html](docs/index.html)（**零外部 CDN、零追踪脚本、支持明暗双主题**）。
-
-<table>
-  <tr>
-    <td width="112" align="center">
-      <img src="docs/images/hajimi-mascot.svg" alt="哈基米 (Gemini) 协作徽章" width="84" height="84">
-    </td>
-    <td>
-      <b>五大交互面板 + 哈基米（Gemini）协作小助手</b><br>
-      1. <b>总览与架构</b>：五端入口矩阵、四层纵深防护说明，以及 <b>Celeste × 哈基米（Gemini）</b> 共创名片与互动避坑贴士。<br>
-      2. <b>路由工作台</b>：与 <code>build_routing.py</code> 同源的 5 套预设（分流 + 生态置顶、全公网 + 生态置顶、标准国内直连分流、标准全公网代理、外网优先分流），实时预览、复制或下载路由 JSON 与 30 项加密 DNS 清单。<br>
-      3. <b>Windows 防火墙规划器</b>：与 <code>build_kill_switch.py</code> 同源的规则表与 IPv4 补集区间计算、DHCP 漏填预警、断网开关与 LAN DNS 旁路防护命令生成（卸载命令单独一块）与副作用提示。<br>
-      4. <b>跨端隐私自检清单</b>：参考 <code>PRIVACY-CHECKLIST.md</code> 整理（条目与文档不一一对应），可勾选并自动保存在本地浏览器 <code>localStorage</code>，支持一键导出 Markdown / JSON 验收记录。<br>
-      5. <b>干净版报告浏览器</b>：可视化对照 CLI 冷启动归零实测、MSIX 防火墙规则的离线静态拆检、三态体检与工程权衡卡片、「网页登录卡在哪一步？」分步排查、五端边界矩阵与六大常见误区卡片；右下角随时可展开「哈基米贴士」。
-    </td>
-  </tr>
-</table>
+<a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="版本 v0.4.2" src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.4.2-1F2A44?style=flat-square"></a>
+<a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml"><img alt="GitHub Actions 测试状态" src="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml/badge.svg"></a>
 
 ## 快速开始
 
+下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
+
+**Windows · PowerShell**
+
+```powershell
+py -3 .\environment_report.py --html-out .\env-health.html
+```
+
+**macOS / Linux · 终端**
+
+```bash
+python3 environment_report.py --html-out ./env-health.html
+```
+
+用浏览器打开体检单，查看哪些项目已有证据、哪些存在缺口。标为 `unknown` 的项目表示工具未取得足够证据。分享报告前，请检查其中的时区、UTC 偏移和区域语言。
+
 ### 按平台选择入口
 
-| 平台 / 场景 | 推荐入口 |
-| :--- | :--- |
-| **在线 / 离线交互 UI** | 打开 [GitHub Pages 工作台](https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/) 或本地 [docs/index.html](docs/index.html) 生成配置与自检。 |
-| **Windows** | 先看 [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md) 与下方的只读体检、路由和防火墙命令；严格断网开关见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。 |
-| **macOS / Linux** | 运行 `python3 environment_report.py --html-out ./env-health.html` 导出三态脱敏体检报告（内置客户端边界与本地 MCP 盘点），并按 [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) 核查边界。 |
-| **Android** | 见 [mobile/README.md](mobile/README.md)，通过 13 条规则 JSON 或配套离线二维码导入 `v2rayNG`，并核对电池保活与原生 App 边界。 |
-| **iPhone / iPad** | 见 [mobile/README.md](mobile/README.md)，导入已开启 IPv6 隧道接管的 Shadowrocket 模板并验收。 |
-| **深度实测与边界** | 阅读干净原创综合报告 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)。 |
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 在浏览器预览配置、填写自检清单 | 解压后打开 [离线工作台](docs/index.html)，填好的清单可导出为 Markdown 或 JSON。 |
+| 在 Windows 核对 DNS、防火墙或断网行为 | 先读 [防火墙预览、已知问题和回退步骤](WINDOWS-KILL-SWITCH.md)。安装规则可能中断家用或公司内网的 DNS 解析。 |
+| 在 macOS / Linux 复核体检结果 | 对照 [跨平台隐私检查清单](PRIVACY-CHECKLIST.md) 核查路由和 DNS。 |
+| 在 Android 或 iPhone / iPad 上核对配置 | [移动端指南](mobile/README.md) 分别说明 v2rayNG 和 Shadowrocket 的配置、备份及验证范围。 |
+| 备份或恢复本地配置 | 按[配置快照操作说明](#5-配置目录与-claude-本地数据私有快照)分别备份代理客户端配置和 Claude 本地数据。代理配置快照可能包含明文订阅地址和口令。 |
 
 ### Windows 常用命令（默认先只读）
+
+<details>
+<summary>只读体检与结果判读</summary>
 
 #### 1. 只读体检与客户端边界核查
 
@@ -98,6 +52,11 @@ py -3 .\audit_client_boundary.py
 `environment_report.py` 已内置合并 `audit_client_boundary.py`，输出三态安全摘要（**已通过 / 存在缺口 / 未知盲区 `unknown`**）与可离线双击浏览/打印存 PDF 的 HTML 体检单；自动遮盖个人用户名、自定义网卡名与本地 MCP 命令，并核查 CLI 5 项防后台外联开关与本地 MCP 桥接数量（加 `--project-dir <项目目录>` 时把该项目的 `.mcp.json` 也算进去；配置文件读不了时记为 `unknown`，不当作 0）。关于桌面端，统一体检只报告本机是否装了 Desktop；MSIX 自动写入的防火墙放行规则要看 `Inspect-WindowsFirewall.ps1` 输出的 `MsixClaudeOutboundAllowCount`。Windows 的系统 DNS 一项要每一行列了解析器的网卡记录都设成严格的系统 DoH 自动升级才算通过，TUN 网卡、虚拟网卡、没连上的网卡和 IPv6 记录（例如系统默认的 `fec0:0:0:ffff::1` 这类占位解析器）都算在内，有一行不满足就记 `unknown`；说明里按“地址族 #接口编号”列出这些行，可以用 `Get-DnsClientServerAddress` 对照。
 
 > 体检单里没有用户名和路径，但带着宿主机的时区、UTC 偏移和区域语言，转发或公开前请留意。本仓库的 `.gitignore` 忽略根目录下的 `.html`、`env-health*.html`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
+
+</details>
+
+<details>
+<summary>路由配置的生成与静态校验</summary>
 
 #### 2. 跨端路由规则生成与静态校验
 
@@ -116,6 +75,11 @@ py -3 .\build_routing.py print-doh-domains
   py -3 .\refresh_allowlists.py --output-directory "<仓库外的本机目录>" --commit <40位SHA> --expected-direct-sha256 <64位十六进制> --expected-cidr-sha256 <64位十六进制>
   ```
 
+</details>
+
+<details>
+<summary>Windows 物理网卡的 DNS 防护、安装影响与撤销</summary>
+
 #### 3. 物理网卡防路由器 DNS 旁路（保留分流时推荐）
 
 ```powershell
@@ -133,6 +97,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 
 > **明确副作用**：安装后只要关闭代理客户端或 TUN，系统 DNS 指向路由器（家用网络默认配置）的请求会全部解析失败，公司内网 `10.x` 等私网 DNS 也会被封。规则不分程序，代理客户端自己经路由器 DNS 解析节点域名时，开着代理也可能连不上。需要直连家用或内网 DNS 时，执行 `-Action Remove` 即可恢复；`.wfw` 备份放在哪里、怎样导回、脚本跑不起来时的手工撤销，详见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
 
+</details>
+
+<details>
+<summary>Windows 断网开关与连通性测试</summary>
+
 #### 4. 严格断网开关与真实 TUN 连通校验
 
 完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具包请放在个人主目录下的子文件夹，这一版放在 `C:\Program Files` 下会被拒，见该文档的已知问题）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
@@ -142,6 +111,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 ```
 
 它只向一个网址发一次 HTTPS `HEAD` 请求，看连没连上，不报告出口 IP；默认探测地址是 `https://example.com/`，会真的向这个站点发请求，可以用 `-ProbeUrl` 换成自己的站点。未检测到活动 TUN 隧道路由时，`-Stage normal` 会默认拒绝发包，防止误用真实 IP 直连测试站点；TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`。`tun-down`、`client-down` 等断线阶段怎么做、结果怎么读，见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 的「断线演练」一节。
+
+</details>
+
+<details>
+<summary>配置目录与 Claude 本地数据私有快照</summary>
 
 #### 5. 配置目录与 Claude 本地数据私有快照
 
@@ -174,7 +148,53 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 - 按文件名排除的东西不进备份：`.env*`、`*.key`、`*.pem` 这类密钥文件、`auth.json`、`token.json`、`credentials.json` 等凭据文件和 `.git`。排除了几个，备份完成时会打印一行，并记进快照的 `manifest.json`。
 - “只允许本机盘”实际查了什么：Linux 按 `/proc/mounts` 拒绝 NFS、SMB、9p、sshfs 等网络或共享文件系统；macOS 只拦 iCloud（`~/Library/Mobile Documents`）和 `~/Library/CloudStorage` 下的目录，不查 `/Volumes` 下的网络卷；Windows 只看盘符类型（拒绝网络驱动器），不查 OneDrive 等同步目录。`claude_local_data.py audit` 只读元数据，在网络盘或同步目录上照常盘点，结果里注明 `network_or_synced_storage`；`backup` 仍然拒绝。
 
+</details>
+
+## 这是什么
+
+<details>
+<summary>工具设计、平台差异与架构图</summary>
+
+![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 30 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
+
+- **先预览、后变更、随时可回退** — Windows 防火墙与断网脚本均强制区分 `Preview` / `Install` / `Status` / `Remove`；断网开关检测到 DHCP 网卡但漏填 `-DhcpServer` 时直接拒绝安装，避免续租被拦锁死网络。断网开关的回退办法是 `-Action Remove` 和文档里的手工撤销命令；LAN DNS Guard 安装前另外导出一份 `.wfw` 防火墙策略备份，并在日志里记录它的 SHA-256（只记录，不比对），备份位置和导回的后果见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
+- **桌面与 Android 共用同一份生态清单、离线 UI 与 Python 对账** — Windows（v2rayN）的两份生态置顶预设与 Android（v2rayNG + 离线二维码）规则包的前 4 条：30 项生态条目、`160.79.104.0/21` 与两个 Anthropic IPv6 前缀逐项相同，也都置顶阻断 UDP/443；iOS（Shadowrocket）模板是另一种写法：本地地址直连、公网 IPv6 在隧道内拒绝、其余全部走代理，没有国内直连分流，也没有 UDP/443 阻断。macOS 与 Linux 不带路由规则。离线工作台生成的路由 JSON 在单测中与 `build_routing.py` 的输出逐项比对，断网规划器在单测中与 `build_kill_switch.py` 比对规则表。
+- **干净原创、无第三方原文镜像** — `v0.4.0` 公开前已彻底移除此前私有备份里的第三方文章与微信转发镜像目录，并重建干净的 Git 提交历史；所有外部背景仅保留公开出处链接（见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。
+- **明确的能力与合规边界** — 本项目聚焦网络隐私工程、DNS 洁净度、断线防静默回落与安全备份可靠性；仅靠网络配置不能替代服务商的使用条款或地区政策，本项目也不提供任何检测绕过或风控对抗方案。
+
+</details>
+
+## 交互式展示与配置工作台（UI）
+
+工作台可在浏览器中预览配置、规划 Windows 防火墙规则、导出自检清单和对照实测报告。离线使用时，用浏览器打开发布包里的 [docs/index.html](docs/index.html)。
+
+<details>
+<summary>查看五个面板与协作说明</summary>
+
+<table>
+  <tr>
+    <td width="112" align="center">
+      <img src="docs/images/hajimi-mascot.svg" alt="哈基米 (Gemini) 协作徽章" width="84" height="84">
+    </td>
+    <td>
+      <b>五大交互面板 + 哈基米（Gemini）协作小助手</b><br>
+      1. <b>总览与架构</b>：五端入口矩阵、四层纵深防护说明，以及 <b>Celeste × 哈基米（Gemini）</b> 共创名片与互动避坑贴士。<br>
+      2. <b>路由工作台</b>：与 <code>build_routing.py</code> 同源的 5 套预设（分流 + 生态置顶、全公网 + 生态置顶、标准国内直连分流、标准全公网代理、外网优先分流），实时预览、复制或下载路由 JSON 与 30 项加密 DNS 清单。<br>
+      3. <b>Windows 防火墙规划器</b>：与 <code>build_kill_switch.py</code> 同源的规则表与 IPv4 补集区间计算、DHCP 漏填预警、断网开关与 LAN DNS 旁路防护命令生成（卸载命令单独一块）与副作用提示。<br>
+      4. <b>跨端隐私自检清单</b>：参考 <code>PRIVACY-CHECKLIST.md</code> 整理（条目与文档不一一对应），可勾选并自动保存在本地浏览器 <code>localStorage</code>，支持一键导出 Markdown / JSON 验收记录。<br>
+      5. <b>干净版报告浏览器</b>：可视化对照 CLI 冷启动归零实测、MSIX 防火墙规则的离线静态拆检、三态体检与工程权衡卡片、「网页登录卡在哪一步？」分步排查、五端边界矩阵与六大常见误区卡片；右下角随时可展开「哈基米贴士」。
+    </td>
+  </tr>
+</table>
+
+</details>
+
 ## 干净版跨端实测综合报告
+
+实测报告按客户端记录了观测条件。CLI 冷启动有本机对照记录，Windows Desktop 的防火墙结论来自安装包清单的静态分析。[查看完整报告](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)
+
+<details>
+<summary>报告章节与证据来源</summary>
 
 完整原创报告见 **[docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)**，与操作清单 [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)、[PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) 互相对应。报告采用干净原创结构，覆盖六大核心内容：
 
@@ -185,13 +205,18 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 5. **工具包落地映射与操作副作用**：把每条实证直接落到本仓库的对应脚本与参数，并如实写明每一项副作用。
 6. **干净的外部参考索引**：不夹带任何第三方原文，主要背景来源的公开链接收录在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；正文里另有少量就地引用的官方文档链接。
 
+</details>
+
 ## 包内目录与模块
+
+<details>
+<summary>展开文件和脚本索引</summary>
 
 | 路径 / 文件 | 说明 |
 | :--- | :--- |
 | [docs/index.html](docs/index.html) · `docs/styles.css` · `docs/app.js` | 零外部依赖的离线交互式展示与配置工作台 UI（GitHub Pages 入口） |
 | [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) | 干净原创的跨端客户端边界、四层本机实测与网络防泄漏综合报告 |
-| [docs/images/](docs/images/architecture-cover.svg) | 项目徽标 `logo.svg`、架构总览图 `architecture-cover.svg` 与哈基米徽章 `hajimi-mascot.svg` |
+| [架构总览图](docs/images/architecture-cover.svg) | 项目徽标 `logo.svg`、架构总览图 `architecture-cover.svg` 与哈基米徽章 `hajimi-mascot.svg` |
 | [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md) · [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) | 代理与分流落地优化指南、全平台日常/排错核对清单 |
 | [build_routing.py](build_routing.py) · [claude-doh-domains.txt](claude-doh-domains.txt) · `routing-*.json` | 30 项生态条目置顶的路由生成器、DoH 域名清单与 3 套开箱即用路由模板 |
 | [Manage-WindowsLanDnsGuard.ps1](Manage-WindowsLanDnsGuard.ps1) · [build_lan_dns_guard.py](build_lan_dns_guard.py) | Windows 物理网卡防路由器 53 端口旁路脚本（安装前导出 `.wfw` 备份并记录 SHA-256）与对照规划器 |
@@ -203,9 +228,14 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 | [mobile/README.md](mobile/README.md) · `mobile/` | Android `v2rayNG` 13 条规则、离线二维码、静态校验器与 iOS Shadowrocket 模板 |
 | [CHANGELOG.md](CHANGELOG.md) · [LICENSE](LICENSE) · [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) · [AUTO-UPDATE.md](AUTO-UPDATE.md) | 版本记录、MIT 许可、第三方参考声明与作者本机自动同步脚本的说明（默认不推送；脚本在 `tools/`，发布包里没有） |
 
+</details>
+
 ## 验证到哪一步
 
-只写跑过的，没跑过的不写成通过：
+自动测试覆盖报告生成、规则预览、静态校验和本地快照。Windows 防火墙规则的安装、卸载和断线回退仍需在个人主机上验证。移动端模板做过静态检查，macOS 部分依据 Unix 单测与静态审查。
+
+<details>
+<summary>查看各版本的测试记录与实机验证范围</summary>
 
 ### 做过的
 
@@ -221,17 +251,26 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 - **未在 macOS 真机与旧版 PowerShell 5.1 实跑全部脚本**：macOS 侧逻辑按 Unix 网络接口单测与静态审查验证；PowerShell 5.1 兼容性通过静态语法与空集合边界修复保障，未在独立 Win10 5.1 环境全量实机安装断网开关。
 - **不承诺账号结果或规避平台政策**：网络层与本机边界工具无法替代服务商的使用条款或地区政策。
 
+</details>
+
 ## 离线自检命令
 
-在仓库根目录执行以下命令即可离线复核全部测试（包含 UI 算法与文档链接回归检查；网页算法与 Python 对账的 3 项要用 Node.js，没装时显示为跳过）。只能在 Windows 上跑的用例，在 Linux 和 macOS 上会显示为跳过；只在 Linux 上跑的挂载表用例和只在 POSIX 上跑的文件权限用例，在 Windows 上会显示为跳过（挂载表那项在 macOS 上也跳过）；Windows 上不能建符号链接时（没开开发者模式，也不是管理员），用到符号链接的几项也会跳过；发布包里没有 `tools/`、`docs/releases/` 和 `.gitattributes`，自动同步相关的用例和几项只在完整仓库里才有意义的检查在包里也会跳过，这都不算失败：
+在仓库根目录运行全套测试。Windows 使用 `py -3`，macOS 和 Linux 使用 `python3`。
 
 ```bash
-python -B -m unittest discover -p "test_*.py" -v
+python3 -B -m unittest discover -p "test_*.py" -v
 ```
+
+<details>
+<summary>平台跳过项、Node.js 依赖与维护脚本</summary>
+
+在仓库根目录执行以下命令即可离线复核全部测试（包含 UI 算法与文档链接回归检查；网页算法与 Python 对账的 3 项要用 Node.js，没装时显示为跳过）。只能在 Windows 上跑的用例，在 Linux 和 macOS 上会显示为跳过；只在 Linux 上跑的挂载表用例和只在 POSIX 上跑的文件权限用例，在 Windows 上会显示为跳过（挂载表那项在 macOS 上也跳过）；Windows 上不能建符号链接时（没开开发者模式，也不是管理员），用到符号链接的几项也会跳过；发布包里没有 `tools/`、`docs/releases/` 和 `.gitattributes`，自动同步相关的用例和几项只在完整仓库里才有意义的检查在包里也会跳过，这些都会标为跳过。
 
 Windows 上写成 `py -3 -B -m unittest discover -p "test_*.py" -v`：python.org 的安装程序默认不把 `python` 加进 PATH，这时敲 `python` 会被系统自带的 Microsoft Store 别名接走。
 
 如果你要复用本仓库的本地自动同步与干净打包脚本，请参阅 [AUTO-UPDATE.md](AUTO-UPDATE.md)：默认只在本机提交、不推送（要推送必须加 `--push`），工作区不干净时拒绝运行，源目录里的新文件要用 `--allow-new` 点名，仓库里人工改过的文件不会被源目录悄悄覆盖；提交前照旧执行隐私与版权闸门（只是辅助检查）。脚本在 `tools/` 下，发布包里没有。
+
+</details>
 
 ## 许可与署名
 
