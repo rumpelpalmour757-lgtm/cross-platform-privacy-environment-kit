@@ -25,19 +25,18 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit?style=flat-square&color=1D5F8A&logo=github&logoColor=white&label=Stars"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="版本 v0.4.2" src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.4.2-1F2A44?style=flat-square"></a>
-  <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="https://img.shields.io/badge/%E7%94%9F%E6%80%81%E6%9D%A1%E7%9B%AE-30%20%E9%A1%B9-1F2A44?style=flat-square"></a>
-  <a href="#验证到哪一步"><img alt="离线单元测试" src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B-1F2A44?style=flat-square"></a>
-  <img alt="需要 Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-1F2A44?style=flat-square">
-  <a href="LICENSE"><img alt="许可 MIT" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-1F2A44?style=flat-square"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="版本 v0.4.2" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
+  <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
+  <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
+  <a href="LICENSE"><img alt="许可 MIT" src="docs/images/home/badge-license.svg" width="79" height="26"></a>
   <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml"><img alt="GitHub Actions 测试状态" src="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/actions/workflows/tests.yml/badge.svg"></a>
 </p>
 
 <p align="center">
-  <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="https://img.shields.io/badge/%E6%89%93%E5%BC%80%E4%BA%A4%E4%BA%92%E5%B7%A5%E4%BD%9C%E5%8F%B0-1D5F8A?style=for-the-badge"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.2/cross-platform-privacy-environment-kit-v0.4.2.zip"><img alt="下载发布包（v0.4.2）" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E5%8F%91%E5%B8%83%E5%8C%85-1F2A44?style=for-the-badge"></a>
-  <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="https://img.shields.io/badge/%E5%B9%B2%E5%87%80%E7%89%88%E7%BB%BC%E5%90%88%E6%8A%A5%E5%91%8A-1F2A44?style=for-the-badge"></a>
+  <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.2/cross-platform-privacy-environment-kit-v0.4.2.zip"><img alt="下载发布包（v0.4.2）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
 ![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 30 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
@@ -316,4 +315,4 @@ Windows 上写成 `py -3 -B -m unittest discover -p "test_*.py" -v`：python.org
 - **作者与协作**：
   - 作者：**Celeste**（GitHub：[rumpelpalmour757-lgtm](https://github.com/rumpelpalmour757-lgtm)）
   - 协作开发与公开版重构：**哈基米（Gemini）** 与 AI 助手参与完成了 `v0.4.0–v0.4.1` 的 MIT 公开化整理、干净版原创综合报告归纳、三态可打印 HTML 体检单、零依赖离线交互工作台 UI（[docs/index.html](docs/index.html)）与配套矢量视觉资产；项目定位、隐私边界与公开发布均由作者审核拍板。
-- **同系列公开项目**：[novel-workshop（小说写作工坊）](https://github.com/rumpelpalmour757-lgtm/novel-workshop) · [bjm-portable（BJM 通用迁移包）](https://github.com/rumpelpalmour757-lgtm/bjm-portable) · [rule-conflict-constitution（AI 协作宪法）](https://github.com/rumpelpalmour757-lgtm/rule-conflict-constitution)
+- **同系列公开项目**：[novel-workshop（小说写作工坊）](https://github.com/rumpelpalmour757-lgtm/novel-workshop)（[展示台](https://rumpelpalmour757-lgtm.github.io/novel-workshop/)） · [bjm-portable（BJM 通用迁移包）](https://github.com/rumpelpalmour757-lgtm/bjm-portable)（[展示台](https://rumpelpalmour757-lgtm.github.io/bjm-portable/)） · [rule-conflict-constitution（AI 协作宪法）](https://github.com/rumpelpalmour757-lgtm/rule-conflict-constitution)（[展示台](https://rumpelpalmour757-lgtm.github.io/rule-conflict-constitution/)）

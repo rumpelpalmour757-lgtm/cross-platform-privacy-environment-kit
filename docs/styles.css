@@ -77,6 +77,7 @@
 
 html {
   scroll-behavior: smooth;
+  overflow-x: clip;
 }
 
 body {
@@ -87,6 +88,11 @@ body {
   line-height: 1.65;
   font-size: 15px;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+img {
+  max-width: 100%;
 }
 
 a {
@@ -141,6 +147,12 @@ code {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.brand > div {
+  min-width: 0;
 }
 
 .brand img {
@@ -155,6 +167,7 @@ code {
   font-weight: 700;
   color: var(--ink-strong);
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .brand-sub {
@@ -256,12 +269,12 @@ code {
   margin: 0 auto;
   padding: 0 20px 10px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .tabbar {
   display: inline-flex;
   gap: 6px;
-  min-width: 100%;
 }
 
 .tab-btn {
@@ -323,6 +336,7 @@ code {
   border-radius: var(--radius-md);
   padding: 20px 22px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
 }
 
 .card + .card,
@@ -334,6 +348,13 @@ code {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
+}
+
+.grid-2 > *,
+.grid-3 > *,
+.grid-4 > *,
+.form-grid > * {
+  min-width: 0;
 }
 
 .grid-3 {
@@ -440,6 +461,10 @@ code {
   gap: 12px;
   margin-bottom: 14px;
   flex-wrap: wrap;
+}
+
+.section-head > div {
+  min-width: 0;
 }
 
 .section-head h2 {
@@ -561,6 +586,8 @@ code {
 /* 代码块 */
 .code-wrap {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 
 pre.code-block {
@@ -572,6 +599,7 @@ pre.code-block {
   font-size: 12.8px;
   line-height: 1.55;
   overflow-x: auto;
+  max-width: 100%;
   max-height: 440px;
 }
 
@@ -645,6 +673,8 @@ pre.code-block {
   font-size: 13.8px;
   border: 1px solid var(--border-soft);
   background: var(--bg-soft);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .callout-warn {
@@ -746,6 +776,7 @@ pre.code-block {
 /* 表格 */
 .table-wrap {
   overflow-x: auto;
+  max-width: 100%;
 }
 
 table {
@@ -1009,6 +1040,107 @@ th {
 .toast.show {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+/* 同系列四仓展示台互链条 */
+.suite-strip {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 20px 18px;
+}
+
+.suite-strip-inner {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.suite-strip-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.suite-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.suite-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.suite-link:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+
+.suite-link.current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .suite-link.current {
+  color: #0b111e;
+}
+
+.suite-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+  .topbar-inner {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  .topbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .tabbar-wrap {
+    padding: 0 14px 8px;
+  }
+  .container {
+    padding: 16px 14px 88px;
+  }
+  .hero {
+    padding: 20px 16px;
+  }
+  .hero-cta .btn {
+    width: 100%;
+  }
+  .card {
+    padding: 16px 14px;
+  }
+  .suite-strip {
+    padding: 0 14px 14px;
+  }
+  .footer {
+    padding: 18px 14px 40px;
+  }
 }
 
 /* 页脚 */

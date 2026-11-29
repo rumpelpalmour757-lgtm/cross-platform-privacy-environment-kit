@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="106" height="26" viewBox="0 0 106 26" role="img" aria-label="测试 离线单测">
+  <defs>
+    <clipPath id="r"><rect width="106" height="26" rx="6"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="41" height="26" fill="#475569"/>
+    <rect x="41" width="65" height="26" fill="#1F2A44"/>
+  </g>
+  <rect x="0.5" y="0.5" width="105" height="25" rx="5.5" fill="none" stroke="#64748B" stroke-opacity="0.35"/>
+  <g fill="#FFFFFF" text-anchor="middle" font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5">
+    <text x="20.5" y="17.2" font-weight="500">测试</text>
+    <text x="73.5" y="17.2" font-weight="700">离线单测</text>
+  </g>
+</svg>
