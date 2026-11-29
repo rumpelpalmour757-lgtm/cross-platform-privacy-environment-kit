@@ -574,6 +574,19 @@ console.log(JSON.stringify(results));
         self.assertIn("exit_ip_reputation", rendered)
         self.assertIn("@media print", rendered)
 
+    def test_github_actions_workflows_pin_full_commit_shas(self):
+        if not WORKFLOWS.is_dir():
+            self.skipTest(".github/workflows is excluded from release archive")
+        uses_line = re.compile(r"^\s*-\s*uses:\s*(\S+)", re.MULTILINE)
+        pinned = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+        unpinned = []
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            for match in uses_line.finditer(workflow.read_text(encoding="utf-8")):
+                target = match.group(1)
+                if not pinned.match(target):
+                    unpinned.append(f"{workflow.name}: {target}")
+        self.assertEqual(unpinned, [], "Unpinned GitHub Actions:\n" + "\n".join(unpinned))
+
 
 class ReleaseGateScriptTests(unittest.TestCase):
     """Run release.yml's test gate, taken from the workflow file itself, against a fake "gh api".

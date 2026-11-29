@@ -36,6 +36,7 @@ CONFIG_NAMES = {
     "settings.local.json": "settings",
     ".mcp.json": "mcp",
 }
+SESSION_NAMES = frozenset({"projects", "history.jsonl"})
 PROJECT_NAMES = {
     "CLAUDE.md": "instructions",
     "CLAUDE.local.md": "instructions",
@@ -314,13 +315,17 @@ def _describe_findings(findings):
     return text
 
 
-def scan_work(config, project=None):
+def scan_work(config, project=None, *, include_sessions=True):
     files = []
     directories = []
     skipped = {
         "unsafe_or_unavailable": 0, "excluded_secret_entries": 0, "unsafe_or_unavailable_by_area": {},
     }
     roots = {"user_config_present": False, "project_selected": project is not None}
+    config_names = (
+        CONFIG_NAMES if include_sessions
+        else {name: category for name, category in CONFIG_NAMES.items() if name not in SESSION_NAMES}
+    )
 
     def count_unsafe(area):
         skipped["unsafe_or_unavailable"] += 1
@@ -367,7 +372,7 @@ def scan_work(config, project=None):
             return False
 
     roots["user_config_present"] = selected_names(
-        config, Path("user-config"), CONFIG_NAMES, "user_config_root",
+        config, Path("user-config"), config_names, "user_config_root",
     )
     if project is not None:
         active_project_config = project / ".claude"
@@ -375,25 +380,25 @@ def scan_work(config, project=None):
             raise SnapshotError("Select non-overlapping user and project scopes.")
         roots["project_present"] = selected_names(project, Path("project"), PROJECT_NAMES, "project_root")
         roots["project_config_present"] = selected_names(
-            active_project_config, Path("project") / ".claude", CONFIG_NAMES, "project_config_root",
+            active_project_config, Path("project") / ".claude", config_names, "project_config_root",
         )
     return files, directories, skipped, roots
 
 
-def audit(config, project=None):
+def audit(config, project=None, *, include_sessions=True):
     # The inventory only reads metadata, so it also runs on network or synced storage and says so.
     config = recorded_path(config)
     project = recorded_path(project) if project is not None else None
     on_unsupported_storage = any(
         storage_problem(path) is not None for path in (config, project) if path is not None
     )
-    files, directories, skipped, roots = scan_work(config, project)
+    files, directories, skipped, roots = scan_work(config, project, include_sessions=include_sessions)
     categories = {}
     for entry in files:
         count = categories.setdefault(entry.category, {"files": 0, "bytes": 0})
         count["files"] += 1
         count["bytes"] += entry.identity[3]
-    return {
+    summary = {
         **roots,
         **skipped,
         "files": len(files),
@@ -404,6 +409,9 @@ def audit(config, project=None):
         "contents_read": False,
         "network_or_synced_storage": on_unsupported_storage,
     }
+    if not include_sessions:
+        summary["sessions_excluded"] = True
+    return summary
 
 
 def enforce_unchanged(entry):
@@ -530,7 +538,10 @@ def require_destination(destination):
         ) from exc
 
 
-def backup(config, project, destination, *, require_config=True, allow_inline_secrets=False, report=None):
+def backup(
+    config, project, destination, *,
+    require_config=True, allow_inline_secrets=False, include_sessions=True, report=None,
+):
     """Publish a verified snapshot. A dict passed as report receives what was left out or let through."""
     config = local_path(config)
     project = local_path(project) if project is not None else None
@@ -539,7 +550,7 @@ def backup(config, project, destination, *, require_config=True, allow_inline_se
     ensure_distinct(config, destination)
     if project is not None:
         ensure_distinct(project, destination)
-    selection = scan_work(config, project)
+    selection = scan_work(config, project, include_sessions=include_sessions)
     files, directories, skipped, roots = selection
     unsafe = skipped["unsafe_or_unavailable"]
     if unsafe:
@@ -577,7 +588,7 @@ def backup(config, project, destination, *, require_config=True, allow_inline_se
                 f"{_describe_findings(findings)}. Move secrets to environment variables/keychain "
                 "(placeholders such as ${VAR} are fine), or pass --allow-inline-secrets."
             )
-        if selection != scan_work(config, project):
+        if selection != scan_work(config, project, include_sessions=include_sessions):
             raise SnapshotError("The selected source changed during backup.")
         checked = inventory(payload)
         if expected_files != checked["files"]:
@@ -591,6 +602,8 @@ def backup(config, project, destination, *, require_config=True, allow_inline_se
             # Readers ignore unknown keys, so snapshots without this count stay valid.
             "excluded_secret_entries": skipped["excluded_secret_entries"],
         }
+        if not include_sessions:
+            manifest["sessions_excluded"] = True
         (stage / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         verify(stage)
         published = publish(stage, destination, final_name)
@@ -655,6 +668,10 @@ def main(argv=None):
         entry = commands.add_parser(operation)
         entry.add_argument("--config-dir", help="Defaults to CLAUDE_CONFIG_DIR or ~/.claude.")
         entry.add_argument("--project-dir", help="Optionally select one project for local settings.")
+        entry.add_argument(
+            "--exclude-sessions", action="store_true",
+            help="Leave out projects/ and history.jsonl so only instructions, settings, skills, hooks, and MCP configs are included.",
+        )
         if operation == "backup":
             entry.add_argument("--destination", required=True, help="Existing private local directory.")
             entry.add_argument(
@@ -672,7 +689,10 @@ def main(argv=None):
         if args.command == "audit":
             config = selected_config_path(args.config_dir)
             project = recorded_path(args.project_dir) if args.project_dir else None
-            print(json.dumps(audit(config, project), sort_keys=True, indent=2))
+            print(json.dumps(
+                audit(config, project, include_sessions=not args.exclude_sessions),
+                sort_keys=True, indent=2,
+            ))
         elif args.command == "backup":
             config = selected_config(args.config_dir)
             project = local_path(args.project_dir) if args.project_dir else None
@@ -682,6 +702,7 @@ def main(argv=None):
                 config, project, args.destination,
                 require_config=require_config,
                 allow_inline_secrets=args.allow_inline_secrets,
+                include_sessions=not args.exclude_sessions,
                 report=report,
             )
             print(f"Verified local backup: {path}")

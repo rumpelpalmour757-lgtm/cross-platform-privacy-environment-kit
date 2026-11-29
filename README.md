@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.2"><img alt="版本 v0.4.2" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.3"><img alt="版本 v0.4.3" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -35,7 +35,7 @@
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.2/cross-platform-privacy-environment-kit-v0.4.2.zip"><img alt="下载发布包（v0.4.2）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.3/cross-platform-privacy-environment-kit-v0.4.3.zip"><img alt="下载发布包（v0.4.3）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-本页顶部的下载按钮指向已发布的 v0.4.2。下文的配置审计、路由刷新选项和 Windows 修复随本次源码修订提供，详见[未发布改动](CHANGELOG.md#未发布)。
+本页顶部的下载按钮对应 `v0.4.3` 发布包，已包含 LAN DNS Guard 分阶段安装与回退、断网开关 IPv6 拆分（`::/1` + `8000::/1`）与卸载残留规则检测、Windows 备份拦截 OneDrive 同步目录、`claude_local_data.py --exclude-sessions` 及 `refresh_allowlists.py --require-pinned` 等修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`、事先存好手工撤销命令，不要在公司管控电脑上尝试。
 
 下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
 
@@ -69,7 +69,7 @@ python3 environment_report.py --html-out ./env-health.html
 | 在 Windows 核对 DNS、防火墙或断网行为 | 先读 [防火墙预览、已知问题和回退步骤](WINDOWS-KILL-SWITCH.md)。安装规则可能中断家用或公司内网的 DNS 解析。 |
 | 在 macOS / Linux 复核体检结果 | 对照 [跨平台隐私检查清单](PRIVACY-CHECKLIST.md) 核查路由和 DNS。 |
 | 在 Android 或 iPhone / iPad 上核对配置 | [移动端指南](mobile/README.md) 分别说明 v2rayNG 和 Shadowrocket 的配置、备份及验证范围。 |
-| 备份或恢复本地配置 | 按[配置快照操作说明](#5-配置目录与-claude-本地数据私有快照)分别备份代理客户端配置和 Claude 本地数据。代理配置快照可能包含明文订阅地址和口令。 |
+| 备份或恢复本地配置 | 按[配置快照操作说明](#5-配置目录与-claude-本地数据私有快照)分别备份代理客户端配置和 Claude 本地数据。两类快照均为未加密明文：代理配置含订阅地址和口令，Claude 备份默认含对话记录（可用 `--exclude-sessions` 排除）。 |
 
 ### Windows 常用命令（默认先只读）
 
@@ -86,6 +86,8 @@ py -3 .\audit_client_boundary.py
 ```
 
 `environment_report.py` 已内置合并 `audit_client_boundary.py`，输出三态安全摘要（**已通过 / 存在缺口 / 未知盲区 `unknown`**）与可离线双击浏览/打印存 PDF 的 HTML 体检单；自动遮盖个人用户名、自定义网卡名与本地 MCP 命令，并核查 CLI 5 项防后台外联开关与本地 MCP 桥接数量（加 `--project-dir <项目目录>` 时把该项目的 `.mcp.json` 也算进去；配置文件读不了时记为 `unknown`，不当作 0）。指定项目时也核对其 `.claude/settings.json` 和 `.claude/settings.local.json`。离线结果反映读到的配置，不能验证运行中的 CLI 是否信任该项目，或是否受管理员策略覆盖。关于桌面端，统一体检只报告本机是否装了 Desktop；MSIX 自动写入的防火墙放行规则要看 `Inspect-WindowsFirewall.ps1` 输出的 `MsixClaudeOutboundAllowCount`。Windows 的系统 DNS 一项要每一行列了解析器的网卡记录都设成严格的系统 DoH 自动升级才算通过，TUN 网卡、虚拟网卡、没连上的网卡和 IPv6 记录（例如系统默认的 `fec0:0:0:ffff::1` 这类占位解析器）都算在内，有一行不满足就记 `unknown`；说明里按“地址族 #接口编号”列出这些行，可以用 `Get-DnsClientServerAddress` 对照。
+
+> **CLI 防后台外联开关的取舍**：设置 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`（或 `DISABLE_GROWTHBOOK`）会一并关闭远程功能开关评估，依赖特性门控的功能（如 Channels、`/rc` 远程控制等，参见 `anthropics/claude-code#36460`）会静默不可用；该变量还会把自动更新、错误上报与 `/feedback` 打包关掉，需自行跟进版本升级；恢复默认须从配置/环境中删除变量键而非改成 `0` 或 `false`。这几项只控制客户端运营遥测，不涉及账户级模型训练设置，详见 [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)。
 
 > 体检单里没有用户名和路径，但带着宿主机的时区、UTC 偏移和区域语言，转发或公开前请留意。此修订的源码和分发 ZIP 都包含 `.gitignore`，默认忽略根目录下的 `.html`、`env-health*.html`、`env-health*.json`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
 
@@ -105,10 +107,11 @@ py -3 .\build_routing.py print-doh-domains
 
 - 启用严格断网开关或要求最高出口一致性时，建议使用 [routing-claude-global.json](routing-claude-global.json)，将 `domainStrategy` 设为 `AsIs` 并把 [claude-doh-domains.txt](claude-doh-domains.txt) 绑定到远端加密 DNS。其他域名策略没有测过：选了遇到 IP 规则就先解析域名的策略（如 `IPOnDemand`）时，解析到两个 Anthropic IPv6 前缀的主机名可能在 IPv6 阻断那一条就被拦下，表现为打不开。
 - 保留国内直连分流时，建议使用 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)（30 项生态条目、IPv4 网段与 IPv6/QUIC 兜底均排在 `geosite:cn` 之前）。
-- 使用 [refresh_allowlists.py](refresh_allowlists.py) 拉取上游国内直连预览时，需要沿用生态预设时加 `--claude-ecosystem`。新目录默认生成六条通用规则。使用过生态预览的目录再次刷新时，须明确选择 `--claude-ecosystem` 或 `--generic`。建议显式指定已审阅的 `--commit <40位SHA>` 及 `--expected-direct-sha256` / `--expected-cidr-sha256`。`--output-directory` 必须给，请指向仓库外面的本机目录：预览写进跑自动同步的那份克隆，会成为未跟踪的文件，下一次自动同步会因为工作区不干净停下。
+- **路由预设的共享副作用**：30 项生态条目里包含 `cdnjs.cloudflare.com`、`cdn.jsdelivr.net`、`recaptcha.net`、`stripe.com`、`sentry.io`、`segment.com`、`hcaptcha.com` 等大量网站共用的公共资源，分流模式下其他网站访问它们时也会走代理；此外**分流预设（`routing-claude-ecosystem.json`）与全局预设（`routing-claude-global.json`）均在顶部屏蔽经过客户端的所有应用 `udp/443`（HTTP/3）**，强制回退 TCP/443。
+- 使用 [refresh_allowlists.py](refresh_allowlists.py) 拉取上游国内直连预览时，不带锁定参数默认拉取上游可变的 `release` 分支；建议加上 `--require-pinned` 并显式指定已审阅的 `--commit <40位SHA>` 或两侧 `--expected-*-sha256`（加了 `--require-pinned` 后未给锁定参数会直接拒绝联网）。需要沿用生态预设时加 `--claude-ecosystem`；新目录默认生成六条通用规则，使用过生态预览的目录再次刷新时须明确选择 `--claude-ecosystem` 或 `--generic`。`--output-directory` 必须给，请指向仓库外面的本机目录：预览写进跑自动同步的那份克隆，会成为未跟踪的文件，下一次自动同步会因为工作区不干净停下。
 
   ```powershell
-  py -3 .\refresh_allowlists.py --claude-ecosystem --output-directory "<仓库外的本机目录>" --commit <40位SHA> --expected-direct-sha256 <64位十六进制> --expected-cidr-sha256 <64位十六进制>
+  py -3 .\refresh_allowlists.py --require-pinned --claude-ecosystem --output-directory "<仓库外的本机目录>" --commit <40位SHA> --expected-direct-sha256 <64位十六进制> --expected-cidr-sha256 <64位十六进制>
   ```
 
 </details>
@@ -140,7 +143,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 
 #### 4. 严格断网开关与真实 TUN 连通校验
 
-完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具目录须避免给普通共享用户组写入或变更权限；此修订已纠正 `C:\Program Files` 只读执行权限的误判，详见该文档第 1 条）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
+完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（断网开关只接受字面固定 IPv4 上游，节点换 IP 或使用共享 CDN 会把代理自己也挡掉；使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具目录须避免给普通共享用户组写入或变更权限；`v0.4.3` 已修复 `C:\Program Files` 只读执行权限误判、Windows 11 `::/0` 安装报错与卸载残留规则静默提示，详见该文档末尾的「已知问题与版本修复记录」）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -Stage normal -AsJson
@@ -155,7 +158,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 
 #### 5. 配置目录与 Claude 本地数据私有快照
 
-两个脚本分工不同：`config_snapshot.py` 备份 v2rayN 的配置目录，**不做明文密钥检查**，快照就是明文，里面有订阅地址和口令；明文密钥检查只有 `claude_local_data.py` 有。两者都只写本机磁盘、拒绝符号链接，Windows 上给快照设当前账户私有的 NTFS 权限。存放快照的目录要事先建好，只有你自己能访问，最好放在已启用磁盘加密的本机盘上（脚本不检查磁盘是否加密）。
+两个脚本生成的快照都是**不加密的明文目录**，分工不同：`config_snapshot.py` 备份 v2rayN 的配置目录，**不做明文密钥检查**，里面有订阅地址和节点口令；`claude_local_data.py` 备份 Claude Code 本地数据，只对配置文件做启发式明文密钥检查，**默认包含 `projects/` 和 `history.jsonl` 对话历史且不对会话正文扫密钥**（只想备份配置与记忆、不带对话记录时加 `--exclude-sessions`）。两者都只写本机磁盘、拒绝符号链接，Windows 上拒绝 `OneDrive` 环境变量下的同步目录并给快照设当前账户私有的 NTFS 权限。存放快照的目录要事先建好，只有你自己能访问，最好放在已启用磁盘加密的本机盘上（脚本不检查磁盘是否加密）。
 
 ```powershell
 # 代理客户端配置快照：不加 --backup-root 时放在 ~/clash-guard-backup（即 %USERPROFILE%\clash-guard-backup）
@@ -174,6 +177,8 @@ py -3 .\config_snapshot.py restore "<快照目录>" --config-dir "C:\实际路�
 # Claude Code 本地数据：盘点、备份、校验、恢复到新目录
 py -3 .\claude_local_data.py audit
 py -3 .\claude_local_data.py backup --destination "C:\Users\<USER>\claude-backups"
+# 只备份配置、记忆与插件元数据，排除 projects/ 与 history.jsonl 对话记录：
+py -3 .\claude_local_data.py backup --exclude-sessions --destination "C:\Users\<USER>\claude-backups"
 py -3 .\claude_local_data.py verify "<生成的快照目录>"
 py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在的本机目录>"
 ```
@@ -181,9 +186,9 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 - 备份排除 `~/.claude.json`。默认的 `claude mcp add`（local 作用域）和 user 作用域的 MCP 配置保存在这个用户文件中。迁移时单独记录服务器名称、作用域和所需环境变量，在新设备上重新添加。项目作用域的配置保存在 `.mcp.json`，备份时可用 `--project-dir` 选取对应项目。详见 [MCP 作用域说明](https://code.claude.com/docs/en/mcp#mcp-installation-scopes)。
 - `--destination` 指向的目录要事先建好，而且只有你自己能访问；不存在时报 `The destination directory does not exist.`。`recover` 恢复到一个新目录，可以直接选放快照的那个目录，但不能选快照里面。
 - Windows 默认不支持超过 260 个字符的路径。Claude Code 按项目路径给会话目录起名，名字本来就长，再放进快照目录后可能超长，这时备份或恢复会停下并提示路径过长（快照在发布前按最终路径的长度校验过，不会出现“备份报成功、事后打不开”）。把 `--destination` 选在短一点的位置（如 `D:\cb`），或者开启长路径支持：python.org 安装程序最后一页的 “Disable path length limit”，或把注册表里的 `LongPathsEnabled` 设为 1。
-- 备份前对 `settings.json`、`settings.local.json`、`.mcp.json` 做启发式的明文密钥检查（键名、常见密钥形状、URL 里的口令、命令行参数里的密钥）；这些文件不是严格 JSON（带注释、尾逗号）时按“无法确认”拒绝。藏在 URL 路径里的令牌、写成 JSON 数字的值、`-p` 这类短参数后面的值、hook 或 statusLine 命令里用空格隔开的 `--api-key 值`、`--token 值`（值是常见密钥形状的照样能查出；`.mcp.json` 参数列表里分成两项的 `--api-key`、`值`，以及命令里的 `--token=值` 也能查出）、命令里加了引号的赋值（如 `export API_TOKEN="…"`、PowerShell 的 `$env:API_TOKEN="…"`；值是 `sk-ant-`、`ghp_` 这类常见密钥形状的除外）查不出来。下面这些不算明文密钥：权限规则里的命令名（如 `Bash(gh auth token:*)`）、`--key` 后面的文件路径、对环境变量的引用（`${变量}`、`$变量`，PowerShell 的 `$env:变量`，cmd 的 `%变量%`）、grep 或 rg 的匹配模式（`'token=|password='`、`'token=\w+'`；只看第一个字符：命令里以 `|`、`\`、`(`、`[` 开头的值一律当成匹配模式放过，真密钥以这几个字符开头时也会漏掉）、`echo 'Password: not stored here'` 这类冒号后面是几个词的提示文字（`Authorization`、`Cookie`、`X-Api-Key` 等认证请求头，以及 `-H`、`--header` 后面的请求头除外，写成一项、不带空格的 `--header=名字: 值`、`-H=名字: 值` 也算）、`--token-limit=200000`、`TOKEN_LIMIT`、`COOKIE_DOMAIN` 这类以 limit、max、count、size、length、domain 等结尾的名字。hook 或 statusLine 命令里出现“名字=一个词”“名字: 一个词”时仍可能误报：看报错列出的键路径，确认不是密钥后加 `--allow-inline-secrets`。会话记录（`history.jsonl`、`projects/`）不检查。加 `--allow-inline-secrets` 会照样备份，并列出放过了哪些文件和键名。
+- 备份前对 `settings.json`、`settings.local.json`、`.mcp.json` 做启发式的明文密钥检查（键名、常见密钥形状、URL 里的口令、命令行参数里的密钥）；这些文件不是严格 JSON（带注释、尾逗号）时按“无法确认”拒绝。藏在 URL 路径里的令牌、写成 JSON 数字的值、`-p` 这类短参数后面的值、hook 或 statusLine 命令里用空格隔开的 `--api-key 值`、`--token 值`（值是常见密钥形状的照样能查出；`.mcp.json` 参数列表里分成两项的 `--api-key`、`值`，以及命令里的 `--token=值` 也能查出）、命令里加了引号的赋值（如 `export API_TOKEN="…"`、PowerShell 的 `$env:API_TOKEN="…"`；值是 `sk-ant-`、`ghp_` 这类常见密钥形状的除外）查不出来。下面这些不算明文密钥：权限规则里的命令名（如 `Bash(gh auth token:*)`）、`--key` 后面的文件路径、对环境变量的引用（`${变量}`、`$变量`，PowerShell 的 `$env:变量`，cmd 的 `%变量%`）、grep 或 rg 的匹配模式（`'token=|password='`、`'token=\w+'`；只看第一个字符：命令里以 `|`、`\`、`(`、`[` 开头的值一律当成匹配模式放过，真密钥以这几个字符开头时也会漏掉）、`echo 'Password: not stored here'` 这类冒号后面是几个词的提示文字（`Authorization`、`Cookie`、`X-Api-Key` 等认证请求头，以及 `-H`、`--header` 后面的请求头除外，写成一项、不带空格的 `--header=名字: 值`、`-H=名字: 值` 也算）、`--token-limit=200000`、`TOKEN_LIMIT`、`COOKIE_DOMAIN` 这类以 limit、max、count、size、length、domain 等结尾的名字。hook 或 statusLine 命令里出现“名字=一个词”“名字: 一个词”时仍可能误报：看报错列出的键路径，确认不是密钥后加 `--allow-inline-secrets`。会话记录（`history.jsonl`、`projects/`）默认一并明文复制且不扫描密钥；不希望快照携带对话历史时，在 `audit` 或 `backup` 加 `--exclude-sessions`（清单里会记 `sessions_excluded: true`）。加 `--allow-inline-secrets` 会照样备份，并列出放过了哪些文件和键名。
 - 按文件名排除的东西不进备份：`.env*`、`*.key`、`*.pem` 这类密钥文件、`auth.json`、`token.json`、`credentials.json` 等凭据文件和 `.git`。排除了几个，备份完成时会打印一行，并记进快照的 `manifest.json`。
-- “只允许本机盘”实际查了什么：Linux 按 `/proc/mounts` 拒绝 NFS、SMB、9p、sshfs 等网络或共享文件系统；macOS 只拦 iCloud（`~/Library/Mobile Documents`）和 `~/Library/CloudStorage` 下的目录，不查 `/Volumes` 下的网络卷；Windows 只看盘符类型（拒绝网络驱动器），不查 OneDrive 等同步目录。`claude_local_data.py audit` 只读元数据，在网络盘或同步目录上照常盘点，结果里注明 `network_or_synced_storage`；`backup` 仍然拒绝。
+- “只允许本机盘”实际查了什么：Linux 按 `/proc/mounts` 拒绝 NFS、SMB、9p、sshfs 等网络或共享文件系统；macOS 只拦 iCloud（`~/Library/Mobile Documents`）和 `~/Library/CloudStorage` 下的目录，不查 `/Volumes` 下的网络卷；Windows 拒绝网络驱动器，并拦截环境变量 `OneDrive`、`OneDriveConsumer`、`OneDriveCommercial` 指向的同步目录（Dropbox、坚果云等其他第三方同步盘目录不自动识别，仍须自行避开）。`claude_local_data.py audit` 只读元数据，在网络盘或同步目录上照常盘点，结果里注明 `network_or_synced_storage`；`backup` 直接拒绝。
 
 </details>
 
@@ -197,7 +202,7 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 - **先预览、后变更、随时可回退** — Windows 防火墙与断网脚本均强制区分 `Preview` / `Install` / `Status` / `Remove`；断网开关检测到 DHCP 网卡但漏填 `-DhcpServer` 时直接拒绝安装，避免续租被拦锁死网络。断网开关的回退办法是 `-Action Remove` 和文档里的手工撤销命令；LAN DNS Guard 安装前另外导出一份 `.wfw` 防火墙策略备份，并在日志里记录它的 SHA-256（只记录，不比对），备份位置和导回的后果见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
 - **桌面与 Android 共用同一份生态清单、离线 UI 与 Python 对账** — Windows（v2rayN）的两份生态置顶预设与 Android（v2rayNG + 离线二维码）规则包的前 4 条：30 项生态条目、`160.79.104.0/21` 与两个 Anthropic IPv6 前缀逐项相同，也都置顶阻断 UDP/443；iOS（Shadowrocket）模板是另一种写法：本地地址直连、公网 IPv6 在隧道内拒绝、其余全部走代理，没有国内直连分流，也没有 UDP/443 阻断。macOS 与 Linux 不带路由规则。离线工作台生成的路由 JSON 在单测中与 `build_routing.py` 的输出逐项比对，断网规划器在单测中与 `build_kill_switch.py` 比对规则表。
 - **干净原创、无第三方原文镜像** — `v0.4.0` 公开前已彻底移除此前私有备份里的第三方文章与微信转发镜像目录，并重建干净的 Git 提交历史；所有外部背景仅保留公开出处链接（见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。
-- **明确的能力与合规边界** — 本项目聚焦网络隐私工程、DNS 洁净度、断线防静默回落与安全备份可靠性；仅靠网络配置不能替代服务商的使用条款或地区政策，本项目也不提供任何检测绕过或风控对抗方案。
+- **明确的能力与合规边界** — 本项目中的外围域名同出口路由、宿主机时区/语言自查与前端脚本静态分析，作用是排查分流配置带来的双出口分裂与断线泄漏；Anthropic 的[支持地区政策](https://www.anthropic.com/legal/supported-regions)按用户实际物理位置判断（中国大陆、香港和澳门均不在支持名单内），防泄漏改变不了实际所在地，从不支持的地区经代理或 VPN 访问仍可能违反条款并导致账号被停用。在受支持地区用于常规网络防泄漏与隐私加固时不受此限。
 
 </details>
 
@@ -276,17 +281,17 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 
 ### 做过的
 
-- **跨平台离线单元测试**：全套 `test_*.py`（项数以运行结果为准），覆盖统一三态体检与可打印 HTML 渲染/转义、本地 MCP 桥接脱敏盘点、路由生成与校验、Windows 断网开关与 LAN DNS 规划器、配置快照安全边界、Android/iOS 规则静态校验、自动同步脚本在临时仓库里的同步、还原与隐私闸门、MIT 与零镜像回归检查、全仓 Markdown 相对链接与发布包断链检查，以及通过 Node.js 对 `docs/app.js` 与 Python `build_routing.py` / `build_kill_switch.py` 的一致性交叉对账（平台专属用例按运行环境显式跳过）。v0.4.1 在 Windows Python 3.13 与 Linux（WSL Ubuntu）Python 3 下跑过；v0.4.2 的全套由 GitHub Actions 在 ubuntu-latest 的 Python 3.10、3.13 和 windows-latest 的 Python 3.13 上跑（以合并前最后一次 CI 结果为准），本地另在 Linux 上用 Python 3.11、3.12、3.13 跑过。v0.4.2 以后（还没有发版）CI 又加了两样：ubuntu 的两个任务跑完全套以后，在 Windows 模拟（`tools/ci/sitecustomize.py`：符号链接的临时目录、带空格和中文的路径、CRLF 的文本管道和文本文件、ntpath 规则的 `~名字`、cp950 输出编码）下再跑一遍；照发布工作流用 `git archive` 打出发布包，解到带空格和中文的目录，在 ubuntu-latest 和 windows-latest 上各跑一遍全套。发布工作流打包前要求这个提交上的测试全绿。CI 的 Windows 是英文系统，没有在中文（繁体或简体）Windows 上跑过；Windows 上的中文代码页、长路径、目录联接、大小写不敏感这几类情况，是在 Linux 上用模拟（改输出编码、打补丁）测的。
-- **PowerShell 语法与逻辑核验**：所有 `.ps1` 脚本经解析与逻辑核查，确认 DHCP 漏填拦截与 PowerShell 5.1 严格模式空数组分支已修复；断网开关补集输出与 Python 规划器一致。CI 的 windows-latest 上用 Windows PowerShell 5.1 解析全部 `.ps1`，并实际运行两个管理脚本的 `Preview`（和 Python 规划器对账）与验收脚本的一项参数检查；`Install`、`Remove`、`Status` 没有在 Windows 上运行过。v0.4.2 没有改 `.ps1`，已确认还没修的问题见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 末尾的「已知问题」。
-- **本机四层无侵入实测与可视化核验**：在隔离临时目录下完成 CLI `2.1.330` 冷启动归零对照、MSIX 安装包离线静态拆检与 39 目标路由分流对账；v0.4.1 时用无头浏览器实拍核验了 `docs/index.html` 明暗主题与矢量图的渲染排版，v0.4.2 改过的页面和架构图没有在浏览器里重新看过。
+- **跨平台离线单元测试**：全套 `test_*.py`（项数以运行结果为准），覆盖统一三态体检与可打印 HTML 渲染/转义、本地 MCP 桥接脱敏盘点、路由生成与校验、Windows 断网开关与 LAN DNS 规划器、配置快照安全边界（含 Windows OneDrive 同步目录拦截与 `--exclude-sessions`）、Android/iOS 规则静态校验、自动同步脚本在临时仓库里的同步、还原与隐私闸门、MIT 与零镜像回归检查、GitHub Actions 提交哈希固定检查、全仓 Markdown 相对链接与发布包断链检查，以及通过 Node.js 对 `docs/app.js` 与 Python `build_routing.py` / `build_kill_switch.py` 的一致性交叉对账（平台专属用例按运行环境显式跳过）。CI 在 `ubuntu-latest`（Python 3.10、3.13 及 `tools/ci/sitecustomize.py` Windows 模拟）与 `windows-latest`（Python 3.13）上运行，并通过 `archive` 任务把 `git archive` 生成的发布包解到带空格和中文的目录后在双系统各跑一遍全套；发布工作流打包前要求目标提交上的测试全绿。`v0.4.3` 另已在简体中文 Windows 11（Python 3.12、Node.js、Windows PowerShell）实机上跑通全套离线测试。
+- **PowerShell 语法与桩逻辑核验**：所有 `.ps1` 脚本经解析与逻辑核查，确认 DHCP 漏填拦截、PowerShell 5.1 严格模式空数组分支、目录 ACL 写权限位掩码、IPv6 `@('::/1', '8000::/1')` 拆分、LAN DNS Guard 分阶段回退及两份管理脚本卸载残留规则退出码 `2` 分支已通过 Windows PowerShell 桩测试与 `Preview` 对账；仍保留的限制见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 末尾的「已知问题与版本修复记录」。
+- **本机四层无侵入实测与可视化核验**：在隔离临时目录下完成 CLI `2.1.330` 冷启动归零对照、MSIX 安装包离线静态拆检与 39 目标路由分流对账；`v0.4.1` 时用无头浏览器实拍核验了 `docs/index.html` 明暗主题与矢量图的渲染排版，后续版本对页面文案与规则表的修订通过单测与本地链接检查核对，未在真实浏览器中逐版重拍。
 - **公开前隐私与历史核查**：公开前重建单提交干净历史，确认仓库工作区与 Git 历史中均无本机用户名路径、个人代理节点链接、第三方原文镜像或微信转发原文。
 
 ### 没做的
 
-- **未在 CI 中修改真实防火墙或连真实代理节点**：单元测试验证规则规划与参数拦截，不会在 CI runner 上真实改写 Windows 防火墙或联网拨号；PowerShell 一侧只做语法解析和 `Preview` 对账，`Install`、`Remove`、`Status` 与防火墙回退都没有自动化测试。真实断网与断线演练需在个人主机按 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 受控执行。
+- **未在 CI 中修改真实防火墙或连真实代理节点**：单元测试与 PowerShell 桩测试覆盖规则规划、参数拦截，以及两份管理脚本 `Install`、`Remove`、`Status`、分阶段回退与外来规则检测的逻辑分支，但不会在 CI runner 上真实改写系统防火墙或联网拨号；CI 里的 GitHub Actions 已按完整 40 位提交哈希固定，但项目仍是个人维护，脚本未做代码签名。真实断网与断线演练需在个人主机先审阅脚本后按 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 受控执行。
 - **包内不含 Xray 二进制**：`mobile/` 的校验器只做静态结构检查，不做真实内核路由回放；Android 校验器不逐条比对 13 条规则，也不要求兜底规则，改过的文件也可能通过（具体查哪几项见 [mobile/README.md](mobile/README.md)）。
 - **未在 macOS 真机与旧版 PowerShell 5.1 实跑全部脚本**：macOS 侧逻辑按 Unix 网络接口单测与静态审查验证；PowerShell 5.1 兼容性通过静态语法与空集合边界修复保障，未在独立 Win10 5.1 环境全量实机安装断网开关。
-- **不承诺账号结果或规避平台政策**：网络层与本机边界工具无法替代服务商的使用条款或地区政策。
+- **不承诺账号结果或规避平台政策**：网络层防泄漏与出口一致性无法改变实际物理位置，也无法替代服务商的使用条款或[支持地区政策](https://www.anthropic.com/legal/supported-regions)。
 
 </details>
 

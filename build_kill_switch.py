@@ -122,7 +122,7 @@ def build_plan(interface_aliases, upstream_address, upstream_port, upstream_prot
     other_ports = _ranges(0, 65535, (upstream_port,))
     rules = [
         _rule("IPv4OtherAddresses", ipv4_other),
-        _rule("IPv6", ["::/0"]),
+        _rule("IPv6", ["::/1", "8000::/1"]),
         _rule("UpstreamOtherTransport", upstream_addresses, other_transport),
         _rule("UpstreamOtherPorts", upstream_addresses, upstream_protocol, other_ports),
     ]

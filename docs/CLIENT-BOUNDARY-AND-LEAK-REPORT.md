@@ -1,6 +1,6 @@
 # 跨端网络隐私边界与客户端外联实测综合报告
 
-> 适用工具包 `v0.4.2`（MIT 公开版）。四层实测整理于 2026-11-23，Cage 个案于 2026-11-24 核对。
+> 适用工具包 `v0.4.3`（MIT 公开版）。四层实测整理于 2026-11-23，Cage 个案于 2026-11-24 核对。
 > **性质声明**：本报告为干净原创的隐私工程与网络边界技术报告，由作者的本机独立四层实测数据与公开技术背景的原创归纳构成。**不包含任何第三方文章原文拷贝或未授权转载文本**，主要公开背景来源以可复核的外链形式列于文末，正文另有少量就地引用的官方文档链接。
 
 ---
@@ -36,7 +36,7 @@
 ### 1.3 诚实的合规与能力边界
 
 - **网络工程能解决的**：保持出口路径一致、减少 DNS/IPv6/WebRTC 泄漏、阻断断线静默回落、降低配置误改或未备份带来的锁网风险、清晰识别各端暴露面。
-- **仅靠网络工程解决不了的**：平台服务条款与地区适用政策（按用户实际所在地判断）、客户端协议层校验、账单与支付信息一致性、服务端使用行为模型。本工具包与本报告**仅面向隐私工程、防泄漏与系统卫生审计**，不提供任何绕过平台检测、人机验证或服务条款的指导。
+- **仅靠网络工程解决不了的**：平台服务条款与[支持地区政策](https://www.anthropic.com/legal/supported-regions)（按用户实际物理所在地判断，中国大陆、香港和澳门均不在支持名单内；保持同出口与防泄漏改变不了物理位置，从不支持地区经 VPN 或代理访问仍可能违反条款并导致账号被停用）、客户端协议层校验、账单与支付信息一致性、服务端使用行为模型。本工具包与本报告面向受支持地区的常规隐私加固、网络防泄漏与本机环境自检，不提供规避地区政策或服务条款的方案。
 
 ---
 
@@ -74,6 +74,7 @@
 5. **归因头与 `cch` 哈希特征**：系统提示首块包含 `x-anthropic-billing-header`，第一方或 Vertex 模式下会使用非标准 xxHash64 变体计算 5 位十六进制校验值；自定义中转地址模式下不生成 `cch=`。
 6. **历史 3-bit 提示词格式隐写已移除**：2026 年中早期版本中曾出现过的日期分隔符与异形撇号格式编码，在 `2.1.278` 与 `2.1.330` 源码及实测输出中均已确认移除，恢复为标准 ASCII 文本。
 7. **环境卫生加固结果**：在 CLI 配置中补齐全部 5 项防后台外联开关（`DISABLE_TELEMETRY=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`DISABLE_ERROR_REPORTING=1`、`DISABLE_AUTOUPDATER=1`、`DISABLE_GROWTHBOOK=1`）后，双版本复测后台外联均降为 0。
+   - **实际使用的功能取舍**：开启 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`（或 `DISABLE_GROWTHBOOK`）会一并关闭远程功能开关（feature flag）评估，依赖特性门控的功能（如 Channels、`/rc` 远程控制等，参见 `anthropics/claude-code#36460`）会在不报错的情况下不可用；该变量还会把自动更新、错误上报与 `/feedback` 打包关掉，开启后须自行跟进版本升级；部分变量按“已设置”判断，恢复默认须删除变量键而非改成 `0` 或 `false`；这 5 项均与官方文档中的运营遥测控制项对应，不涉及账户级模型训练设置。
 
 #### B. Web 端前端探针（`s-cdn.anthropic.com/s.js` 与登录页观测）
 
@@ -179,17 +180,17 @@
 
 ---
 
-## 五、从实测发现到工具包 `v0.4.2` 的防护映射（含副作用说明）
+## 五、从实测发现到工具包 `v0.4.3` 的防护映射（含副作用说明）
 
 | 实测识别的风险点 | 工具包对应脚本 / 配置 | 必须提前了解的副作用与取舍 |
 | :--- | :--- | :--- |
-| 外围域名出口分裂 & IPv6 502 | `build_routing.py`、`routing-claude-ecosystem.json`、`routing-claude-global.json`、`claude-doh-domains.txt` | **外溢取舍**：分流模式下把 `cdnjs`、`jsdelivr`、`sentry.io`、`stripe.com`、`segment.com`、`recaptcha.net` 等通用域名置顶走代理，会让访问这些资源的国内站点略有绕路变慢。 |
-| 断 TUN 静默回落直连 & MSIX 允许规则穿透 | `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py`（显式物理网卡 Block 优先级高于 Allow） | **DHCP 例外必需**：网卡启用 DHCP 时必须指定 `-DhcpServer`，否则租约续期被拦会导致断网（`v0.3.8` 起 `Install` 会自动拦截未配 `-DhcpServer` 的 DHCP 网卡）；新增 USB 网卡或热点要先 `-Action Remove` 再用新参数 `-Action Install`，两步之间这些网卡不受保护。 |
+| 外围域名出口分裂 & IPv6 502 | `build_routing.py`、`routing-claude-ecosystem.json`、`routing-claude-global.json`、`claude-doh-domains.txt` | **外溢与 HTTP/3 取舍**：分流模式下把 `cdnjs`、`jsdelivr`、`sentry.io`、`stripe.com`、`segment.com`、`recaptcha.net` 等公共域名置顶走代理，会让用到它们的其他网站资源也走代理；此外**分流预设与全局预设均在顶部屏蔽所有经过代理客户端的 `udp/443`（HTTP/3）**，强制回退 TCP/443。 |
+| 断 TUN 静默回落直连 & MSIX 允许规则穿透 | `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py`（显式物理网卡 Block 优先级高于 Allow；IPv6 拆分为 `::/1` + `8000::/1` 兼容 Win11） | **仅支持固定 IPv4 上游 & DHCP 例外必需**：节点换 IP 或共用 CDN 会把代理自身挡掉；网卡启用 DHCP 时必须指定 `-DhcpServer`；卸载时若同组或同前缀仍有外来/被改写规则，返回 `removed-other-rules-remain`（退出码 2）提示人工清理；新增网卡或换上游须先 `Remove` 再 `Install`。 |
 | 分流模式下程序直查路由器 53 端口旁路 DNS | `Manage-WindowsLanDnsGuard.ps1`、`build_lan_dns_guard.py` | **离线解析影响**：安装后一旦关闭代理或 TUN，系统 DNS 指向家用路由器或公司 `10.x` 内网 DNS 的网络会全部解析失败；临时裸连前需运行 `-Action Remove` 精准卸载。 |
 | 宿主机时区/语言、CLI 防外联漏配与防火墙审计 | `audit_client_boundary.py`、`Inspect-WindowsFirewall.ps1`、`Inspect-WindowsProxy.ps1` | 默认全部只读并自动脱敏个人路径与网卡名；仅反映检查时刻的本机状态，不能替代受控断线演练。 |
 | 体检结果盲区隐匿 & 本地 MCP 跨界 | `environment_report.py`（合并 `audit_client_boundary.py` + 三态摘要 + `--html-out` 离线可打印报告） | 离线报告将外部出口信誉、运行态 GPU/TPM 与平台政策固定标为 `unknown`，**不代表自动通过**；MCP 盘点只统计数量、不读取命令和密钥，需人工核对具体桥接用途；体检单不含用户名路径，但带着宿主机时区、UTC 偏移和区域语言。 |
 | Android 规则拼写错漏、后台杀进程与原生边界 | `mobile/android-v2rayng-claude-routing.json`、`mobile/validate_android_v2rayng.py`、`mobile/README.md` | 静态校验脚本不包含 Xray 核心，只做规则结构检查，不逐条比对 13 条规则，改过的文件也可能通过；导入后务必重启 VPN 服务并在真机核对「始终开启 VPN」与电池白名单。 |
-| 客户端配置与本地数据损坏、误删或明文密钥外泄 | `config_snapshot.py`、`claude_local_data.py` | 两者都拒绝网络盘和符号链接，Windows 自动设置私有 NTFS ACL。明文密钥检查只有 `claude_local_data.py` 有：对 `settings.json`、`settings.local.json`、`.mcp.json` 做启发式检查，会话记录不查；`config_snapshot.py` 的快照是明文，含订阅和口令。仍应保存在启用了磁盘加密的本机私人目录中（脚本不检查磁盘是否加密）。 |
+| 客户端配置与本地数据损坏、误删或明文密钥外泄 | `config_snapshot.py`、`claude_local_data.py` | 两者生成的快照均为未加密明文，拒绝网络盘、符号链接与 Windows `OneDrive` 环境变量下的同步目录，Windows 自动设置私有 NTFS ACL。明文密钥检查只有 `claude_local_data.py` 有（仅查配置文件，不扫会话记录；可用 `--exclude-sessions` 排除 `projects/` 与 `history.jsonl` 对话历史）；`config_snapshot.py` 含明文订阅和口令。仍应保存在启用了磁盘加密的本机私人目录中。 |
 
 ---
 

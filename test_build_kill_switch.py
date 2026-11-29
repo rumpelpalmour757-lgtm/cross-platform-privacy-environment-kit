@@ -51,7 +51,7 @@ class KillSwitchPlanTests(unittest.TestCase):
             self.assertEqual(rules[key]["Protocol"], "Any")
             self.assertEqual(rules[key]["RemotePorts"], [])
             self.assertEqual(rules[key]["LocalPorts"], [])
-        self.assertEqual(rules["IPv6"]["RemoteAddresses"], ["::/0"])
+        self.assertEqual(rules["IPv6"]["RemoteAddresses"], ["::/1", "8000::/1"])
         for suffix, proto in kill_switch.NON_TCP_UDP_PROTOCOLS:
             self.assertEqual(rules[suffix]["Protocol"], proto)
             self.assertEqual(rules[suffix]["RemoteAddresses"], ["8.8.8.8"])

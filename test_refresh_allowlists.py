@@ -233,6 +233,27 @@ class RefreshTests(unittest.TestCase):
             with patch.object(Path, "glob", return_value=[candidate]):
                 self.assertFalse(recently_refreshed(root, 24))
 
+    def test_require_pinned_refuses_unpinned_network_fetch_and_allows_pinned(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            output = Path(folder) / "previews"
+            with patch("refresh_allowlists.read_payload", side_effect=AssertionError("must not fetch")):
+                self.assertEqual(main(["--output-directory", str(output), "--require-pinned"]), 1)
+                self.assertEqual(
+                    main([
+                        "--output-directory", str(output), "--require-pinned",
+                        "--expected-direct-sha256", hashlib.sha256(DOMAINS).hexdigest(),
+                    ]),
+                    1,
+                )
+            with patch("refresh_allowlists.read_payload", side_effect=[DOMAINS, NETWORKS]):
+                self.assertEqual(
+                    main([
+                        "--output-directory", str(output), "--require-pinned",
+                        "--commit", "a" * 40,
+                    ]),
+                    0,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

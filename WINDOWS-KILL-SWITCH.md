@@ -14,13 +14,13 @@
 
 装好以后，所选物理网卡上除了上游地址的那一个端口（和可选的 DHCP 续租）以外，出站一律被拦：
 
-- 所选网卡上的 IPv6 出站全部阻断；IPv4 只放行指定上游的单一 TCP/UDP 端口。
+- 所选网卡上的 IPv6 出站全部阻断（拆分为 `::/1` 与 `8000::/1` 两段以兼容 Windows 11 `New-NetFirewallRule` 对 `::/0` 的参数校验）；IPv4 只放行指定上游的单一 TCP/UDP 端口。
 - 局域网里的打印机、NAS、路由器管理页都连不上（它们也是从物理网卡出去的私网地址）。
 - 直连分流（如 `geosite:cn` / `geoip:cn` 直连）会被拦。**启用断网保护时，客户端应配合使用全局代理路由，不要混用国内直连分流**：建议导入随包的 [routing-claude-global.json](routing-claude-global.json)（全公网代理，30 项生态条目置顶，与 README 推荐的是同一份）；不需要生态条目置顶时，可以用 `py -3 .\build_routing.py generate .\routing-global.json --global-proxy` 生成最简的全局代理规则。
 - 从物理网卡发出的 DNS 查询也被拦：客户端里的节点如果写的是域名，客户端解析不了节点地址就连不上。上游要填本机代理直接拨接的固定 IPv4。
 - 服务商换了节点 IP 以后，新地址不在例外里，会一直断网，直到先 `Remove` 再用新地址 `Install`。
 - 需要网页登录的 Wi-Fi（酒店、商场、机场等）过不了认证页：先 `Remove`，认证完再装。
-- 恢复办法：`-Action Remove`；脚本跑不起来时用下文的手工撤销命令。
+- 恢复办法：`-Action Remove`；脚本跑不起来时用下文的手工撤销命令。包内 `.ps1` 脚本未做代码签名，运行需进程级 `Bypass`：动手前请先通读脚本、每一步先跑 `-Action Preview`、事先把下文的手工撤销命令存到本机，不要在受组策略或 IT 管控的公司电脑上尝试。
 
 ## 预览、安装与卸载
 
@@ -69,7 +69,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsKillSwit
 
 已经执行过 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` 的窗口里，也可以写成 `& .\Manage-WindowsKillSwitch.ps1 -Action Remove`。用 `-File` 调用时，多个网卡名不能用逗号写成数组，所以预览和安装请用上面 `& .\…` 加 `@settings` 的写法；`Remove` 不需要网卡参数，不受影响。
 
-`Remove` 输出 `removed` 以后，再看 `Status` 输出里的 `ForeignOrUnexpectedRules` 是否为空，不为空时见[已知问题](#已知问题v042-未修)第 2 条。
+`Remove` 会一并核对规则组 `CPPEK-KillSwitch-v1` 及同名前缀 `CPPEK-KillSwitch-v1-*` 下是否还有描述被改动或外来的残留规则：全部清干净时输出 `Status = removed`（退出码 0）；若仍有残留规则，脚本输出 `Status = removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束，按[已知问题与版本修复记录](#已知问题与版本修复记录)第 2 条逐条核查删除。
 
 ### 脚本跑不起来时的手工撤销
 
@@ -89,7 +89,7 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 } | ForEach-Object { Remove-NetFirewallRule -PolicyStore PersistentStore -Name $_.Name }
 ```
 
-这段命令和 `Remove` 用的是同一组过滤条件（规则名、规则组、描述三项都对上才删）。删完仍然断网时，按[已知问题](#已知问题v042-未修)第 2 条查同组里剩下的规则。
+这段命令和 `Remove` 用的是同一组过滤条件（规则名、规则组、描述三项都对上才删）。删完仍然断网时，按[已知问题与版本修复记录](#已知问题与版本修复记录)第 2 条查同组和同前缀里剩下的规则。
 
 ## 更新保护范围（新网卡、新上游）
 
@@ -131,7 +131,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 
 - `tun-down`、`client-down` 不做预检：断网开关没装或没生效时，请求会从物理网卡直连到探测站点，对方能看到你的真实 IP。用自己控制的站点做 `-ProbeUrl` 更稳妥。
 - 没检测到 TUN 默认路由时，`normal`、`upstream-unreachable` 默认拒绝发包；`-AllowDirectWithoutTun` 跳过这项检查，等于有意用真实 IP 直连，只在明白后果时用。
-- TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`，见[已知问题](#已知问题v042-未修)第 4 条。
+- TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`，见[已知问题与版本修复记录](#已知问题与版本修复记录)第 4 条。
 - 怎么读结果：每个探测的 `Verdict` 是 `observed`（符合预期）、`not-observed`（期望能连上却没连上）、`unexpected-connectivity`（期望断开却连上了，可能回落了直连）或 `inconclusive`。总的 `ObservationsMatchStage` 为 `true` 才算这一阶段符合预期。
 - 断网开关正常工作时，`tun-down`、`client-down` 常见的结果是 `inconclusive`、`Observation` 为 `name-resolution-failed`（curl 退出码 6）：断网开关把物理网卡上发往任何地址的 53 端口也拦了，系统解析不了探测站点的域名，这次没测到连接这一层。想测到连接层，先在隧道正常时跑一次 `normal`，让域名进系统 DNS 缓存（输出里的 `DnsCachedBeforeProbe` 会是 `true`），再马上做断线阶段；缓存过期后又会回到 `inconclusive`。
 
@@ -239,12 +239,12 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 确认列出的是本工具包建的规则后，逐个删除：`Remove-NetFirewallRule -PolicyStore PersistentStore -Name '<规则名>'`。
 
-## 已知问题（v0.4.2 未修）
+## 已知问题与版本修复记录
 
-下面保留 v0.4.2 已知问题的原编号，并标注本修订中的处理结果。真实 Windows 主机上的安装、断线和撤销仍需实测。
+下面保留 v0.4.2 已知问题的原编号，标注 `v0.4.3` 的修复结果，并补记第 7 条 Windows 11 IPv6 规则修复。CI 已用桩命令对两份管理脚本的 `Install`、`Remove`、`Status` 做自动化回归测试，但不会改动 runner 的真实系统防火墙；真实主机上的流量阻断、断线与撤销仍须按上文受控实测。
 
-1. **v0.4.2 的目录 ACL 误判（本修订已修）。** 旧脚本把包含读取权限的复合枚举也计入了写掩码，Program Files 的普通只读执行授权会触发拒绝。本修订只检查独立的写入、删除和权限变更位。仍使用 v0.4.2 ZIP 的用户可在个人目录运行旧脚本，或参考上文的[手工撤销命令](#脚本跑不起来时的手工撤销)。
-2. **断网开关 `Remove` 输出 `removed` 以后，同组里仍可能留着规则。** `Remove` 只删名字、规则组、描述三项都和脚本一致的规则；描述被人在 `wf.msc` 里改过，或者机器上有以后版本用同一规则组建的规则时，这些规则不会被删，输出照样是 `removed`，网络可能仍被拦着。上文的手工撤销命令用的是同一组过滤条件，也删不掉它们。确认办法，三选一：
+1. **v0.4.2 的目录 ACL 误判（v0.4.3 已修）。** 旧脚本把包含读取权限的复合枚举也计入了写掩码，Program Files 的普通只读执行授权会触发拒绝。`v0.4.3` 只检查独立的写入、删除和权限变更位。仍使用 v0.4.2 ZIP 的用户可在个人目录运行旧脚本，或参考上文的[手工撤销命令](#脚本跑不起来时的手工撤销)。
+2. **v0.4.2 断网开关 `Remove` 在同组仍有残留规则时静默输出 `removed`（v0.4.3 已修）。** `Remove` 只自动删除规则名、规则组、描述三项都匹配本工具包的规则；若描述在 `wf.msc` 里被改过，或存在同组/同前缀（`CPPEK-KillSwitch-v1-*`）的外来规则，`v0.4.3` 不再输出 `removed`，而是返回 `Status = removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束。遇到该状态或手工撤销后仍断网时，确认与清理办法三选一：
    - 运行 `-Action Status`（不带其他参数），输出里的 `ForeignOrUnexpectedRules` 应为空；
    - 打开 `wf.msc` → 出站规则 → 右侧“按组筛选”，选 `CPPEK-KillSwitch-v1`，应当一条都没有；
    - 在管理员 PowerShell 里列出同组和同前缀的全部规则：
@@ -257,7 +257,8 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
      ```
 
    列出来的确实是本工具包建的规则（名字以 `CPPEK-KillSwitch-v1-` 开头）时，在管理员窗口逐个删除：`Remove-NetFirewallRule -PolicyStore PersistentStore -Name '<规则名>'`。
-3. **v0.4.2 的 LAN DNS Guard 部分安装（本修订已处理）。** 有旧配置时先核对，匹配则直接返回，不匹配须显式卸载。首次安装分阶段创建禁用规则、复核、启用并再次检查；出错时尝试撤销本次已确认创建的规则。若创建命令本身报错，该规则名会留待核查。若未能确认回退完整，需用 `Status` 核对。修改前的预检失败不会生成空日志。
+3. **v0.4.2 的 LAN DNS Guard 部分安装（v0.4.3 已修）。** 有旧配置时先核对，匹配则直接返回，不匹配须显式卸载。首次安装用互斥锁串行执行，分阶段创建禁用规则、复核、启用并再次检查；出错时尝试撤销本次已确认创建的规则并明确报告回退状态。若创建命令本身报错，该规则名会留待核查；若未能确认回退完整，需用 `Status` 核对。修改前的预检失败不会生成空日志。
 4. **`Test-ProxyState.ps1` 默认把 IPv4 和 IPv6 混在一起预检。** `-AddressFamily` 默认是 `auto`：隧道网卡上只要有 IPv4 或 IPv6 任意一条默认路由就算预检通过，`curl` 也不限定地址族。TUN 只接管 IPv4、物理网卡上还有原生 IPv6 默认路由时，`-Stage normal` 可能通过预检，请求却走 IPv6 从物理网卡直连，测试站点看到真实的 IPv6 地址，结果仍显示符合预期。TUN 只接管 IPv4 时，请显式加 `-AddressFamily ipv4`。预检也不比较路由的跃点数。
-5. **外来防火墙规则。** 本修订的 LAN DNS Guard 在安装前检查规则来源；卸载只处理属于本工具包的本地规则。若仍有外来规则，会列出剩余名称并以非零退出，见上文手工核查步骤。
+5. **外来防火墙规则（v0.4.3 已修）。** `v0.4.3` 的 LAN DNS Guard 与断网开关在卸载时只删除归属本工具包的本地规则；若同组或同名前缀下仍有外来或被改动的规则，两个脚本均返回 `removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束，见上文手工核查步骤。
 6. **`Preview` 能出计划、`Install` 却报 `The selected physical adapter could not be identified`。** 文中查看网卡用的是 `Get-NetAdapter -Physical`，脚本核对网卡时看的是 `HardwareInterface` 属性，个别网卡两种口径给出的结果可能不同（没有实测）。用 `Get-NetAdapter -IncludeHidden | Select-Object Name, HardwareInterface, Status` 看这张网卡的 `HardwareInterface` 是否为 `True`。
+7. **Windows 11 防火墙拒绝 `::/0` 导致断网开关 `Install` 失败（v0.4.3 已修）。** Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。`v0.4.3` 已在 `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py` 与离线工作台规划器中将 IPv6 阻断规则改为等价的 `@('::/1', '8000::/1')` 两段，覆盖完整 IPv6 地址空间。

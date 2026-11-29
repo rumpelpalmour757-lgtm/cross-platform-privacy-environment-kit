@@ -89,6 +89,38 @@ class WindowsStoragePolicyTests(unittest.TestCase):
         ):
             self.assertFalse(claude_local_data.audit("C:/work")["network_or_synced_storage"])
 
+    def test_onedrive_synced_folders_are_rejected_for_backup_and_flagged_in_audit(self):
+        env = {
+            "OneDrive": r"C:\Users\alice\OneDrive",
+            "OneDriveConsumer": r"C:\Users\alice\OneDrive - Personal",
+            "OneDriveCommercial": r"D:\CorpOneDrive",
+        }
+        with patch.object(snapshots, "_windows_drive_type", return_value=3), patch.dict(
+            os.environ, env, clear=False
+        ), patch.object(
+            claude_local_data, "scan_work",
+            return_value=([], [], {"unsafe_or_unavailable": 0, "excluded_secret_entries": 0}, {}),
+        ):
+            for synced in (
+                r"C:\Users\alice\OneDrive",
+                r"c:/users/alice/onedrive/Documents/backups",
+                r"C:\Users\alice\OneDrive - Personal\claude",
+                r"D:\CorpOneDrive\snapshots",
+            ):
+                with self.subTest(synced=synced):
+                    with self.assertRaisesRegex(snapshots.SnapshotError, "cloud-synced folder"):
+                        snapshots.local_path(synced)
+                    self.assertTrue(claude_local_data.audit(synced)["network_or_synced_storage"])
+            # Prefix-similar local sibling and drive roots must not be falsely blocked.
+            self.assertEqual(
+                str(snapshots.local_path(r"C:\Users\alice\OneDriveLocalBackup")),
+                r"C:\Users\alice\OneDriveLocalBackup",
+            )
+        with patch.object(snapshots, "_windows_drive_type", return_value=3), patch.dict(
+            os.environ, {"OneDrive": "C:\\"}, clear=False
+        ):
+            self.assertEqual(str(snapshots.local_path(r"C:\local\backups")), r"C:\local\backups")
+
 
 @unittest.skipUnless(os.name == "nt", "Requires native Windows GetDriveTypeW")
 class NativeWindowsStorageTests(unittest.TestCase):

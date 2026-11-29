@@ -114,6 +114,124 @@ foreach ($path in $scripts) {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SourcePort", result.stderr)
 
+    def _run_mocked_kill_switch(self, args, extra_setup=""):
+        import tempfile
+
+        mocks = r"""
+function Assert-Elevated { 'test-operator' }
+function Assert-SafeElevatedScriptPath {}
+function Assert-UnlinkedLocalDirectory { param($Path, $Label) $Path }
+function Set-PrivateFileAcl { param($FilePath, $OperatorSid) }
+function Get-Service {
+    @([pscustomobject]@{ Status = 'Running' }, [pscustomobject]@{ Status = 'Running' })
+}
+function Get-NetAdapter {
+    param([switch]$IncludeHidden)
+    @([pscustomobject]@{ Name = 'Wi-Fi'; InterfaceIndex = 12; Status = 'Up'; HardwareInterface = $true; InterfaceDescription = 'Intel Wi-Fi' })
+}
+function Get-NetIPInterface {
+    param($InterfaceAlias, $AddressFamily)
+    @([pscustomobject]@{ InterfaceAlias = $InterfaceAlias; Dhcp = 'Enabled' })
+}
+function Get-NetFirewallProfile {
+    param($PolicyStore)
+    foreach ($n in 'Domain', 'Private', 'Public') {
+        [pscustomobject]@{ Name = $n; Enabled = 'True'; AllowLocalFirewallRules = 'True'; DisabledInterfaceAliases = 'NotConfigured' }
+    }
+}
+$script:rules = @{}
+$script:activeExtras = @()
+function New-MockKsRule {
+    param($Name, $Group, $Description, $Enabled, $InterfaceAlias, $Protocol, $RemoteAddress, $RemotePort, $LocalPort)
+    [pscustomobject]@{
+        Name = $Name; DisplayName = $Name; Group = $Group; Description = $Description
+        Enabled = $Enabled; Direction = 'Outbound'; Action = 'Block'; Profile = 'Any'
+        InterfaceAlias = @($InterfaceAlias); Protocol = if ($Protocol) { $Protocol } else { 'Any' }
+        RemoteAddress = @($RemoteAddress)
+        RemotePort = if ($RemotePort) { @($RemotePort) } else { @('Any') }
+        LocalPort = if ($LocalPort) { @($LocalPort) } else { @('Any') }
+    }
+}
+function Get-NetFirewallRule {
+    param($PolicyStore)
+    foreach ($r in $script:rules.Values) { $r.PSObject.Copy() }
+    if ($PolicyStore -eq 'ActiveStore') {
+        foreach ($extra in $script:activeExtras) { $extra.PSObject.Copy() }
+    }
+}
+function New-NetFirewallRule {
+    param($PolicyStore, $Name, $DisplayName, $Group, $Description, $Enabled, $Direction, $Action, $Profile,
+          $InterfaceAlias, $RemoteAddress, $Protocol, $RemotePort, $LocalPort)
+    if (@($RemoteAddress) -contains '::/0') {
+        throw 'Invalid address prefix ::/0 rejected on Windows 11.'
+    }
+    if ($Enabled -ne 'False') {
+        throw 'Expected staged rule to be created disabled first.'
+    }
+    $script:rules[$Name] = New-MockKsRule $Name $Group $Description 'False' $InterfaceAlias $Protocol $RemoteAddress $RemotePort $LocalPort
+}
+function Enable-NetFirewallRule {
+    param($PolicyStore, $Name)
+    foreach ($n in @($Name)) { $script:rules[$n].Enabled = 'True' }
+}
+function Remove-NetFirewallRule {
+    param($PolicyStore, $Name)
+    if ($PolicyStore -ne 'PersistentStore') { throw 'Unexpected store in Remove-NetFirewallRule.' }
+    [void]$script:rules.Remove($Name)
+}
+function Get-NetFirewallAddressFilter { process { [pscustomobject]@{ RemoteAddress = $_.RemoteAddress; LocalAddress = 'Any' } } }
+function Get-NetFirewallPortFilter { process { [pscustomobject]@{ Protocol = $_.Protocol; RemotePort = $_.RemotePort; LocalPort = $_.LocalPort } } }
+function Get-NetFirewallInterfaceFilter { process { [pscustomobject]@{ InterfaceAlias = $_.InterfaceAlias } } }
+function Get-NetFirewallInterfaceTypeFilter { process { [pscustomobject]@{ InterfaceType = 'Any' } } }
+function Get-NetFirewallApplicationFilter { process { [pscustomobject]@{ Program = 'Any'; Package = 'Any' } } }
+function Get-NetFirewallServiceFilter { process { [pscustomobject]@{ Service = 'Any' } } }
+""" + "\n" + extra_setup
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = (SCRIPTS / "Manage-WindowsKillSwitch.ps1").read_text(encoding="utf-8")
+            patched = source.replace("Import-Module NetSecurity -ErrorAction Stop", mocks, 1)
+            patched = patched.replace('"Global\\$Group"', f'"Global\\KsFixture-{root.name}"', 1)
+            script_path = root / "Manage-WindowsKillSwitch.ps1"
+            script_path.write_text(patched, encoding="utf-8")
+            cmd = f"$global:LASTEXITCODE = 0; & .\\Manage-WindowsKillSwitch.ps1 {args} -LogDirectory '{root}'; if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}"
+            proc = subprocess.run(
+                [str(self.powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+                cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=25, check=False,
+            )
+            return proc
+
+    def test_mocked_install_uses_split_ipv6_prefixes_and_rejects_slash_zero(self):
+        proc = self._run_mocked_kill_switch(
+            "-Action Install -IncludeAllPhysicalAdapters -UpstreamAddress '8.8.8.8' "
+            "-UpstreamPort 443 -UpstreamProtocol 'TCP' -DhcpServer @('192.168.1.1')"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["Status"], "installed")
+        self.assertTrue(payload["Policy"]["ConfigurationMatched"])
+        self.assertEqual(len(payload["Policy"]["ActiveRules"]), 15)
+
+    def test_mocked_remove_reports_remaining_foreign_rules_with_exit_code_2(self):
+        clean_setup = r"""
+$script:rules["$Group-IPv6"] = New-MockKsRule "$Group-IPv6" $Group $Owner 'True' @('Wi-Fi') 'Any' @('::/1', '8000::/1') $null $null
+"""
+        clean = self._run_mocked_kill_switch("-Action Remove", extra_setup=clean_setup)
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        clean_payload = json.loads(clean.stdout)
+        self.assertEqual(clean_payload["Status"], "removed")
+        self.assertEqual(clean_payload["RemovedRules"], ["CPPEK-KillSwitch-v1-IPv6"])
+
+        foreign_setup = r"""
+$script:rules["$Group-IPv6"] = New-MockKsRule "$Group-IPv6" $Group $Owner 'True' @('Wi-Fi') 'Any' @('::/1', '8000::/1') $null $null
+$script:rules["$Group-CustomEdited"] = New-MockKsRule "$Group-CustomEdited" $Group 'Edited in wf.msc' 'True' @('Wi-Fi') 'Any' @('::/1') $null $null
+"""
+        foreign = self._run_mocked_kill_switch("-Action Remove", extra_setup=foreign_setup)
+        self.assertEqual(foreign.returncode, 2, foreign.stderr)
+        foreign_payload = json.loads(foreign.stdout)
+        self.assertEqual(foreign_payload["Status"], "removed-other-rules-remain")
+        self.assertEqual(foreign_payload["RemovedRules"], ["CPPEK-KillSwitch-v1-IPv6"])
+        self.assertEqual(foreign_payload["RemainingRules"], ["CPPEK-KillSwitch-v1-CustomEdited"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -248,10 +248,18 @@ def main(argv=None):
                         help="Require direct.txt to match this SHA-256 digest.")
     parser.add_argument("--expected-cidr-sha256", type=_validated_sha256,
                         help="Require cncidr.txt to match this SHA-256 digest.")
+    parser.add_argument("--require-pinned", action="store_true",
+                        help="Refuse a network fetch unless --commit or both --expected-*-sha256 digests are given.")
     parser.add_argument("--max-age-hours", type=int, choices=range(1, 169), metavar="1-168",
                         help="Skip a rolling upstream fetch if this mode has a fresh preview. Explicit sources and hashes are checked on every run.")
     args = parser.parse_args(argv)
     try:
+        if args.require_pinned and args.from_directory is None and not (
+            args.commit or (args.expected_direct_sha256 and args.expected_cidr_sha256)
+        ):
+            raise ValueError(
+                "--require-pinned requires --from-directory, --commit, or both --expected-*-sha256 digests"
+            )
         if not (args.generic or args.claude_ecosystem):
             existing = preview_times(args.output_directory, claude_ecosystem=True)
             if next(existing, None) is not None:

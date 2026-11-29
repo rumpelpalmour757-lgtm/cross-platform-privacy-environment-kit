@@ -222,7 +222,7 @@ function New-RulePlan {
 
     $rules = New-Object 'System.Collections.Generic.List[object]'
     $rules.Add((New-PlanRule -Suffix 'IPv4OtherAddresses' -Addresses $ipv4Other))
-    $rules.Add((New-PlanRule -Suffix 'IPv6' -Addresses @('::/0')))
+    $rules.Add((New-PlanRule -Suffix 'IPv6' -Addresses @('::/1', '8000::/1')))
     $rules.Add((New-PlanRule -Suffix 'UpstreamOtherTransport' -Addresses @($upstreamStr) -Protocol $otherTransport))
     $rules.Add((New-PlanRule -Suffix 'UpstreamOtherPorts' -Addresses @($upstreamStr) -Protocol $upstreamProto -RemotePorts $otherPorts))
     foreach ($protoEntry in $NonTcpUdpProtocols) {
@@ -363,7 +363,7 @@ function Get-RedactedPlanSummary {
 function Get-PolicySet {
     param([string]$Store)
     @(Get-NetFirewallRule -PolicyStore $Store -ErrorAction Stop | Where-Object {
-        $_.Name -in $KnownNames -or $_.Group -eq $Group
+        $_.Name -in $KnownNames -or $_.Name -like "$Group-*" -or $_.Group -eq $Group
     })
 }
 
@@ -389,6 +389,10 @@ function Normalize-RemoteAddress {
         '^(.+)/(32|255\.255\.255\.255)$' { return $Matches[1] }
         '^(::|0:0:0:0:0:0:0:0)-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff$' { return '::/0' }
         '^(0:0:0:0:0:0:0:0)/0$' { return '::/0' }
+        '^(::|0:0:0:0:0:0:0:0)-7fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff$' { return '::/1' }
+        '^(0:0:0:0:0:0:0:0)/1$' { return '::/1' }
+        '^8000:(0:0:0:0:0:0:0|:)-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff$' { return '8000::/1' }
+        '^8000(:0){7}/1$' { return '8000::/1' }
         default { return $Value.Trim().ToLowerInvariant() }
     }
 }
@@ -553,6 +557,19 @@ function Get-GuardStatus {
     }
 }
 
+function Assert-Elevated {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Open an elevated PowerShell console on the local Windows computer.'
+        }
+        return $identity.User
+    } finally {
+        $identity.Dispose()
+    }
+}
+
 if ($Action -eq 'Preview') {
     $plan = New-RulePlan
     if (-not $DhcpServer) {
@@ -581,17 +598,7 @@ if ($Action -eq 'Status') {
     return
 }
 
-$operatorSid = $null
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-try {
-    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Open an elevated PowerShell console on the local Windows computer.'
-    }
-    $operatorSid = $identity.User
-} finally {
-    $identity.Dispose()
-}
+$operatorSid = Assert-Elevated
 
 Assert-SafeElevatedScriptPath
 $plan = if ($Action -eq 'Install') { New-RulePlan } else { $null }
@@ -604,6 +611,7 @@ $logWriter = $null
 $mutex = $null
 $ownsMutex = $false
 $created = @()
+$exitCode = 0
 try {
     Set-PrivateFileAcl -FilePath $logPath -OperatorSid $operatorSid
     $logWriter = [IO.StreamWriter]::new($logStream, [Text.UTF8Encoding]::new($false))
@@ -623,63 +631,75 @@ try {
         if (@($status.PersistentRules).Count -or @($status.ActiveRules).Count) {
             throw 'Some managed rules remain visible. Inspect Status and retry Remove locally.'
         }
-        Write-GuardLog 'removed' @{ RemovedRuleCount = $removed.Count; Rules = $removed }
-        [pscustomobject]@{ Status = 'removed'; RemovedRules = $removed; LogPath = $logPath } | ConvertTo-Json -Depth 5
-        return
-    }
-
-    $prereq = Get-GuardPrerequisites $plan
-    if (-not $AllowUncoveredPhysicalAdapters -and -not $prereq.AllActivePhysicalCovered) {
-        throw "Uncovered active physical adapters detected ($($prereq.OtherActivePhysicalAdapters -join ', ')). Include all active physical adapters (or use -IncludeAllPhysicalAdapters) so traffic cannot bypass the guard."
-    }
-    if (-not $DhcpServer) {
-        $dhcpAliases = @(Get-DhcpEnabledAliases $plan.InterfaceAliases)
-        if ($dhcpAliases.Count) {
-            throw "DHCP is enabled on $($dhcpAliases.Count) selected adapter(s) but no -DhcpServer was given; lease renewal would be blocked and the network could drop. $DhcpGuidance"
+        $remaining = @($status.ForeignOrUnexpectedRules)
+        if ($remaining.Count) {
+            Write-GuardLog 'removed-other-rules-remain' @{ RemovedRuleCount = $removed.Count; Rules = $removed; RemainingRuleCount = $remaining.Count }
+            [pscustomobject][ordered]@{
+                Status         = 'removed-other-rules-remain'
+                RemovedRules   = $removed
+                RemainingRules = $remaining
+                NextStep       = "These rules use the group $Group or the names of this kit, but were not created by this script exactly as listed, so Remove left them in place. They may still block traffic. Check them in wf.msc (Outbound Rules, Filter by Group) or with Get-NetFirewallRule, and delete the ones you recognise with Remove-NetFirewallRule -PolicyStore PersistentStore -Name <name>. See WINDOWS-KILL-SWITCH.md."
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 5
+            $exitCode = 2
+        } else {
+            Write-GuardLog 'removed' @{ RemovedRuleCount = $removed.Count; Rules = $removed }
+            [pscustomobject]@{ Status = 'removed'; RemovedRules = $removed; LogPath = $logPath } | ConvertTo-Json -Depth 5
         }
-    }
-    Write-GuardLog 'preflight' @{
-        Profiles = $prereq.Profiles
-        SelectedAdapterCount = @($prereq.PhysicalAdapters).Count
-        OtherActivePhysicalAdapterCount = @($prereq.OtherActivePhysicalAdapters).Count
-        ActiveVirtualNonTunnelAdapterCount = @($prereq.ActiveVirtualNonTunnelAdapters).Count
-    }
-    Write-GuardLog 'planned' (Get-RedactedPlanSummary $plan)
-
-    $persisted = @(Get-PolicySet 'PersistentStore')
-    $active = @(Get-PolicySet 'ActiveStore')
-    if (@($persisted).Count -or @($active).Count) {
-        if ((Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true)) {
-            $status = Get-GuardStatus $plan
-            Write-GuardLog 'already-installed' @{ ConfigurationMatched = $status.ConfigurationMatched; RuleCount = @($status.ActiveRules).Count }
-            [pscustomobject]@{ Status = 'already-installed'; LogPath = $logPath; Policy = $status } | ConvertTo-Json -Depth 8
-            return
+    } else {
+        $prereq = Get-GuardPrerequisites $plan
+        if (-not $AllowUncoveredPhysicalAdapters -and -not $prereq.AllActivePhysicalCovered) {
+            throw "Uncovered active physical adapters detected ($($prereq.OtherActivePhysicalAdapters -join ', ')). Include all active physical adapters (or use -IncludeAllPhysicalAdapters) so traffic cannot bypass the guard."
         }
-        throw 'The managed namespace already contains a different, incomplete, or foreign policy. Inspect Status before changing it.'
-    }
-    foreach ($entry in $plan.Rules) {
-        $params = @{
-            PolicyStore = 'PersistentStore'; Name = $entry.Name; DisplayName = $entry.Name
-            Group = $Group; Description = $Owner; Enabled = 'False'; Direction = 'Outbound'
-            Action = 'Block'; Profile = 'Any'; InterfaceAlias = [string[]]$plan.InterfaceAliases
-            RemoteAddress = [string[]]$entry.RemoteAddresses
+        if (-not $DhcpServer) {
+            $dhcpAliases = @(Get-DhcpEnabledAliases $plan.InterfaceAliases)
+            if ($dhcpAliases.Count) {
+                throw "DHCP is enabled on $($dhcpAliases.Count) selected adapter(s) but no -DhcpServer was given; lease renewal would be blocked and the network could drop. $DhcpGuidance"
+            }
         }
-        if ($entry.Protocol -ne 'Any') { $params.Protocol = $entry.Protocol }
-        if (@($entry.RemotePorts).Count) { $params.RemotePort = [string[]]$entry.RemotePorts }
-        if (@($entry.LocalPorts).Count) { $params.LocalPort = [string[]]$entry.LocalPorts }
-        $created += $entry.Name
-        New-NetFirewallRule @params -ErrorAction Stop | Out-Null
-    }
-    if (-not (Test-RulesMatch @(Get-PolicySet 'PersistentStore') $plan $false)) {
-        throw 'The staged firewall filters differ from the plan.'
-    }
-    Write-GuardLog 'staged' @{ RuleNames = $created; Enabled = $false }
-    Enable-NetFirewallRule -PolicyStore PersistentStore -Name $created -ErrorAction Stop | Out-Null
+        Write-GuardLog 'preflight' @{
+            Profiles = $prereq.Profiles
+            SelectedAdapterCount = @($prereq.PhysicalAdapters).Count
+            OtherActivePhysicalAdapterCount = @($prereq.OtherActivePhysicalAdapters).Count
+            ActiveVirtualNonTunnelAdapterCount = @($prereq.ActiveVirtualNonTunnelAdapters).Count
+        }
+        Write-GuardLog 'planned' (Get-RedactedPlanSummary $plan)
 
-    $status = Get-GuardStatus $plan
-    if ($status.ConfigurationMatched -ne $true) { throw 'The effective firewall filters differ from the plan.' }
-    Write-GuardLog 'installed' @{ ConfigurationMatched = $status.ConfigurationMatched; RuleCount = @($status.ActiveRules).Count }
-    [pscustomobject]@{ Status = 'installed'; LogPath = $logPath; Policy = $status } | ConvertTo-Json -Depth 8
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $active = @(Get-PolicySet 'ActiveStore')
+        if (@($persisted).Count -or @($active).Count) {
+            if ((Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true)) {
+                $status = Get-GuardStatus $plan
+                Write-GuardLog 'already-installed' @{ ConfigurationMatched = $status.ConfigurationMatched; RuleCount = @($status.ActiveRules).Count }
+                [pscustomobject]@{ Status = 'already-installed'; LogPath = $logPath; Policy = $status } | ConvertTo-Json -Depth 8
+                return
+            }
+            throw 'The managed namespace already contains a different, incomplete, or foreign policy. Inspect Status before changing it.'
+        }
+        foreach ($entry in $plan.Rules) {
+            $params = @{
+                PolicyStore = 'PersistentStore'; Name = $entry.Name; DisplayName = $entry.Name
+                Group = $Group; Description = $Owner; Enabled = 'False'; Direction = 'Outbound'
+                Action = 'Block'; Profile = 'Any'; InterfaceAlias = [string[]]$plan.InterfaceAliases
+                RemoteAddress = [string[]]$entry.RemoteAddresses
+            }
+            if ($entry.Protocol -ne 'Any') { $params.Protocol = $entry.Protocol }
+            if (@($entry.RemotePorts).Count) { $params.RemotePort = [string[]]$entry.RemotePorts }
+            if (@($entry.LocalPorts).Count) { $params.LocalPort = [string[]]$entry.LocalPorts }
+            $created += $entry.Name
+            New-NetFirewallRule @params -ErrorAction Stop | Out-Null
+        }
+        if (-not (Test-RulesMatch @(Get-PolicySet 'PersistentStore') $plan $false)) {
+            throw 'The staged firewall filters differ from the plan.'
+        }
+        Write-GuardLog 'staged' @{ RuleNames = $created; Enabled = $false }
+        Enable-NetFirewallRule -PolicyStore PersistentStore -Name $created -ErrorAction Stop | Out-Null
+
+        $status = Get-GuardStatus $plan
+        if ($status.ConfigurationMatched -ne $true) { throw 'The effective firewall filters differ from the plan.' }
+        Write-GuardLog 'installed' @{ ConfigurationMatched = $status.ConfigurationMatched; RuleCount = @($status.ActiveRules).Count }
+        [pscustomobject]@{ Status = 'installed'; LogPath = $logPath; Policy = $status } | ConvertTo-Json -Depth 8
+    }
 } catch {
     $original = $_
     $rollback = 'not-required'
@@ -708,3 +728,4 @@ try {
     if ($null -ne $mutex) { $mutex.Dispose() }
     if ($null -ne $logWriter) { $logWriter.Dispose() } else { $logStream.Dispose() }
 }
+if ($exitCode -ne 0) { exit $exitCode }

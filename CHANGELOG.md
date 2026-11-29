@@ -1,20 +1,29 @@
 # 版本记录
 
-## 未发布
+## v0.4.3（2026-11-29）— Windows 防火墙与断网开关修复、备份防同步与排除会话、供应链锁定与边界说明补全
 
-v0.4.2 之后的修订。本节包括尚未发布的 PowerShell、Python 和打包改动。
+本版本汇总 `v0.4.2` 之后的全部修复，修复 Windows 11 断网开关 `::/0` 安装报错与卸载残留规则静默返回问题，收紧 LAN DNS Guard 分阶段安装与回退，支持 Windows 备份拦截 OneDrive 同步目录与排除 Claude 会话记录，增加上游名单刷新哈希锁定开关，将 CI/发布工作流的 GitHub Actions 固定为完整 40 位提交哈希，并在文档中补齐环境变量功能取舍、路由公共域名与 `udp/443` 副作用及地区政策边界。
+
+### Windows 防火墙与断网开关（`Manage-WindowsKillSwitch.ps1`、`Manage-WindowsLanDnsGuard.ps1`、`build_kill_switch.py`、`docs/app.js`）
+
+- **修复 Windows 11 拒绝 `::/0` 导致断网开关无法安装**：Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。现将断网开关 IPv6 阻断规则拆分为等价的 `@('::/1', '8000::/1')` 两段，同步更新 `Manage-WindowsKillSwitch.ps1`（含地址归一化）、`build_kill_switch.py` 与离线工作台 `docs/app.js` 规划器。
+- **修复断网开关 `Remove` 在残留规则存在时仍输出 `removed`**：`Manage-WindowsKillSwitch.ps1` 的规则枚举同时纳入同名前缀 `CPPEK-KillSwitch-v1-*`；`-Action Remove` 删除归属本工具包的规则后复查 `ForeignOrUnexpectedRules`，若仍有描述被修改或同组/同前缀外来规则，返回 `Status = removed-other-rules-remain`、列出 `RemovedRules` 与 `RemainingRules` 并以退出码 `2` 结束。
+- **修正两份管理脚本的目录 ACL 写权限掩码与 LAN DNS Guard 分阶段回退**：正常读取和执行授权（如 `C:\Program Files` 下的受保护子目录）不再触发写权限误判。`Manage-WindowsLanDnsGuard.ps1` 安装前检查有效防火墙配置排除的网卡、持久与有效规则来源；用互斥锁串行执行安装与删除，分阶段创建禁用规则、复核、启用并再次检查，出错时撤销已创建规则并明确报告回退结果；卸载遇到外来规则时同样返回 `removed-other-rules-remain`（退出码 `2`）。
+- **补齐 PowerShell 管理脚本的行为级桩测试**：`test_kill_switch_powershell.py` 与 `test_lan_dns_guard_safety.py` 在 Windows PowerShell 中用桩命令覆盖断网开关（`Install` 传入 `::/1` + `8000::/1`、`Remove` 残留规则返回退出码 `2`）和 LAN DNS Guard（分阶段安装、中途失败回退、外来规则拦截）的核心分支。
 
 ### 环境审计与备份
 
-- 修正两份 Windows 管理脚本的目录 ACL 写权限掩码，正常读取和执行授权不再触发写权限警告。LAN DNS Guard 安装前检查有效防火墙配置排除的网卡、持久和有效规则的来源；用互斥锁串行执行安装与删除，分阶段验证并明确报告回退结果。核对计划只覆盖计划列出的私网地址与 TCP/UDP 53。仍须在 Windows 本机验证真实流量。
+- **Windows 备份拦截 OneDrive 同步目录**：`config_snapshot.py` 在 Windows 上检测环境变量 `OneDrive`、`OneDriveConsumer`、`OneDriveCommercial` 指向的同步目录，`config_snapshot.py backup` 与 `claude_local_data.py backup` 直接拒绝写入或从同步目录备份，`claude_local_data.py audit` 将其标为 `network_or_synced_storage: true`。
+- **Claude 本地数据备份支持 `--exclude-sessions`**：`claude_local_data.py` 的 `audit` 与 `backup` 新增 `--exclude-sessions`，可在备份配置、记忆与插件元数据时排除含明文对话记录的 `projects/` 与 `history.jsonl`，并在 `audit` 输出与快照 `manifest.json` 中记录 `sessions_excluded: true`。
 - Unix 和 Windows 的隧道识别支持 `Meta`、`Meta0` 等编号名称，以及 `meta_tun`、`Meta-TUN1` 等明确标识隧道的名称。探测按活动路由的接口判断，避开名称相似的物理网卡；已有的分地址族验收限制见 [Windows 说明](WINDOWS-KILL-SWITCH.md)。
 - Claude Code 配置审计按控制用途合并环境变量别名，分别报告反馈调查和 WebFetch 安全预检的配置。读取用户配置和所选项目的共享/本地配置，来源损坏或项目是否受信任会改变结论时保留未知。输出不包含服务器地址、命令或变量值。参考 [环境变量](https://code.claude.com/docs/en/env-vars) 和 [设置项](https://code.claude.com/docs/en/settings-reference)。
-- 名单刷新可用 `--claude-ecosystem` 沿用随包规则的四条前缀，或用 `--generic` 生成原有六条分流规则。新旧模式使用独立预览文件。
-- 备份扫描区分短选项 `-H` 和 `-h`。迁移说明补充了用户状态文件中 local/user 作用域的 MCP 配置。Windows 的进程停用检查和体检共用系统 PowerShell 定位，在 WOW64 中优先使用可用的 Sysnative。
+- **上游名单刷新新增 `--require-pinned` 与模式显式切换**：`refresh_allowlists.py` 新增 `--require-pinned`，开启后若未提供 `--from-directory`、`--commit <40位SHA>` 或同时提供两侧 `--expected-*-sha256` 摘要，拒绝从上游可变的 `release` 分支拉取；同时支持 `--claude-ecosystem` 沿用随包四条生态前缀或 `--generic` 生成六条通用分流规则，新旧模式使用独立预览文件。
+- 备份扫描区分短选项 `-H` 和 `-h`；写成一项、不带空格的 `--header=名字: 值`、`-H=名字: 值`（`.mcp.json` 的参数列表里，以及 hook 或 statusLine 命令里）也按请求头查明文密钥（`--header=Accept: application/json` 与环境变量引用照旧放行）。迁移说明补充了用户状态文件中 local/user 作用域的 MCP 配置。Windows 的进程停用检查和体检共用系统 PowerShell 定位，在 WOW64 中优先使用可用的 Sysnative。
 - 导出 ZIP 时保留 `.gitignore`，以便在解压目录新建 Git 仓库时自动忽略本机体检报告、日志和防火墙备份。以 `env-health` 开头的 JSON 体检报告也留在本机。
 
 ### CI 和发布流程（`.github/workflows/`、`tools/ci/`）
 
+- **GitHub Actions 固定完整 40 位提交哈希**：`tests.yml` 与 `release.yml` 中引用的 GitHub Actions 全部从主版本标签改为完整 40 位 commit SHA，并在 `test_public_release.py` 新增 `test_github_actions_workflows_pin_full_commit_shas` 回归门禁。
 - `tests.yml`：ubuntu 的两个任务（Python 3.10、3.13）跑完全套以后，在“Windows 模拟”下再跑一遍全套：临时目录是指向真实目录的符号链接（像 Windows runner 临时目录的 8.3 短名，拿到的路径和解析以后的不一样），路径里有空格和中文（其中几个字 cp950 里没有）；交给子进程的文本输入和只写模式（`w`、`a`、`x`）打开的文本文件用 CRLF 换行（读写模式 `r+`、`w+`、`a+` 不改：改了读回来的换行就和 Windows 不一样了，所以这几种模式的写入没有模拟，自检里查 `w+` 读回来是 `\n`）；`~名字` 按 ntpath 的规则展开成家目录旁边的同名目录；输出编码 cp950。模拟用的 `tools/ci/sitecustomize.py` 只在这一步经 `PYTHONPATH` 加载，在 Windows 上什么都不做，不进发布包；先跑一遍自检，确认几样模拟确实生效。它只是近似：不改 `os.sep`、`sys.platform`、盘符、文件名大小写和路径长度规则，只能在 Windows 上跑的用例照旧跳过，真正的 Windows 结果仍看 windows-latest。拿 PR #1 当时在 Windows CI 上红过的两个提交（`439f2c0`、`087e96d`）试过：在本机原样跑全绿；在模拟下，Windows CI 上红过的那 4 项都红了，另外还红了两项后来已经修掉的问题（`config_snapshot.py` 打印路径遇到 cp950 里没有的字就报错，`087e96d` 修了；Linux 挂载表用例遇到带空格的临时路径不对，`80dc14d` 修了）。
 - `tests.yml`：Windows 任务在跑测试之前打印 Python、git、Node.js、PowerShell 7 和 Windows PowerShell 的版本，系统 ANSI/OEM 代码页和控制台代码页，Python 看到的编码，临时目录和它解析以后的路径。
 - `tests.yml` 新增 `archive` 任务：用和 `release.yml` 相同的 `git archive` 命令打包，解到带空格和中文的目录，在 ubuntu-latest 和 windows-latest 上各用 Python 3.13 跑一遍全套；先确认包里没有 `tools/`、`.github/`、`.gitattributes`、`docs/releases/`，日志里打印包内文件数和内容摘要，两种系统可以对照是不是同一份内容。包里没有 `tools/`，自动同步的用例在这个任务里显示为跳过。
@@ -28,20 +37,21 @@ v0.4.2 之后的修订。本节包括尚未发布的 PowerShell、Python 和打�
 - 标准错误也设成 UTF-8（写不出的字符转义成 `\uXXXX` 这类写法）：参数解析出错的提示和脚本自己的记录编码一致，`>> 日志 2>&1` 写出来的日志不再混着两种编码。Python 打不开脚本（`can't open file`）的那一行在脚本运行之前写出，仍按系统代码页。`AUTO-UPDATE.md` 里日志编码的说明照改。
 - 新增测试：输出编码是 cp950 时，参数解析出错的提示按 UTF-8 写出，简体字不再变成 `\uXXXX`；在本进程里调用 `main()` 的那项测试同时接管标准错误，不再改动测试运行器自己的输出流。
 
-### 备份（`claude_local_data.py`）
+### 文档、取舍与边界说明（`README.md`、`PRIVACY-CHECKLIST.md`、`CLAUDE-PROXY-OPTIMIZATION-GUIDE.md`、`WINDOWS-KILL-SWITCH.md`、`docs/`）
 
-- 明文密钥检查：写成一项、不带空格的 `--header=名字: 值`、`-H=名字: 值`（`.mcp.json` 的参数列表里，以及 hook 或 statusLine 命令里）也按请求头查；以前只认 `--header`、`名字: 值` 分成两项，或中间是空格、引号的写法。判定和分开写的形式一致：`--header=Accept: application/json`、引用环境变量的值照旧不算，冒号后面是几个词的值跟在请求头选项后面照样算。
-- 新增测试：上面几种写法各一例（报错列出键路径、不打印值），以及几种不该报的写法。
+- **补齐 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 等环境变量的功能取舍**：明确说明开启后会一并停用远程特性开关评估（Channels、`/rc` 远程控制等受控功能会静默不可用，参见 `anthropics/claude-code#36460`），同时关闭自动更新、错误上报与 `/feedback`（需手动跟进版本升级）；部分变量按“已设置”生效，恢复默认须删除变量键而非改成 `0` 或 `false`；这 5 项仅管运营遥测，不涉及模型训练设置。
+- **补齐路由预设的公共域名外溢与全局 `udp/443` 副作用**：明确说明 30 项生态条目含 `cdnjs`、`jsdelivr`、`recaptcha.net`、`stripe.com`、`sentry.io` 等共用域名（分流模式下其他网站用到它们也走代理），且分流预设与全局预设均在顶部屏蔽所有经过代理客户端的 `udp/443`（HTTP/3）。
+- **明确快照未加密前提、未签名脚本注意事项与地区合规边界**：写清两类快照均为明文、`.ps1` 脚本未做代码签名（需先审阅源码、每步先 `Preview`、预先保存手工撤销命令、勿在公司电脑盲试），以及 Anthropic 支持地区政策按实际物理位置判定（中国大陆、香港和澳门不在支持名单内，防泄漏改变不了物理位置，不能规避平台条款）。
 
 ### 升级要注意
 
-- `claude_local_data.py`、`test_claude_local_data.py` 在本机源目录维护，此前直接在仓库里改过。用自动同步的，先把这两个文件拷回源目录，否则下一次同步会把它们列为人工改动并停下（见 [AUTO-UPDATE.md](AUTO-UPDATE.md) 的“仓库里人工改过的文件”）。这次源码修订也修改了多个在本机源目录维护的 Python 和 PowerShell 文件；使用自动同步时须同步这些对应文件。
+- **已安装过旧版 Windows 断网开关的机器**：旧版规则使用 `::/0`（若曾在较老系统上装成），升级到 `v0.4.3` 后 `Status` 会判定与新的 `@('::/1', '8000::/1')` 计划不一致；请先运行 `-Action Remove` 清理旧规则，再用新脚本 `-Action Preview`、`Install`、`Status`。
+- **使用自动同步（`tools/auto_update.py`）的维护者**：这一版在仓库里修改了多个本机源目录维护的 `.py`、`.ps1`、单测与 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。下次运行自动同步前，请先把这些文件拷回本机源目录，否则同步脚本会把它们列为人工改动并停下（详见 [AUTO-UPDATE.md](AUTO-UPDATE.md) 的“仓库里人工改过的文件”）。
 
-### 没有验证的
+### 已知问题与验证边界
 
-- 新加的 CI 步骤和任务（Windows 环境打印、Windows 模拟、`archive` 两项）和发布闸门，要推到 GitHub 上跑过才知道能不能跑通。本地只用 PyYAML 解析了两个工作流（这里没有 actionlint）；发布闸门那段脚本只用假的 `gh` 和构造的运行记录测过（上面那项测试），没有调用过真的 GitHub API，也没有真的发过版：真的 gh 用它内置的 jq 实现执行 `--jq`，测试里用的是系统的 jq；接口返回的任务名是不是正好等于 `tests.yml` 里 `name:` 展开后的样子，也要真的跑过才知道。
-- 这里没有 Windows 和 PowerShell：Windows 那边新加的步骤，以及 `archive` 在 windows-latest 上把包解到中文目录里跑的那几项 PowerShell 测试，都没有跑过。
-- 本地在 Linux 上用 Python 3.10、3.13 跑过全套，原样和 Windows 模拟下各一遍；也照 `archive` 的做法把包解到带空格和中文的目录里跑过。
+- **仍保留的已知限制**（详见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 的「已知问题与版本修复记录」）：`Test-ProxyState.ps1` 默认 `-AddressFamily auto` 混检 IPv4 与 IPv6（单 IPv4 TUN 请加 `-AddressFamily ipv4`）；个别网卡 `Get-NetAdapter -Physical` 与 `HardwareInterface` 口径可能不一致；虚拟网卡（如 Hyper-V 外部虚拟交换机 `vEthernet`）不纳入保护范围；Windows 备份只自动识别 `OneDrive*` 环境变量同步目录，第三方网盘目录仍需自行避开。
+- **验证范围**：在简体中文 Windows 11 真机上用 Python、Node.js 与 Windows PowerShell 跑通全套离线测试（含 PowerShell 桩测试下的断网开关与 LAN DNS Guard 安装/卸载/回退分支、离线网页算法对账与链接锚点校验）；CI 不会改动 runner 的真实系统防火墙或连接真实代理节点，真实主机上的断线与 5157 阻断事件仍须按文档受控实测；macOS 路由判定仍基于合成 `netstat` 样本；`release.yml` 发布闸门需推送到 GitHub 待 `tests.yml` 全绿后实跑验收。
 
 ## v0.4.2（2026-11-27）— 自动同步默认不推送、体检与备份检查收紧、文档与脚本行为对齐
 

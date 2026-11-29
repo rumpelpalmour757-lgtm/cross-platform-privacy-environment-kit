@@ -2,7 +2,7 @@
   "use strict";
 
   // 与 environment_report.py 的 KIT_VERSION 保持一致（test_public_release.py 会核对）。
-  const KIT_VERSION = "0.4.2";
+  const KIT_VERSION = "0.4.3";
 
   /* ==================== 与 build_routing.py 严格同步的常量 ==================== */
   const LOCAL_NETWORKS = [
@@ -295,7 +295,7 @@
     // 规则名、顺序、协议和端口区间与 build_kill_switch.py / Manage-WindowsKillSwitch.ps1 相同。
     const rules = [
       ksRule("IPv4OtherAddresses", ipv4Other),
-      ksRule("IPv6", ["::/0"]),
+      ksRule("IPv6", ["::/1", "8000::/1"]),
       ksRule("UpstreamOtherTransport", upstreamAddresses, otherProto),
       ksRule("UpstreamOtherPorts", upstreamAddresses, proto, portRanges(port))
     ];

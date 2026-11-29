@@ -815,6 +815,46 @@ class ClaudeLocalDataTests(unittest.TestCase):
             self.assertEqual(data.main(["verify", str(self.root / "private-name")]), 1)
         self.assertNotIn("private-name", output.getvalue())
 
+    def test_exclude_sessions_omits_projects_and_history_from_audit_and_backup(self):
+        self.seed(self.config / "projects" / "demo" / "session.jsonl", b'{"prompt":"secret chat"}\n')
+        self.seed(self.config / "history.jsonl", b'{"display":"history line"}\n')
+        self.seed(self.config / "CLAUDE.md", b"# Rules\n")
+        self.seed(self.config / "skills" / "demo" / "SKILL.md", b"# Skill\n")
+        self.seed(self.config / "settings.json", b'{"env":{"DISABLE_TELEMETRY":"1"}}')
+
+        audit_out = StringIO()
+        with redirect_stdout(audit_out):
+            self.assertEqual(
+                data.main(["audit", "--config-dir", str(self.config), "--exclude-sessions"]),
+                0,
+            )
+        summary = json.loads(audit_out.getvalue())
+        self.assertTrue(summary["sessions_excluded"])
+        self.assertEqual(summary["files"], 3)
+        self.assertNotIn("sessions_and_project_data", summary["categories"])
+        self.assertNotIn("history", summary["categories"])
+
+        backup_out = StringIO()
+        with redirect_stdout(backup_out):
+            self.assertEqual(
+                data.main([
+                    "backup", "--config-dir", str(self.config),
+                    "--destination", str(self.destination), "--exclude-sessions",
+                ]),
+                0,
+            )
+        snapshot, = self.destination.iterdir()
+        manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["sessions_excluded"])
+        recovered = data.recover(snapshot, self.recovery_path)
+        self.assertTrue((recovered / "user-config" / "CLAUDE.md").is_file())
+        self.assertTrue((recovered / "user-config" / "skills" / "demo" / "SKILL.md").is_file())
+        self.assertTrue((recovered / "user-config" / "settings.json").is_file())
+        self.assertFalse((recovered / "user-config" / "projects").exists())
+        self.assertFalse((recovered / "user-config" / "history.jsonl").exists())
+        self.assertTrue((self.config / "projects" / "demo" / "session.jsonl").is_file())
+        self.assertTrue((self.config / "history.jsonl").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

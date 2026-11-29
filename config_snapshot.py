@@ -6,7 +6,7 @@ import hashlib
 import json
 import ntpath
 import os
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PureWindowsPath
 import re
 import shutil
 import stat
@@ -30,6 +30,7 @@ NETWORK_FS_TYPES = {
     "ceph", "fuse.ceph-fuse", "glusterfs", "fuse.glusterfs", "lustre", "gpfs", "beegfs",
     "fuse.s3fs", "fuse.gvfsd-fuse", "virtiofs", "vboxsf", "vmhgfs", "fuse.vmhgfs-fuse", "prl_fs",
 }
+WINDOWS_SYNC_ENV_VARS = ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
 PROXY_PROCESS_NAMES = (
     "v2rayN", "xray", "sing-box", "v2ray", "mihomo", "verge-mihomo", "clash",
     "hysteria", "hysteria2", "tuic-client", "naive", "naiveproxy", "juicity",
@@ -321,6 +322,26 @@ def recorded_path(value):
     return Path(absolute)
 
 
+def _windows_synced_storage_problem(path):
+    path_parts = PureWindowsPath(os.fspath(path).replace("/", "\\").casefold()).parts
+    for env_name in WINDOWS_SYNC_ENV_VARS:
+        raw = (os.environ.get(env_name) or "").strip()
+        if not raw:
+            continue
+        expanded = ntpath.expanduser(raw).replace("/", "\\")
+        drive, tail = ntpath.splitdrive(expanded)
+        if not (len(drive) == 2 and drive[0].isascii() and drive[0].isalpha()
+                and drive[1] == ":" and tail.startswith("\\")):
+            continue
+        normalized = ntpath.normpath(expanded)
+        if ntpath.splitdrive(normalized)[1] in ("", "\\"):
+            continue
+        cloud_parts = PureWindowsPath(normalized.casefold()).parts
+        if len(path_parts) >= len(cloud_parts) and path_parts[:len(cloud_parts)] == cloud_parts:
+            return "This path is in a cloud-synced folder. Use a local folder that is not synced."
+    return None
+
+
 def storage_problem(path):
     """Return why a normalized path is not on verified local storage, or None."""
     if sys.platform == "win32":
@@ -332,7 +353,7 @@ def storage_problem(path):
         # GetDriveTypeW: removable, fixed, optical and RAM drives are local.
         if drive_type not in {2, 3, 5, 6}:
             return "Use a verified local drive. Network or unavailable drives are unsupported."
-        return None
+        return _windows_synced_storage_problem(path)
     return _unix_storage_problem(path)
 
 

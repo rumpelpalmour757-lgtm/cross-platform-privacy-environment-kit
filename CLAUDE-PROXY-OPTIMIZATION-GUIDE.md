@@ -1,15 +1,15 @@
 # 跨端代理环境优化与实测边界对照指南
 
-本指南将原创综合报告 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) 中的跨端网络边界与独立四层实测观察，逐一映射为 `v0.4.2` 工具包中可落地、可校验、可回滚的防护配置。
+本指南将原创综合报告 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) 中的跨端网络边界与独立四层实测观察，逐一映射为 `v0.4.3` 工具包中可落地、可校验、可回滚的防护配置。
 
 > 阅读与交互入口：完整干净版 Markdown 报告见 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)；也可以直接双击打开零依赖离线交互工作台 [docs/index.html](docs/index.html) 浏览可视化对比与实时生成配置。
 
 ## 一、核心发现到工具包能力的逐项映射
 
-| 研究报告观察点 | 潜在风险 | 工具包 v0.4.2 落地工具与规则 |
+| 研究报告观察点 | 潜在风险 | 工具包 v0.4.3 落地工具与规则 |
 | --- | --- | --- |
-| **核心与外围生态分裂出口**<br>遥测、风控、验证、支付、客服、Artifact 预览 CDN 与核验流量跨越 30 个域名（含 `datadoghq-browser-agent.com`、`hexagon-analytics.com`、`segment.com`、`statsigapi.net`、`claude.site`、`cdnjs.cloudflare.com`、`cdn.jsdelivr.net`）与官方 IPv4 网段 `160.79.104.0/21`（AS399358） | 仅将主域名走代理时，Sentry / Datadog RUM / Sift / Segment / Statsig / GrowthBook / Artifact CDN / Stripe / hCaptcha / Persona 等请求可能走直连或境内 DNS，形成双出口分裂 | 使用 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)（分流模式）或 [routing-claude-global.json](routing-claude-global.json)（全局模式，配断网开关）；也可用 `build_routing.py generate ... --claude-ecosystem` 生成并校验；远程 DoH 域名清单见 [claude-doh-domains.txt](claude-doh-domains.txt) |
-| **Anthropic IPv6 引发 502**<br>`2607:6bc0::/48`、`2607:6bc0:11::/48` 在单 IPv4 出口节点上高频返回 502；UDP/443（QUIC）易出现非预期传输路径 | 会话频繁中断、重试或触发异常连接模式 | 上述两套路由模板均置顶阻断 `udp/443` 及 `2607:6bc0::/48`、`2607:6bc0:11::/48` |
+| **核心与外围生态分裂出口**<br>遥测、风控、验证、支付、客服、Artifact 预览 CDN 与核验流量跨越 30 个条目（含 `datadoghq-browser-agent.com`、`hexagon-analytics.com`、`segment.com`、`statsigapi.net`、`claude.site`、`cdnjs.cloudflare.com`、`cdn.jsdelivr.net`）与官方 IPv4 网段 `160.79.104.0/21`（AS399358） | 仅将主域名走代理时，Sentry / Datadog RUM / Sift / Segment / Statsig / GrowthBook / Artifact CDN / Stripe / hCaptcha / Persona 等请求可能走直连或境内 DNS，形成双出口分裂 | 使用 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)（分流模式）或 [routing-claude-global.json](routing-claude-global.json)（全局模式，配断网开关）；也可用 `build_routing.py generate ... --claude-ecosystem` 生成并校验；远程 DoH 域名清单见 [claude-doh-domains.txt](claude-doh-domains.txt)。副作用：30 项里包含 `cdnjs`、`jsdelivr`、`recaptcha.net`、`stripe.com`、`sentry.io` 等大量网站共用的域名，分流模式下其他网站加载这些资源也会走代理 |
+| **Anthropic IPv6 引发 502**<br>`2607:6bc0::/48`、`2607:6bc0:11::/48` 在单 IPv4 出口节点上高频返回 502；UDP/443（QUIC）易出现非预期传输路径 | 会话频繁中断、重试或触发异常连接模式 | 上述两套路由模板（含分流版与全局版）均在顶部全局阻断经过代理客户端的所有应用 `udp/443`（HTTP/3），迫使连接回退 TCP/443，同时阻断 `2607:6bc0::/48`、`2607:6bc0:11::/48` |
 | **更换路由器/热点后的物理网卡 DNS 旁路**<br>固定写死旧网关 IP 的规则在切换路由器后失效，绕过系统 DNS 直连局域网 53 端口的程序会泄露域名解析 | 分流模式下仍存在物理网卡明文 DNS 查询旁路风险 | 使用原生 PowerShell 脚本 [Manage-WindowsLanDnsGuard.ps1](Manage-WindowsLanDnsGuard.ps1)（支持 `Preview`/`Install`/`Status`/`Remove`），在所有物理网卡上封堵去往 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`、`fc00::/7`、`fe80::/10` 的 TCP/UDP 53，不影响路由后台、DHCP 与 TUN 网卡 |
 | **宿主机 vs 隔离浏览器边界与 MSIX 防火墙放行风险**<br>Windows/macOS 宿主机时区、语言与本地 Claude Desktop / CLI 独立于浏览器配置；此外新版官方 Windows Desktop MSIX（如 `6.28899.6`）在 `AppxManifest.xml` 中自带 `Claude.exe` 与 `cowork-svc.exe` 的全配置 TCP 出站「允许」规则 | 宿主机原生客户端与隔离浏览器混用会引入不一致的时区/locale；MSIX 显式 Allow 规则优先级高于 `DefaultOutboundAction=Block`，断 TUN 时会直接穿透防漏网出网 | 运行只读脱敏脚本 `py -3 .\audit_client_boundary.py` 核查本机边界；优先用隔离浏览器 + 已开启防外联开关的独立 CLI；若确需安装官方桌面端，安装后立即禁用/删除其 MSIX 出站放行规则 |
 | **本地 MCP 桥接、客机功能与出口信誉**<br>宿主机上的 MCP 工具可能把系统时钟或文件信息带入会话。Desktop 的 WebGL 报错和 `no_tpm` 分别说明当次运行遇到图形或 TPM 功能限制 | 网络检查通过的范围仅限当次检查的连接。桌面日志无法单独说明网页版验证失败的原因。出口 IP 历史信誉在离线体检中为 `unknown` | 运行 `py -3 .\environment_report.py --html-out .\env-health.html` 查看三态摘要与 `localMcpBridges` 数量。遇到桌面端冷启动后客机断网，优先对齐启动、网关关闭和恢复时间 |
@@ -25,8 +25,8 @@
    ```
    （`environment_report.py` 已内置合并 `audit_client_boundary.py`、三态摘要与可打印离线 HTML 体检单，也可单独运行 `py -3 .\audit_client_boundary.py`。）
 2. **桌面端备份并升级路由与远端加密 DNS**：
-   - 先用 `config_snapshot.py backup` 备份现有配置目录；
-   - 分流用户导入 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)；启用全局断网开关的用户导入 [routing-claude-global.json](routing-claude-global.json)；
+   - 先用 `config_snapshot.py backup` 备份现有配置目录（快照为未加密明文，含订阅链接和口令，Windows 上会拒绝 OneDrive 同步目录，请存放在本机私有目录）；
+   - 分流用户导入 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)；启用全局断网开关的用户导入 [routing-claude-global.json](routing-claude-global.json)（注意两套预设都会屏蔽经过代理的所有 `udp/443` HTTP/3 流量，且分流预设会让共用 `cdnjs`、`jsdelivr`、`recaptcha.net`、`stripe.com`、`sentry.io` 的其他站点资源一并走代理）；
    - 在代理客户端中将 [claude-doh-domains.txt](claude-doh-domains.txt) 内的 30 项条目绑定至远端加密 DoH（如 `https://cloudflare-dns.com/dns-query`），确保优先级高于境内 DNS；路由 `domainStrategy` 保持 `AsIs` 或确保解析仅走远端 DoH。其他域名策略没有测过：选了遇到 IP 规则就先解析域名的策略（如 `IPOnDemand`）时，解析到两个 Anthropic IPv6 前缀的主机名可能在 IPv6 阻断那一条就被拦下。
 3. **Windows 物理网卡防 DNS 旁路（分流模式推荐；全局模式用 Kill Switch）**：
    ```powershell
@@ -46,7 +46,7 @@
 | --- | --- | --- |
 | **出口与路由** | 消除核心与外围 30 项生态条目的分裂出口；避免 Anthropic IPv6 引起的 502；统一 DNS 解析路径 | 无法保证第三方共享代理 IP 声誉、历史滥用记录或平台地理合规政策 |
 | **防泄漏保护** | 阻断物理网卡路由器 DNS 53 旁路、原生 IPv6 绕过、TUN 断线裸连与 QUIC 绕行 | 无法拦截 Android 等原生 App 通过系统本地 API 读取设备标识、物理网卡列表、SIM 或完整性 attestation |
-| **客户端与账户合规** | 帮助盘点本机客户端足迹、提醒隔离宿主机与独立浏览器配置、安全备份工作区并防止内联密钥外泄 | 无法替代官方客户端协议完整性要求、付款方式/账单归属审查、使用政策（AUP）/服务条款（ToS）及官方地区政策要求 |
+| **客户端与账户合规** | 帮助盘点本机客户端足迹、提醒隔离宿主机与独立浏览器配置、安全备份工作区并防止配置内联密钥外泄 | 无法替代官方客户端协议完整性要求、付款方式/账单归属审查、使用政策（AUP）/服务条款（ToS）及[官方支持地区政策](https://www.anthropic.com/legal/supported-regions)（按用户实际物理位置判断，中国大陆、香港和澳门均不在支持名单内；防泄漏改变不了物理位置，在不支持地区用 VPN 访问仍可能违反条款并导致账号停用） |
 
 ## 四、登录异常从哪一步开始
 
