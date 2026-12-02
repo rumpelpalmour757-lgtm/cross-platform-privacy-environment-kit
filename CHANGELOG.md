@@ -1,5 +1,32 @@
 # 版本记录
 
+## v0.4.4（2026-12-02）— 任意 Wi-Fi 自适应防护、防火墙挂起恢复、防自锁加固与无线 4003 诊断
+
+本版本针对实机使用静态物理网卡防 DNS 旁路与断网开关时暴露的「断 TUN 全机 DNS 自锁」「酒店/校园认证页死锁」「`WLAN AutoConfig` 事件 4003 无线驱动重置」以及「日志目录失败阻断卸载」等关键痛点进行系统性加固。
+
+### 任意 Wi-Fi 自适应与防自锁守护（`Watch-WindowsTunnelGuard.ps1`）
+
+- **新增隧道与上游网络生命周期联动守护**（支持 `-Action Evaluate` / `SyncOnce` / `Watch`）：
+  - `Evaluate` 支持普通用户只读执行，输出完全脱敏的上游可用性、16 位 SHA-256 网络签名（绝不打印原始 SSID 或内网 IP）、隧道激活状态、Windows NCSI 状态、托管规则状态及建议决策。
+  - `Watch` 在物理网卡切换 Wi-Fi 或网络签名变化时立即挂起 `CPPEK-LanDnsGuard-v1` 并进入可配置的切网宽限期（`-GraceSeconds`，默认 `15` 秒），留足 DHCP 续租与 NCSI 探测窗口，彻底消除切网瞬间触发 `WLAN AutoConfig 4003` 重置无线驱动的问题，**无需关闭系统 `EnableActiveProbing`**。
+  - 可选 `-PortalPreset global|cn` 与受限验证的纯 `http://` `-PortalProbeUrl`（拒绝 `https://`、私网 IP、凭据与参数）：在认证页未放行（`Portal`/`Blocked`）时保持阻断挂起，在已连通巡检中连续 2 次确认被劫持（忽略单次偶发或 `000` 超时）才退避放行；认证返回 `204` 后按宽限期重新武装。
+  - 支持 `-ManageKillSwitch`（默认关闭，按需在认证页或暂停期联动挂起/恢复 `CPPEK-KillSwitch-v1`）与 `-PauseFilePath`（支持 JSON `{"expiresAt": "..."}` 到期自动清理恢复）。
+  - `Watch` 退出时（`finally`）默认自动挂起 `CPPEK-LanDnsGuard-v1`（加 `-KeepStateOnExit` 才保留），避免守护停止后残留孤立静态 53 端口封锁。
+
+### Windows 防火墙挂起 / 恢复与解锁兜底（`Manage-WindowsKillSwitch.ps1`、`Manage-WindowsLanDnsGuard.ps1`）
+
+- **新增 `-Action Suspend` 与 `-Action Resume`（及 `-RequireActiveTunnel`）**：两份管理脚本均支持在不删除规则、不导丢参数的前提下临时挂起并在隧道就绪后恢复（加 `-RequireActiveTunnel` 时若无活动隧道默认/分裂默认路由则拒绝启用并以退出码 `2` 返回 `deferred-no-tunnel`）；`-Action Status` 同步报告 `GuardState`（`not-installed`/`armed`/`suspended`/`partial`），LAN DNS Guard 另增加 `ArmedCount` 与 `SuspendedCount` 及 `-StartSuspended` 安装选项。
+- **日志失败强制解锁修复**：同步把 `Manage-WindowsLanDnsGuard.ps1` 的容错日志机制补齐至 `Manage-WindowsKillSwitch.ps1`——`Remove` 与 `Suspend` 在 `-LogDirectory` 不可写、不存在或被重定向时仅打印告警并返回 `LogPath = null`，**绝不中断解锁流程**；同时若存在未修改/外来已启用规则，返回 `suspended-other-rules-remain`（退出码 `2`）明确提示。
+
+### 只读防火墙、NCSI 与无线 4003 诊断（`Inspect-WindowsFirewall.ps1`）
+
+- **新增 4 项零敏感信息诊断字段与自锁告警**：增加 `ActiveTunnelAdapterCount`、`ManagedGuardRules`（`PersistentStore` 下两套托管规则集的启用/禁用计数）、`NcsiActiveProbing`（读取 `EnableActiveProbing` 与策略 `NoActiveProbe` 判断原生认证页探测是否被误关）及 `WlanAutoConfig4003`（统计过去 24 小时 `Microsoft-Windows-WLAN-AutoConfig/Operational` 事件 4003 次数，日志不可用时安全记为 `unavailable`）。若检测到无活动隧道却残留启用的 53 端口阻断、或 `EnableActiveProbing` 被关闭、或过去 24 小时发生过 4003 重置，自动在 `Warnings` 中发出提示。
+
+### 文档、离线工作台与回归测试
+
+- 更新 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)、[CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)、[PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)、[docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)、[README.md](README.md) 与离线工作台 UI（[docs/index.html](docs/index.html)、[docs/app.js](docs/app.js)），补充任意 Wi-Fi 联动指南、TCP/443 IP 直连 DoH（`223.5.5.5`/`1.12.12.12`）、开启 `ServeStale` 并关闭并发双发（`ParallelQuery = false`）防 DoH 风暴建议及无线网卡调优安全提示。
+- 新增 [test_tunnel_guard_watcher.py](test_tunnel_guard_watcher.py)（全桩模拟，覆盖 `Evaluate`/`SyncOnce`/`Watch` 宽限期、Captive Portal 联动与 2 次劫持防抖、TTL 暂停标记、退出自动挂起与不安全探测 URL 拦截），并扩展 `test_kill_switch_powershell.py`、`test_lan_dns_guard_safety.py` 与 `test_tunnel_names.py` 跨脚本隧道正则及 ACL 位掩码一致检查。
+
 ## v0.4.3（2026-11-29）— Windows 防火墙与断网开关修复、备份防同步与排除会话、供应链锁定与边界说明补全
 
 本版本汇总 `v0.4.2` 之后的全部修复，修复 Windows 11 断网开关 `::/0` 安装报错与卸载残留规则静默返回问题，收紧 LAN DNS Guard 分阶段安装与回退，支持 Windows 备份拦截 OneDrive 同步目录与排除 Claude 会话记录，增加上游名单刷新哈希锁定开关，将 CI/发布工作流的 GitHub Actions 固定为完整 40 位提交哈希，并在文档中补齐环境变量功能取舍、路由公共域名与 `udp/443` 副作用及地区政策边界。

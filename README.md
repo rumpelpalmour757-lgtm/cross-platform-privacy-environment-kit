@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.3"><img alt="版本 v0.4.3" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.4"><img alt="版本 v0.4.4" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -35,7 +35,7 @@
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.3/cross-platform-privacy-environment-kit-v0.4.3.zip"><img alt="下载发布包（v0.4.3）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.4/cross-platform-privacy-environment-kit-v0.4.4.zip"><img alt="下载发布包（v0.4.4）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-本页顶部的下载按钮对应 `v0.4.3` 发布包，已包含 LAN DNS Guard 分阶段安装与回退、断网开关 IPv6 拆分（`::/1` + `8000::/1`）与卸载残留规则检测、Windows 备份拦截 OneDrive 同步目录、`claude_local_data.py --exclude-sessions` 及 `refresh_allowlists.py --require-pinned` 等修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`、事先存好手工撤销命令，不要在公司管控电脑上尝试。
+本页顶部的下载按钮对应 `v0.4.4` 发布包，已包含任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
 
 下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
 
@@ -119,22 +119,29 @@ py -3 .\build_routing.py print-doh-domains
 <details>
 <summary>Windows 物理网卡的 DNS 防护、安装影响与撤销</summary>
 
-#### 3. 物理网卡防路由器 DNS 旁路（保留分流时推荐）
+#### 3. 物理网卡防路由器 DNS 旁路与任意 Wi-Fi 自适应守护（保留分流时推荐）
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Preview -IncludeAllPhysicalAdapters
-# 管理员 PowerShell 安装与核查（安装前导出 .wfw 防火墙备份，SHA-256 记进日志）：
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Install -IncludeAllPhysicalAdapters
+# 管理员 PowerShell 安装（安装前导出 .wfw 防火墙备份，SHA-256 记进日志）；
+# 配合 Watch-WindowsTunnelGuard.ps1 使用时建议附加 -StartSuspended 仅在 TUN 就绪后武装：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Install -IncludeAllPhysicalAdapters -StartSuspended
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters
+
+# 任意 Wi-Fi / 认证页自适应联动守护（切网 15 秒宽限期；退出自动挂起规则防自锁；不关 NCSI）：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Evaluate
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Watch -PortalPreset global
 ```
 
-卸载单独一条，不要和上面几条一起粘贴执行：
+临时挂起（保留规则不删除）或永久卸载单独执行，不要和安装命令一起粘贴：
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Suspend
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Resume -RequireActiveTunnel
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Remove
 ```
 
-> **明确副作用**：安装后只要关闭代理客户端或 TUN，系统 DNS 指向路由器（家用网络默认配置）的请求会全部解析失败，公司内网 `10.x` 等私网 DNS 也会被封。规则不分程序，代理客户端自己经路由器 DNS 解析节点域名时，开着代理也可能连不上。需要直连家用或内网 DNS 时，执行 `-Action Remove` 即可恢复；`.wfw` 备份放在哪里、怎样导回、脚本跑不起来时的手工撤销，详见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
+> **明确副作用**：静态启用后只要关闭代理客户端或 TUN，系统 DNS 指向路由器（家用网络默认配置）的请求会全部解析失败，公司内网 `10.x` 等私网 DNS 也会被封，且切换 Wi-Fi 时可能触发 `WLAN AutoConfig 4003` 重置。**请不要关闭 Windows `EnableActiveProbing`**，改用 `-Action Suspend`/`Resume` 或 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1) 自动随隧道和认证页状态挂起与恢复；`.wfw` 备份放在哪里、怎样导回、脚本跑不起来时的手工撤销，详见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)。
 
 </details>
 
@@ -143,7 +150,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 
 #### 4. 严格断网开关与真实 TUN 连通校验
 
-完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（断网开关只接受字面固定 IPv4 上游，节点换 IP 或使用共享 CDN 会把代理自己也挡掉；使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具目录须避免给普通共享用户组写入或变更权限；`v0.4.3` 已修复 `C:\Program Files` 只读执行权限误判、Windows 11 `::/0` 安装报错与卸载残留规则静默提示，详见该文档末尾的「已知问题与版本修复记录」）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
+完整步骤见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)（断网开关只接受字面固定 IPv4 上游，节点换 IP 或使用共享 CDN 会把代理自己也挡掉；使用 DHCP 网卡时**必须**传入 `-DhcpServer`，安装前先 `Preview`；那一节的命令要先在窗口里执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`，不加 `-Force` 时 Windows PowerShell 5.1 会先问是否更改、默认答“否”；工具目录须避免给普通共享用户组写入或变更权限；`v0.4.4` 已支持 `-Action Suspend`/`Resume`、`-RequireActiveTunnel` 及日志目录失败时的强制解锁，`v0.4.3` 已修复 `C:\Program Files` 只读执行权限误判、Windows 11 `::/0` 安装报错与卸载残留规则静默提示，详见该文档末尾的「已知问题与版本修复记录」）。需要观察 TUN 开着时能不能连通时，用普通用户执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -Stage normal -AsJson
@@ -261,9 +268,10 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 | [架构总览图](docs/images/architecture-cover.svg) | 项目徽标 `logo.svg`、架构总览图 `architecture-cover.svg` 与哈基米徽章 `hajimi-mascot.svg` |
 | [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md) · [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) | 代理与分流落地优化指南、全平台日常/排错核对清单 |
 | [build_routing.py](build_routing.py) · [claude-doh-domains.txt](claude-doh-domains.txt) · `routing-*.json` | 30 项生态条目置顶的路由生成器、DoH 域名清单与 3 套开箱即用路由模板 |
-| [Manage-WindowsLanDnsGuard.ps1](Manage-WindowsLanDnsGuard.ps1) · [build_lan_dns_guard.py](build_lan_dns_guard.py) | Windows 物理网卡防路由器 53 端口旁路脚本（安装前导出 `.wfw` 备份并记录 SHA-256）与对照规划器 |
-| [Manage-WindowsKillSwitch.ps1](Manage-WindowsKillSwitch.ps1) · [build_kill_switch.py](build_kill_switch.py) · [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) | Windows 严格断网开关（含 DHCP 防误锁；回退靠 `-Action Remove` 与手工撤销命令，不导出 `.wfw`）及说明、已知问题 |
-| [Inspect-WindowsProxy.ps1](Inspect-WindowsProxy.ps1) · [Inspect-WindowsFirewall.ps1](Inspect-WindowsFirewall.ps1) · [Test-ProxyState.ps1](Test-ProxyState.ps1) | Windows 只读代理/防火墙体检、MSIX 放行规则计数，以及按阶段观察 TUN 与断线时的连通性 |
+| [Manage-WindowsLanDnsGuard.ps1](Manage-WindowsLanDnsGuard.ps1) · [build_lan_dns_guard.py](build_lan_dns_guard.py) | Windows 物理网卡防路由器 53 端口旁路脚本（支持 `Suspend`/`Resume`、`-StartSuspended`、`-RequireActiveTunnel`，安装前导出 `.wfw` 备份并记录 SHA-256）与对照规划器 |
+| [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1) | Windows 任意 Wi-Fi / Captive Portal / 隧道生命周期自适应联动守护（切网 15 秒宽限期、认证页放行、TTL 暂停标记与退出自动挂起防自锁；`Evaluate` 只读无须管理员） |
+| [Manage-WindowsKillSwitch.ps1](Manage-WindowsKillSwitch.ps1) · [build_kill_switch.py](build_kill_switch.py) · [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) | Windows 严格断网开关（支持 `Suspend`/`Resume`、日志失败强制解锁与 DHCP 防误锁；回退靠 `-Action Remove` 与手工撤销命令，不导出 `.wfw`）及说明、已知问题 |
+| [Inspect-WindowsProxy.ps1](Inspect-WindowsProxy.ps1) · [Inspect-WindowsFirewall.ps1](Inspect-WindowsFirewall.ps1) · [Test-ProxyState.ps1](Test-ProxyState.ps1) | Windows 只读代理/防火墙体检、MSIX 放行规则、孤立 53 端口自锁与 `WLAN 4003` / NCSI 诊断，以及按阶段观察 TUN 与断线时的连通性 |
 | [Collect-WindowsEvidence.ps1](Collect-WindowsEvidence.ps1) · [Get-WindowsKillSwitchEvidence.ps1](Get-WindowsKillSwitchEvidence.ps1) | 统一体检在 Windows 上调用的只读采集器（汇总路由、DNS 与防火墙现状）；把一次受控探测与安全日志 5157 阻断事件关联起来的验收脚本 |
 | [environment_report.py](environment_report.py) · [audit_client_boundary.py](audit_client_boundary.py) · [inspect_unix_network.py](inspect_unix_network.py) | 统一三态环境体检与离线可打印 HTML 体检单导出、本地 MCP 桥接盘点与跨平台只读网络审计 |
 | [config_snapshot.py](config_snapshot.py) · [claude_local_data.py](claude_local_data.py) · [refresh_allowlists.py](refresh_allowlists.py) | 私有权限配置快照备份/还原（两者都拒绝符号链接；明文密钥检查只有 `claude_local_data.py` 有）与上游直连名单预览 |
@@ -281,8 +289,8 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 
 ### 做过的
 
-- **跨平台离线单元测试**：全套 `test_*.py`（项数以运行结果为准），覆盖统一三态体检与可打印 HTML 渲染/转义、本地 MCP 桥接脱敏盘点、路由生成与校验、Windows 断网开关与 LAN DNS 规划器、配置快照安全边界（含 Windows OneDrive 同步目录拦截与 `--exclude-sessions`）、Android/iOS 规则静态校验、自动同步脚本在临时仓库里的同步、还原与隐私闸门、MIT 与零镜像回归检查、GitHub Actions 提交哈希固定检查、全仓 Markdown 相对链接与发布包断链检查，以及通过 Node.js 对 `docs/app.js` 与 Python `build_routing.py` / `build_kill_switch.py` 的一致性交叉对账（平台专属用例按运行环境显式跳过）。CI 在 `ubuntu-latest`（Python 3.10、3.13 及 `tools/ci/sitecustomize.py` Windows 模拟）与 `windows-latest`（Python 3.13）上运行，并通过 `archive` 任务把 `git archive` 生成的发布包解到带空格和中文的目录后在双系统各跑一遍全套；发布工作流打包前要求目标提交上的测试全绿。`v0.4.3` 另已在简体中文 Windows 11（Python 3.12、Node.js、Windows PowerShell）实机上跑通全套离线测试。
-- **PowerShell 语法与桩逻辑核验**：所有 `.ps1` 脚本经解析与逻辑核查，确认 DHCP 漏填拦截、PowerShell 5.1 严格模式空数组分支、目录 ACL 写权限位掩码、IPv6 `@('::/1', '8000::/1')` 拆分、LAN DNS Guard 分阶段回退及两份管理脚本卸载残留规则退出码 `2` 分支已通过 Windows PowerShell 桩测试与 `Preview` 对账；仍保留的限制见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 末尾的「已知问题与版本修复记录」。
+- **跨平台离线单元测试**：全套 `test_*.py`（项数以运行结果为准），覆盖统一三态体检与可打印 HTML 渲染/转义、本地 MCP 桥接脱敏盘点、路由生成与校验、Windows 断网开关与 LAN DNS Guard（含 `Suspend`/`Resume`、`-StartSuspended`、`-RequireActiveTunnel` 与日志故障解锁）、[Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1) 任意 Wi-Fi / 认证页状态机与 TTL 暂停标记、配置快照安全边界（含 Windows OneDrive 同步目录拦截与 `--exclude-sessions`）、Android/iOS 规则静态校验、自动同步脚本在临时仓库里的同步、还原与隐私闸门、MIT 与零镜像回归检查、GitHub Actions 提交哈希固定检查、全仓 Markdown 相对链接与发布包断链检查，以及通过 Node.js 对 `docs/app.js` 与 Python `build_routing.py` / `build_kill_switch.py` 的一致性交叉对账（平台专属用例按运行环境显式跳过）。CI 在 `ubuntu-latest`（Python 3.10、3.13 及 `tools/ci/sitecustomize.py` Windows 模拟）与 `windows-latest`（Python 3.13）上运行，并通过 `archive` 任务把 `git archive` 生成的发布包解到带空格和中文的目录后在双系统各跑一遍全套；发布工作流打包前要求目标提交上的测试全绿。`v0.4.4` 另已在简体中文 Windows 11（Python 3.12、Node.js、Windows PowerShell）实机上跑通全套离线测试。
+- **PowerShell 语法与桩逻辑核验**：所有 `.ps1` 脚本经解析与逻辑核查，确认 DHCP 漏填拦截、PowerShell 5.1 严格模式空数组分支、目录 ACL 写权限位掩码、IPv6 `@('::/1', '8000::/1')` 拆分、LAN DNS Guard 分阶段回退、`Suspend`/`Resume` 恢复、日志不可写强制解锁、`Watch-WindowsTunnelGuard.ps1` 宽限期与 Captive Portal 退避、以及两份管理脚本卸载残留规则退出码 `2` 分支已通过 Windows PowerShell 桩测试与 `Preview` 对账；仍保留的限制见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 末尾的「已知问题与版本修复记录」。
 - **本机四层无侵入实测与可视化核验**：在隔离临时目录下完成 CLI `2.1.330` 冷启动归零对照、MSIX 安装包离线静态拆检与 39 目标路由分流对账；`v0.4.1` 时用无头浏览器实拍核验了 `docs/index.html` 明暗主题与矢量图的渲染排版，后续版本对页面文案与规则表的修订通过单测与本地链接检查核对，未在真实浏览器中逐版重拍。
 - **公开前隐私与历史核查**：公开前重建单提交干净历史，确认仓库工作区与 Git 历史中均无本机用户名路径、个人代理节点链接、第三方原文镜像或微信转发原文。
 

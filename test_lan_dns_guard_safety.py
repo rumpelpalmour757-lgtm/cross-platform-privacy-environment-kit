@@ -14,7 +14,11 @@ MOCKS = r"""
 # Do not touch the system, even when the test runs elevated on a Windows host.
 function Assert-Elevated { 'test-operator' }
 function Assert-SafeElevatedScriptPath {}
-function Assert-UnlinkedLocalDirectory { param($Path,$Label) $Path }
+function Assert-UnlinkedLocalDirectory {
+    param($Path,$Label)
+    if ($env:GUARD_BROKEN_LOG -eq '1') { throw 'Simulated unwritable log directory' }
+    $Path
+}
 function Set-PrivateFileAcl { param($FilePath,$OperatorSid) }
 function Export-GuardBackup { param($BackupPath,$OperatorSid) 'test-hash' }
 function Get-Service {
@@ -22,7 +26,19 @@ function Get-Service {
 }
 function Get-NetAdapter {
     param([switch]$IncludeHidden)
-    [pscustomobject]@{ Name='Wi-Fi'; Status='Up'; HardwareInterface=$true }
+    $list = @([pscustomobject]@{ Name='Wi-Fi'; Status='Up'; HardwareInterface=$true })
+    if ($env:GUARD_TUNNEL -eq 'up') {
+        $list += [pscustomobject]@{ Name='xray_tun'; Status='Up'; HardwareInterface=$false; InterfaceIndex=77; InterfaceDescription='Wintun Tunnel' }
+    }
+    $list
+}
+function Get-NetRoute {
+    param($PolicyStore)
+    if ($env:GUARD_TUNNEL -eq 'up') {
+        @([pscustomobject]@{ InterfaceIndex=77; DestinationPrefix='0.0.0.0/0'; State='Alive' })
+    } else {
+        @()
+    }
 }
 function Get-NetFirewallProfile {
     param($PolicyStore)
@@ -69,9 +85,18 @@ function New-NetFirewallRule {
 }
 function Enable-NetFirewallRule {
     param($PolicyStore,$Name)
-    if ($script:rules.Count -ne 4) { throw 'Enabled before all rules existed.' }
-    foreach ($n in $Name) { $script:rules[$n].Enabled='True' }
+    if ($script:rules.Count -lt 4) { throw 'Enabled before all rules existed.' }
+    foreach ($n in @($Name)) { $script:rules[$n].Enabled='True' }
     'enable' | Add-Content (Join-Path $LogDirectory calls)
+}
+function Disable-NetFirewallRule {
+    param($PolicyStore,$Name)
+    if ($PolicyStore -ne 'PersistentStore') { throw 'Tried to disable active/group-policy rule.' }
+    foreach ($n in @($Name)) {
+        if (-not $script:rules.ContainsKey($n)) { throw 'Tried to disable an unrelated rule.' }
+        $script:rules[$n].Enabled='False'
+        "disable $n" | Add-Content (Join-Path $LogDirectory calls)
+    }
 }
 function Remove-NetFirewallRule {
     param($PolicyStore,$Name)
@@ -93,18 +118,24 @@ function Get-NetFirewallSecurityFilter {
     }
 }
 function Get-NetFirewallServiceFilter { process { [pscustomobject]@{Service='Any'} } }
-if ($env:GUARD_CASE -eq 'already') {
+if ($env:GUARD_CASE -in @('already', 'suspended', 'foreign-enabled')) {
     foreach ($r in (New-LanDnsGuardPlan -Aliases @('Wi-Fi')).Rules) {
         $script:rules[$r.Name] = New-MockRule $r.Name $r.Protocol $r.RemoteAddresses
-        $script:rules[$r.Name].Enabled = 'True'
+        $script:rules[$r.Name].Enabled = if ($env:GUARD_CASE -eq 'suspended') { 'False' } else { 'True' }
     }
+}
+if ($env:GUARD_CASE -eq 'foreign-enabled') {
+    $extra = New-MockRule "$Group-CustomExtra" 'UDP' $LanIPv4Prefixes
+    $extra.Description = 'Edited in wf.msc'
+    $extra.Enabled = 'True'
+    $script:rules[$extra.Name] = $extra
 }
 """
 
 
 @unittest.skipUnless(SHELL, "PowerShell is required for mocked NetSecurity tests")
 class LanDnsGuardSafetyTests(unittest.TestCase):
-    def invoke(self, action, case="", exclusion="", lock=False):
+    def invoke(self, action, case="", exclusion="", lock=False, extra_args=(), env_overrides=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = root / "guard.ps1"
@@ -131,9 +162,10 @@ if (-not $ready.Wait(10000)) { throw 'Test mutex holder did not start.' }
             self.assertEqual(text.count("\n$plan = $null\n"), 1)
             script.write_text(text.replace("\n$plan = $null\n", "\n" + mock + "\n$plan = $null\n", 1), encoding="utf-8-sig")
             command = [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                       "-File", str(script), "-Action", action, "-LogDirectory", str(root), "-InterfaceAlias", "Wi-Fi"]
-            result = subprocess.run(command, capture_output=True, timeout=25,
-                                    env=dict(os.environ, GUARD_CASE=case, GUARD_EXCLUSION=exclusion))
+                       "-File", str(script), "-Action", action, "-LogDirectory", str(root), "-InterfaceAlias", "Wi-Fi",
+                       *extra_args]
+            proc_env = dict(os.environ, GUARD_CASE=case, GUARD_EXCLUSION=exclusion, **(env_overrides or {}))
+            result = subprocess.run(command, capture_output=True, timeout=25, env=proc_env)
             calls = root / "calls"
             # PS 5.1 and 7 both write ASCII test markers, which do not depend on the active code page.
             mutations = calls.read_text(encoding="ascii").splitlines() if calls.exists() else []
@@ -200,8 +232,76 @@ if (-not $ready.Wait(10000)) { throw 'Test mutex holder did not start.' }
         self.assertEqual(changes, [])
         self.assertEqual(len(json.loads(out)["RemainingRules"]), 1)
 
+    def test_install_start_suspended_and_resume_require_active_tunnel(self):
+        code, out, err, mutations, _ = self.invoke("Install", "fresh", extra_args=("-StartSuspended",))
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["Status"], "installed-suspended")
+        self.assertEqual(payload["GuardState"], "suspended")
+        self.assertEqual(payload["DeferredReason"], "start-suspended")
+        self.assertTrue(payload["Verified"])
+        self.assertEqual(sum(x.startswith("new ") for x in mutations), 4)
+        self.assertNotIn("enable", mutations)
+
+        code, out, err, _, _ = self.invoke("Install", "fresh", extra_args=("-RequireActiveTunnel",), env_overrides={"GUARD_TUNNEL": "down"})
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["Status"], "installed-suspended")
+        self.assertEqual(payload["DeferredReason"], "no-active-tunnel")
+
+        code, out, err, mutations, _ = self.invoke("Status", "suspended")
+        self.assertEqual(code, 2, err)
+        status = json.loads(out)
+        self.assertEqual(status["GuardState"], "suspended")
+        self.assertEqual(status["ArmedCount"], 0)
+        self.assertEqual(status["SuspendedCount"], 4)
+        self.assertFalse(status["MatchedPlan"])
+        self.assertEqual(mutations, [])
+
+        code, out, err, mutations, _ = self.invoke("Resume", "suspended", extra_args=("-RequireActiveTunnel",), env_overrides={"GUARD_TUNNEL": "down"})
+        self.assertEqual(code, 2, err)
+        res = json.loads(out)
+        self.assertEqual(res["Status"], "deferred-no-tunnel")
+        self.assertEqual(res["GuardState"], "suspended")
+        self.assertFalse(res["Armed"])
+        self.assertEqual(mutations, [])
+
+        code, out, err, mutations, _ = self.invoke("Resume", "suspended", extra_args=("-RequireActiveTunnel",), env_overrides={"GUARD_TUNNEL": "up"})
+        self.assertEqual(code, 0, err)
+        res = json.loads(out)
+        self.assertEqual(res["Status"], "resumed")
+        self.assertEqual(res["GuardState"], "armed")
+        self.assertTrue(res["Armed"])
+        self.assertIn("enable", mutations)
+
+        code, out, err, mutations, _ = self.invoke("Suspend", "already")
+        self.assertEqual(code, 0, err)
+        sus = json.loads(out)
+        self.assertEqual(sus["Status"], "suspended")
+        self.assertEqual(sus["GuardState"], "suspended")
+        self.assertEqual(sus["SuspendedCount"], 4)
+        self.assertEqual(sum(x.startswith("disable ") for x in mutations), 4)
+
+    def test_suspend_succeeds_when_log_directory_is_unwritable_and_reports_foreign_rules(self):
+        code, out, err, mutations, logs = self.invoke("Suspend", "already", env_overrides={"GUARD_BROKEN_LOG": "1"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("WARNING: No log is written for this Suspend", err.decode("utf-8", "replace"))
+        payload = json.loads(out)
+        self.assertEqual(payload["Status"], "suspended")
+        self.assertIsNone(payload["LogPath"])
+        self.assertEqual(sum(x.startswith("disable ") for x in mutations), 4)
+        self.assertEqual(logs, [])
+
+        code, out, err, mutations, _ = self.invoke("Suspend", "foreign-enabled")
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["Status"], "suspended-other-rules-remain")
+        self.assertEqual(payload["SuspendedCount"], 4)
+        self.assertEqual(payload["RemainingEnabledRules"], ["CPPEK-LanDnsGuard-v1-CustomExtra"])
+        self.assertEqual(sum(x.startswith("disable ") for x in mutations), 4)
+
     def test_shared_acl_grants_distinguish_read_and_change_bits(self):
-        scripts = [LAN, "Manage-WindowsKillSwitch.ps1"]
+        scripts = [LAN, "Manage-WindowsKillSwitch.ps1", "Watch-WindowsTunnelGuard.ps1"]
         for name in scripts:
             with self.subTest(script=name):
                 text = (ROOT / name).read_text(encoding="utf-8")

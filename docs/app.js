@@ -2,7 +2,7 @@
   "use strict";
 
   // 与 environment_report.py 的 KIT_VERSION 保持一致（test_public_release.py 会核对）。
-  const KIT_VERSION = "0.4.3";
+  const KIT_VERSION = "0.4.4";
 
   /* ==================== 与 build_routing.py 严格同步的常量 ==================== */
   const LOCAL_NETWORKS = [
@@ -339,12 +339,13 @@
       id: "windows",
       label: "Windows（v2rayN）",
       badge: "支持最完整",
-      summary: "提供只读代理/防火墙体检、客户端边界审计、路由生成与校验、防路由器 53 端口旁路、物理网卡断网开关以及私有 ACL 本地快照备份。",
-      files: ["environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "build_routing.py", "Manage-WindowsLanDnsGuard.ps1", "Manage-WindowsKillSwitch.ps1"],
+      summary: "提供只读代理/防火墙/WLAN 4003 体检、客户端边界审计、路由生成与校验、任意 Wi-Fi 自适应防护守护、物理网卡防 DNS 旁路与断网开关（支持挂起/恢复防自锁）及私有 ACL 本地快照备份。",
+      files: ["environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "build_routing.py", "Manage-WindowsLanDnsGuard.ps1", "Manage-WindowsKillSwitch.ps1", "Watch-WindowsTunnelGuard.ps1"],
       commands: [
         "# 1. 一键导出三态体检单与可打印 HTML（含边界与 MCP 盘点）",
         "py -3 .\\environment_report.py --html-out .\\env-health.html",
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Inspect-WindowsFirewall.ps1",
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Watch-WindowsTunnelGuard.ps1 -Action Evaluate",
         "",
         "# 2. 校验随包路由模板",
         "py -3 .\\build_routing.py validate .\\routing-claude-ecosystem.json --claude-ecosystem",
@@ -436,10 +437,10 @@
     },
     {
       num: 3,
-      title: "物理网卡断网开关与防路由器 DNS 旁路",
-      scripts: ["Manage-WindowsKillSwitch.ps1", "build_kill_switch.py", "Manage-WindowsLanDnsGuard.ps1", "build_lan_dns_guard.py"],
-      solves: "通过高优先级的显式物理网卡 Block 规则堵死断 TUN 静默回落（并压制 MSIX Allow 规则穿透），同时封堵绕过系统 DNS 直查路由器 53 端口的旁路请求。",
-      tradeoff: "断网开关在 DHCP 网卡上必须提供 -DhcpServer 否则续租会断网；LAN DNS Guard 在关掉代理/TUN 后会让依赖路由器或内网 10.x DNS 的解析全部失败。"
+      title: "物理网卡断网开关、防 DNS 旁路与任意 Wi-Fi 自适应联动",
+      scripts: ["Manage-WindowsKillSwitch.ps1", "build_kill_switch.py", "Manage-WindowsLanDnsGuard.ps1", "build_lan_dns_guard.py", "Watch-WindowsTunnelGuard.ps1"],
+      solves: "通过高优先级显式物理网卡 Block 规则堵死断 TUN 回落并封堵 53 端口旁路；v0.4.4 新增 Suspend/Resume、-RequireActiveTunnel/-StartSuspended 与 Watch-WindowsTunnelGuard.ps1，在无隧道、切 Wi-Fi 宽限期与酒店认证页期间自动挂起阻断，防止自锁断网与 WLAN AutoConfig 4003 重置。",
+      tradeoff: "断网开关在 DHCP 网卡上必须提供 -DhcpServer；切勿通过禁用 Windows NCSI ActiveProbing 来躲避 WLAN 4003（会破坏认证页弹窗）；Watch 模式退出时默认自动挂起 LAN DNS Guard，以免残留静态封锁。"
     },
     {
       num: 4,
@@ -496,7 +497,8 @@
   const CHECKLIST_ITEMS = [
     { id: "win-backup", cat: "备份与应急验证", priority: "高", title: "改网前已完成客户端与本地数据快照备份", desc: "运行 config_snapshot.py 与 claude_local_data.py backup，并将快照存放在启用磁盘加密的本机私有目录（避开云同步目录）。" },
     { id: "win-routing", cat: "Windows 网络与防火墙", priority: "高", title: "已导入并校验 v2rayN 路由规则与 30 项远程 DoH 域名", desc: "使用 build_routing.py validate 核验规则文件，确认核心与外围 30 项域名排在 geosite:cn 之前并绑定加密 DoH。" },
-    { id: "win-dns-guard", cat: "Windows 网络与防火墙", priority: "高", title: "分流模式下已核对物理网卡路由器 53 端口防旁路", desc: "运行 Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters；并已知晓关闭代理后路由器/内网 DNS 会解析失败的副作用。" },
+    { id: "win-dns-guard", cat: "Windows 网络与防火墙", priority: "高", title: "分流模式下已核对物理网卡路由器 53 端口防旁路与防自锁", desc: "运行 Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters 与 Watch-WindowsTunnelGuard.ps1 -Action Evaluate；无 TUN 或连接酒店认证页 Wi-Fi 时使用 -Action Suspend 或 Watch 自适应挂起。" },
+    { id: "win-any-wifi-dns", cat: "Windows 网络与防火墙", priority: "高", title: "切 Wi-Fi 与认证页保留 NCSI 探测、直连改用 IP-DoH 并关闭并发 DNS 风暴", desc: "确认 Inspect-WindowsFirewall.ps1 的 CaptivePortalDetectionLikelyEnabled 为 true 且无频繁 WLAN AutoConfig 4003 重置；客户端直连 DNS 可改用 TCP/443 IP 直连 DoH（如 223.5.5.5 / 1.12.12.12）+ UDP 兜底，启用 ServeStale 并关闭 ParallelQuery 并发双发。" },
     { id: "win-killswitch-dhcp", cat: "Windows 网络与防火墙", priority: "高", title: "启用断网开关且使用 DHCP 时已填写 -DhcpServer", desc: "防止 DHCP 续租被阻断导致租约到期突然断网（v0.3.8 起 Install 会自动拦截漏填）。" },
     { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已复核防火墙放行项与 MSIX 自动放行规则", desc: "运行 Inspect-WindowsFirewall.ps1 确认 MsixClaudeOutboundAllowCount 为 0，无多余第三方全地址出站放行。" },
     { id: "win-ipv6-idle", cat: "Windows 网络与防火墙", priority: "中", title: "已检查所有物理网卡（含断开的以太网）的 IPv6 绑定", desc: "避免日后插上有线网线或连接新热点时经物理网卡走原生 IPv6 绕行。" },
@@ -594,6 +596,7 @@
     "CLI 终端千万别只改一个 ANTHROPIC_BASE_URL 就收工——补齐 5 项防后台外联开关，实测冷启动外联直接从 3 次 / 549 KB 归零！",
     "如果这台 Windows 上装过官方桌面端 MSIX，记得跑 Inspect-WindowsFirewall.ps1 查一眼 MsixClaudeOutboundAllowCount，防它穿透断网兜底。",
     "改完手机 v2rayNG 的 DNS 或路由规则后，光点保存不算生效！一定要回到主页点一次「停止」再「启动」重新加载核心喵。",
+    "千万别为了躲 WLAN AutoConfig 4003 把 Windows 的 EnableActiveProbing 关掉！那样酒店/机场 Wi-Fi 弹不出认证页。v0.4.4 用 Watch-WindowsTunnelGuard.ps1 的 15 秒切网宽限期 + 自动挂起/恢复就能同时保住认证页和防旁路喵！",
     "v0.4.1 可以直接跑 environment_report.py --html-out ./env-health.html 出一份可打印 PDF 的三态体检单！记住 unknown 代表“本地没测到”，千万别当成通过喵。",
     "本地 MCP 工具桥跑在宿主机上，需要严格隔离时记得用 environment_report.py 查一眼 localMcpBridges 数量，别让读本机时钟的桥接悄悄跨界啦！",
     "网络隐私工具包帮你把链路卫生、备份和防泄漏做到位，但合规边界还得按官方地区政策实事求是判断——诚实是第一准则！"
@@ -949,6 +952,18 @@
       "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Manage-WindowsKillSwitch.ps1 -Action Status",
       "# Status 输出里的 ForeignOrUnexpectedRules 应为空；脚本跑不起来时用 WINDOWS-KILL-SWITCH.md 里的手工撤销命令"
     ].join("\n");
+    const watchCmd = [
+      "# 1. 普通权限只读评估当前环境（上游路由、TUN、NCSI 状态与托管规则现状，全脱敏）",
+      "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Watch-WindowsTunnelGuard.ps1 -Action Evaluate",
+      "",
+      "# 2. 管理员 PowerShell 启动任意 Wi-Fi 自适应联动守护（切网 15 秒宽限 + 退出自动挂起 DNS 阻断）",
+      "# 海外/通用网络用 -PortalPreset global；中国大陆境内常用 -PortalPreset cn；联动断网开关另加 -ManageKillSwitch",
+      "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Watch-WindowsTunnelGuard.ps1 -Action Watch -PortalPreset global",
+      "",
+      "# 3. 手工临时挂起 / 按 TUN 就绪恢复（保留规则定义不删除）",
+      "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Manage-WindowsLanDnsGuard.ps1 -Action Suspend",
+      "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Manage-WindowsLanDnsGuard.ps1 -Action Resume -RequireActiveTunnel"
+    ].join("\n");
     let ksCmd = null;
     if (!res.error) {
       const aliasPs = "@(" + res.aliases.map((a) => "'" + a.replace(/'/g, "''") + "'").join(", ") + ")";
@@ -976,7 +991,7 @@
         "& .\\Manage-WindowsKillSwitch.ps1 -Action Status @settings"
       ].join("\n");
     }
-    return { lanCmd, lanRemoveCmd, ksRemoveCmd, ksCmd };
+    return { lanCmd, lanRemoveCmd, ksRemoveCmd, ksCmd, watchCmd };
   }
 
   function renderFirewallPlanner() {
@@ -995,6 +1010,7 @@
     const lanOut = document.getElementById("lanDnsCmdOutput");
     const ksRemoveOut = document.getElementById("ksRemoveCmdOutput");
     const lanRemoveOut = document.getElementById("lanDnsRemoveCmdOutput");
+    const watchOut = document.getElementById("watchCmdOutput");
 
     const res = computeKillSwitchPlan({
       interfaces: ifaces,
@@ -1021,6 +1037,13 @@
     const copyKsRemove = document.getElementById("copyKsRemoveBtn");
     if (copyKsRemove) {
       copyKsRemove.onclick = () => copyText(cmds.ksRemoveCmd, "已复制断网开关卸载命令");
+    }
+    if (watchOut) {
+      watchOut.textContent = cmds.watchCmd;
+    }
+    const copyWatch = document.getElementById("copyWatchCmdBtn");
+    if (copyWatch) {
+      copyWatch.onclick = () => copyText(cmds.watchCmd, "已复制任意 Wi-Fi 自适应联动与挂起恢复命令");
     }
 
     if (res.error) {

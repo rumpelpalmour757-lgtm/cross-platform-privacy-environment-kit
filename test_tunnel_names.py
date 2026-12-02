@@ -22,7 +22,14 @@ META_LOOKALIKES = ("Meta-Ethernet", "Metadata Ethernet", "Meta0-Ethernet", "Meta
 
 class TunnelNameTests(unittest.TestCase):
     def test_standalone_windows_scripts_share_the_tunnel_pattern(self):
-        scripts = ("Test-ProxyState.ps1", "Inspect-WindowsProxy.ps1", "Manage-WindowsKillSwitch.ps1")
+        scripts = (
+            "Test-ProxyState.ps1",
+            "Inspect-WindowsProxy.ps1",
+            "Inspect-WindowsFirewall.ps1",
+            "Manage-WindowsKillSwitch.ps1",
+            "Manage-WindowsLanDnsGuard.ps1",
+            "Watch-WindowsTunnelGuard.ps1",
+        )
         patterns = []
         for name in scripts:
             text = (ROOT / name).read_text(encoding="utf-8-sig")

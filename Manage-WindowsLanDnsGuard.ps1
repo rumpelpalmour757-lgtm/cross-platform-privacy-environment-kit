@@ -7,20 +7,24 @@ Prevents processes from querying private/CGNAT/ULA/link-local router DNS (TCP/UD
 physical network interfaces when switching routers or hotspots, while leaving router admin (80/443),
 DHCP (67/68), LAN sharing, loopback, and virtual TUN adapters unaffected.
 Preview computes the rule plan natively in PowerShell without invoking external interpreters or
-changing the host. Install and Remove require an elevated local Windows console, verify that the
-script directory is not writable by shared unprivileged groups, export a firewall policy backup
-before a new Install and record its SHA-256. Install stages and verifies all four rules.
-Remove leaves unrelated rules alone and reports any remaining rules.
+changing the host. Install, Suspend, Resume, and Remove require an elevated local Windows console,
+verify that the script directory is not writable by shared unprivileged groups, export a firewall
+policy backup before a new Install and record its SHA-256. Install stages and verifies all four
+rules (optionally starting suspended via -StartSuspended or waiting for an active tunnel via
+-RequireActiveTunnel). Suspend and Remove continue even if logging fails, leave unrelated rules
+alone, and report any remaining rules.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Preview', 'Install', 'Status', 'Remove')]
+    [ValidateSet('Preview', 'Install', 'Status', 'Suspend', 'Resume', 'Remove')]
     [string]$Action,
 
     [string[]]$InterfaceAlias,
     [switch]$IncludeAllPhysicalAdapters,
     [switch]$AllowUncoveredPhysicalAdapters,
+    [switch]$RequireActiveTunnel,
+    [switch]$StartSuspended,
     [string]$LogDirectory = $env:LOCALAPPDATA
 )
 
@@ -31,6 +35,7 @@ $Owner = 'Cross-platform privacy environment kit: physical-NIC LAN DNS port 53 g
 $LanIPv4Prefixes = @('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')
 $LanIPv6Prefixes = @('fc00::/7', 'fe80::/10')
 $KnownNames = @('IPv4-UDP53', 'IPv4-TCP53', 'IPv6-UDP53', 'IPv6-TCP53') | ForEach-Object { "$Group-$_" }
+$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
 
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Run this script in Windows PowerShell 5.1 or newer on the target computer.'
@@ -379,6 +384,45 @@ function Remove-OwnedRules {
     $removed
 }
 
+function Test-ActiveTunnelRoutePresent {
+    try {
+        $tunnelIndexes = @(
+            Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
+                $descProp = $_.PSObject.Properties['InterfaceDescription']
+                $desc = if ($null -ne $descProp) { [string]$descProp.Value } else { '' }
+                $_.HardwareInterface -eq $false -and $_.Status -eq 'Up' -and
+                ($_.Name -match $tunnelPattern -or $desc -match $tunnelPattern)
+            } | ForEach-Object {
+                $ifIdxProp = $_.PSObject.Properties['InterfaceIndex']
+                if ($null -eq $ifIdxProp) { $ifIdxProp = $_.PSObject.Properties['ifIndex'] }
+                if ($null -ne $ifIdxProp) { [int]$ifIdxProp.Value }
+            }
+        )
+        if ($tunnelIndexes.Count -eq 0) { return $false }
+        $prefixes = @('0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '::/0', '::/1', '8000::/1', '2000::/3')
+        $routes = @(
+            Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+                [string]$_.State -ne 'Dead' -and
+                $_.DestinationPrefix -in $prefixes -and
+                ([int]$_.InterfaceIndex) -in $tunnelIndexes
+            }
+        )
+        return ($routes.Count -gt 0)
+    } catch {
+        return $false
+    }
+}
+
+function Get-GuardStateFromRules {
+    param($OwnedRules)
+    $all = @($OwnedRules)
+    if ($all.Count -eq 0) { return 'not-installed' }
+    $enabledCount = @($all | Where-Object { [string]$_.Enabled -eq 'True' }).Count
+    if ($enabledCount -eq $all.Count) { return 'armed' }
+    if ($enabledCount -eq 0) { return 'suspended' }
+    'partial'
+}
+
 function Write-GuardLog {
     param([string]$Event, $Data)
     if ($null -eq $logWriter -or $null -eq $logPath) { return }
@@ -386,9 +430,9 @@ function Write-GuardLog {
         $logWriter.WriteLine(([ordered]@{ Utc = [DateTime]::UtcNow.ToString('o'); Event = $Event; Action = $Action; Data = $Data } |
             ConvertTo-Json -Depth 6 -Compress))
     } catch {
-        if ($Action -ne 'Remove') { throw }
+        if ($Action -notin @('Remove', 'Suspend')) { throw }
         $script:logPath = $null
-        [Console]::Error.WriteLine("WARNING: Remove continues with an incomplete log: $($_.Exception.Message)")
+        [Console]::Error.WriteLine("WARNING: $Action continues with an incomplete log: $($_.Exception.Message)")
     }
 }
 
@@ -398,8 +442,8 @@ function Close-GuardLog {
     try {
         $Stream.Dispose()
     } catch {
-        if ($Action -ne 'Remove') { throw }
-        [Console]::Error.WriteLine("WARNING: Could not close the Remove log: $($_.Exception.Message)")
+        if ($Action -notin @('Remove', 'Suspend')) { throw }
+        [Console]::Error.WriteLine("WARNING: Could not close the $Action log: $($_.Exception.Message)")
     }
 }
 
@@ -444,6 +488,9 @@ if ($Action -eq 'Preview') {
 if ($Action -eq 'Status') {
     $persisted = @(Get-PolicySet 'PersistentStore')
     $active = @(Get-PolicySet 'ActiveStore')
+    $ownedPersisted = @($persisted | Where-Object { Test-OwnedRule $_ })
+    $armedCount = @($ownedPersisted | Where-Object { [string]$_.Enabled -eq 'True' }).Count
+    $suspendedCount = @($ownedPersisted | Where-Object { [string]$_.Enabled -ne 'True' }).Count
     $matched = $null
     $prereq = $null
     $reason = $null
@@ -460,6 +507,9 @@ if ($Action -eq 'Status') {
     [pscustomobject][ordered]@{
         ObservedAtUtc            = [DateTime]::UtcNow.ToString('o')
         Group                    = $Group
+        GuardState               = (Get-GuardStateFromRules $ownedPersisted)
+        ArmedCount               = $armedCount
+        SuspendedCount           = $suspendedCount
         PersistedCount           = $persisted.Count
         ActiveCount              = $active.Count
         PersistedNames           = @($persisted | ForEach-Object { $_.Name } | Sort-Object)
@@ -478,8 +528,8 @@ if ($Action -eq 'Status') {
 $operatorSid = Assert-Elevated
 Assert-SafeElevatedScriptPath
 
-# Install needs its private log. Remove carries on without one, so that a broken log location
-# cannot keep the rules in place.
+# Install and Resume need private logs. Remove and Suspend carry on without one, so a broken
+# log location cannot keep the rules locked in place.
 $logPath = $null
 $fileStream = $null
 $logWriter = $null
@@ -500,7 +550,10 @@ try {
     if (-not $ownsMutex) { throw 'Another operation is already managing these rules.' }
 
     $alreadyInstalled = $false
+    $alreadyInstalledSuspended = $false
+    $deferEnable = $false
     if ($Action -eq 'Install') {
+        $deferEnable = $StartSuspended.IsPresent -or ($RequireActiveTunnel.IsPresent -and -not (Test-ActiveTunnelRoutePresent))
         $prereq = Get-GuardPrerequisites -Plan $plan
         if (-not $prereq.AllActivePhysicalCovered -and -not $AllowUncoveredPhysicalAdapters) {
             throw "At least one active physical adapter is not covered ($($prereq.OtherActivePhysicalAdapters -join ', ')). Pass -IncludeAllPhysicalAdapters or -AllowUncoveredPhysicalAdapters."
@@ -514,10 +567,23 @@ try {
         if ($persisted.Count -or $active.Count) {
             # Rules from an earlier Install: never deleted here, so a failed Install cannot leave the
             # host with fewer rules than before.
-            if (-not ((Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true -Effective))) {
-                throw 'Nothing was changed: LAN DNS Guard rules are already installed but differ from this plan (other adapters, disabled, or edited). To change the adapters, run -Action Remove first, then -Action Install with the new parameters.'
+            if ($deferEnable) {
+                if (Test-RulesMatch $persisted $plan $false) {
+                    $alreadyInstalledSuspended = $true
+                } elseif ((Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true -Effective)) {
+                    throw 'Nothing was changed: LAN DNS Guard rules are already installed and armed. Run -Action Suspend to disarm them, or -Action Remove first to change adapters.'
+                } else {
+                    throw 'Nothing was changed: LAN DNS Guard rules are already installed but differ from this plan (other adapters, partially enabled, or edited). To change the adapters, run -Action Remove first, then -Action Install with the new parameters.'
+                }
+            } else {
+                if ((Test-RulesMatch $persisted $plan $true) -and (Test-RulesMatch $active $plan $true -Effective)) {
+                    $alreadyInstalled = $true
+                } elseif (Test-RulesMatch $persisted $plan $false) {
+                    throw 'Nothing was changed: LAN DNS Guard rules are already installed in a suspended state matching this plan. Run -Action Resume to arm them, or -Action Remove first to change adapters.'
+                } else {
+                    throw 'Nothing was changed: LAN DNS Guard rules are already installed but differ from this plan (other adapters, disabled, or edited). To change the adapters, run -Action Remove first, then -Action Install with the new parameters.'
+                }
             }
-            $alreadyInstalled = $true
         }
     }
 
@@ -539,8 +605,8 @@ try {
         }
         $fileStream = $null
         $logWriter = $null
-        if ($Action -ne 'Remove') { throw }
-        [Console]::Error.WriteLine("WARNING: No log is written for this Remove: $logProblem")
+        if ($Action -notin @('Remove', 'Suspend')) { throw }
+        [Console]::Error.WriteLine("WARNING: No log is written for this ${Action}: $logProblem")
         $logPath = $null
     }
     Write-GuardLog 'started' @{ PolicyGroup = $Group }
@@ -574,12 +640,162 @@ try {
         Write-GuardLog $result.Status @{ RemovedCount = $removed.Count; RemainingCount = $remaining.Count }
         $result.LogPath = $logPath
         [pscustomobject]$result | ConvertTo-Json -Depth 4
+    } elseif ($Action -eq 'Suspend') {
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $ownedPersisted = @($persisted | Where-Object { Test-OwnedRule $_ })
+        $suspended = @()
+        foreach ($rule in $ownedPersisted) {
+            if ([string]$rule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -PolicyStore PersistentStore -Name $rule.Name -ErrorAction Stop | Out-Null
+                $suspended += $rule.Name
+            }
+        }
+        $persistedAfter = @(Get-PolicySet 'PersistentStore')
+        $activeAfter = @(Get-PolicySet 'ActiveStore')
+        $stillEnabledOwned = @(
+            $persistedAfter | Where-Object { (Test-OwnedRule $_) -and [string]$_.Enabled -eq 'True' }
+            $activeAfter | Where-Object { (Test-OwnedRule $_ -Effective) -and [string]$_.Enabled -eq 'True' }
+        )
+        if ($stillEnabledOwned.Count) {
+            throw "Some managed LAN DNS Guard rules remain enabled after Suspend: $($stillEnabledOwned.Name -join ', '). Inspect Status and retry locally."
+        }
+        $ownedAfter = @($persistedAfter | Where-Object { Test-OwnedRule $_ })
+        $guardState = Get-GuardStateFromRules $ownedAfter
+        $remainingEnabled = @(
+            @(
+                $persistedAfter | Where-Object { -not (Test-OwnedRule $_) -and [string]$_.Enabled -eq 'True' }
+                $activeAfter | Where-Object { -not (Test-OwnedRule $_ -Effective) -and [string]$_.Enabled -eq 'True' }
+            ) | ForEach-Object { [string]$_.Name } | Sort-Object -Unique
+        )
+        if ($remainingEnabled.Count) {
+            Write-GuardLog 'suspended-other-rules-remain' @{ SuspendedCount = $suspended.Count; RemainingEnabledCount = $remainingEnabled.Count }
+            [pscustomobject][ordered]@{
+                Status                = 'suspended-other-rules-remain'
+                Action                = 'Suspend'
+                Group                 = $Group
+                GuardState            = $guardState
+                SuspendedCount        = $suspended.Count
+                SuspendedNames        = $suspended
+                RemainingEnabledRules = $remainingEnabled
+                NextStep              = 'Inspect the remaining enabled rules and their policy sources with Get-NetFirewallRule -PolicyStore ActiveStore -TracePolicyStore. They may still block DNS.'
+                LogPath               = $logPath
+            } | ConvertTo-Json -Depth 4
+            $exitCode = 2
+        } elseif ($ownedAfter.Count -eq 0) {
+            Write-GuardLog 'suspend-not-installed' @{}
+            [pscustomobject][ordered]@{
+                Status         = 'not-installed'
+                Action         = 'Suspend'
+                Group          = $Group
+                GuardState     = 'not-installed'
+                SuspendedCount = 0
+                SuspendedNames = @()
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 4
+        } else {
+            $statusName = if ($suspended.Count) { 'suspended' } else { 'already-suspended' }
+            Write-GuardLog $statusName @{ SuspendedCount = $suspended.Count; OwnedCount = $ownedAfter.Count }
+            [pscustomobject][ordered]@{
+                Status         = $statusName
+                Action         = 'Suspend'
+                Group          = $Group
+                GuardState     = $guardState
+                SuspendedCount = $suspended.Count
+                SuspendedNames = $suspended
+                OwnedCount     = $ownedAfter.Count
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 4
+        }
+    } elseif ($Action -eq 'Resume') {
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $active = @(Get-PolicySet 'ActiveStore')
+        $foreign = @(Get-ForeignNames $persisted $active)
+        if ($foreign.Count) {
+            throw "Cannot Resume: these firewall rules share this rule group or these rule names but were not created by this script: $($foreign -join ', '). Inspect them before resuming."
+        }
+        $ownedPersisted = @($persisted | Where-Object { Test-OwnedRule $_ })
+        if ($ownedPersisted.Count -eq 0) {
+            Write-GuardLog 'not-installed' @{}
+            [pscustomobject][ordered]@{
+                Status     = 'not-installed'
+                Action     = 'Resume'
+                Group      = $Group
+                GuardState = 'not-installed'
+                Armed      = $false
+                LogPath    = $logPath
+            } | ConvertTo-Json -Depth 4
+            $exitCode = 2
+        } elseif ($ownedPersisted.Count -ne $KnownNames.Count) {
+            throw 'LAN DNS Guard installation is incomplete. Run -Action Remove and reinstall.'
+        } elseif ($RequireActiveTunnel -and -not (Test-ActiveTunnelRoutePresent)) {
+            Write-GuardLog 'resume-deferred-no-tunnel' @{ OwnedCount = $ownedPersisted.Count }
+            [pscustomobject][ordered]@{
+                Status     = 'deferred-no-tunnel'
+                Action     = 'Resume'
+                Group      = $Group
+                GuardState = (Get-GuardStateFromRules $ownedPersisted)
+                Armed      = $false
+                LogPath    = $logPath
+            } | ConvertTo-Json -Depth 4
+            $exitCode = 2
+        } else {
+            $toEnable = @($ownedPersisted | Where-Object { [string]$_.Enabled -ne 'True' } | ForEach-Object { $_.Name })
+            if ($toEnable.Count) {
+                Enable-NetFirewallRule -PolicyStore PersistentStore -Name $toEnable -ErrorAction Stop | Out-Null
+            }
+            $persistedAfter = @(Get-PolicySet 'PersistentStore')
+            $activeAfter = @(Get-PolicySet 'ActiveStore')
+            $ownedPersistedAfter = @($persistedAfter | Where-Object { Test-OwnedRule $_ })
+            $ownedActiveAfter = @($activeAfter | Where-Object { Test-OwnedRule $_ -Effective })
+            if ($ownedPersistedAfter.Count -ne $KnownNames.Count -or $ownedActiveAfter.Count -ne $KnownNames.Count) {
+                throw 'Verification after resuming the rules failed.'
+            }
+            foreach ($rule in $ownedPersistedAfter) {
+                if ([string]$rule.Enabled -ne 'True') {
+                    throw 'Verification after resuming the rules failed.'
+                }
+            }
+            foreach ($rule in $ownedActiveAfter) {
+                $statusProp = $rule.PSObject.Properties['EnforcementStatus']
+                $states = @(if ($null -ne $statusProp) { $statusProp.Value })
+                if ([string]$rule.Enabled -ne 'True' -or $states.Count -ne 1 -or [string]$states[0] -notin @('Full', '1')) {
+                    throw 'Verification after resuming the rules failed.'
+                }
+            }
+            $statusName = if ($toEnable.Count) { 'resumed' } else { 'already-armed' }
+            Write-GuardLog $statusName @{ ResumedCount = $toEnable.Count; OwnedCount = $ownedPersistedAfter.Count }
+            [pscustomobject][ordered]@{
+                Status                 = $statusName
+                Action                 = 'Resume'
+                Group                  = $Group
+                GuardState             = 'armed'
+                ResumedNames           = $toEnable
+                Armed                  = $true
+                Verified               = $true
+                EffectiveBlockVerified = $false
+                LogPath                = $logPath
+            } | ConvertTo-Json -Depth 4
+        }
     } elseif ($alreadyInstalled) {
         Write-GuardLog 'already-installed' @{ InterfaceCount = @($plan.InterfaceAliases).Count; RuleCount = @($plan.Rules).Count }
         [pscustomobject][ordered]@{
             Status         = 'already-installed'
             Action         = 'Install'
             Group          = $Group
+            GuardState     = 'armed'
+            InterfaceCount = @($plan.InterfaceAliases).Count
+            RuleCount      = @($plan.Rules).Count
+            LogPath        = $logPath
+            Verified       = $true
+            EffectiveBlockVerified = $false
+        } | ConvertTo-Json -Depth 4
+    } elseif ($alreadyInstalledSuspended) {
+        Write-GuardLog 'already-installed-suspended' @{ InterfaceCount = @($plan.InterfaceAliases).Count; RuleCount = @($plan.Rules).Count }
+        [pscustomobject][ordered]@{
+            Status         = 'already-installed-suspended'
+            Action         = 'Install'
+            Group          = $Group
+            GuardState     = 'suspended'
             InterfaceCount = @($plan.InterfaceAliases).Count
             RuleCount      = @($plan.Rules).Count
             LogPath        = $logPath
@@ -591,7 +807,7 @@ try {
         $backupHash = Export-GuardBackup $backupPath $operatorSid
         Write-GuardLog 'backup' @{ BackupSha256 = $backupHash }
 
-        # Stage all four rules disabled, check them, then enable them together.
+        # Stage all four rules disabled, check them, then enable them together (unless deferred).
         foreach ($entry in $plan.Rules) {
             $creating = $entry.Name
             New-NetFirewallRule -PolicyStore PersistentStore `
@@ -615,34 +831,59 @@ try {
             throw 'The staged firewall rules differ from the plan.'
         }
         Write-GuardLog 'staged' @{ RuleNames = $created; Enabled = $false }
-        Enable-NetFirewallRule -PolicyStore PersistentStore -Name $created -ErrorAction Stop | Out-Null
+        if ($deferEnable) {
+            $deferredReason = if ($StartSuspended.IsPresent) { 'start-suspended' } else { 'no-active-tunnel' }
+            Write-GuardLog 'installed-suspended' @{
+                InterfaceCount = @($plan.InterfaceAliases).Count
+                RuleCount      = @($plan.Rules).Count
+                BackupSha256   = $backupHash
+                DeferredReason = $deferredReason
+            }
+            [pscustomobject][ordered]@{
+                Status                 = 'installed-suspended'
+                Action                 = 'Install'
+                Group                  = $Group
+                GuardState             = 'suspended'
+                DeferredReason         = $deferredReason
+                InterfaceCount         = @($plan.InterfaceAliases).Count
+                RuleCount              = @($plan.Rules).Count
+                BackupPath             = $backupPath
+                BackupSha256           = $backupHash
+                LogPath                = $logPath
+                Verified               = $true
+                EffectiveBlockVerified = $false
+            } | ConvertTo-Json -Depth 4
+        } else {
+            Enable-NetFirewallRule -PolicyStore PersistentStore -Name $created -ErrorAction Stop | Out-Null
 
-        $prereq = Get-GuardPrerequisites -Plan $plan
-        if (-not $prereq.AllActivePhysicalCovered -and -not $AllowUncoveredPhysicalAdapters) {
-            throw 'An active physical adapter is no longer covered.'
+            $prereq = Get-GuardPrerequisites -Plan $plan
+            if (-not $prereq.AllActivePhysicalCovered -and -not $AllowUncoveredPhysicalAdapters) {
+                throw 'An active physical adapter is no longer covered.'
+            }
+            $persisted = @(Get-PolicySet 'PersistentStore')
+            $active = @(Get-PolicySet 'ActiveStore')
+            if (-not (Test-RulesMatch $persisted $plan $true) -or -not (Test-RulesMatch $active $plan $true -Effective)) {
+                throw 'Verification after enabling the rules failed.'
+            }
+            Write-GuardLog 'installed' @{
+                InterfaceCount = @($plan.InterfaceAliases).Count
+                RuleCount      = @($plan.Rules).Count
+                BackupSha256   = $backupHash
+            }
+            [pscustomobject][ordered]@{
+                Status         = 'installed'
+                Action         = 'Install'
+                Group          = $Group
+                GuardState     = 'armed'
+                InterfaceCount = @($plan.InterfaceAliases).Count
+                RuleCount      = @($plan.Rules).Count
+                BackupPath     = $backupPath
+                BackupSha256   = $backupHash
+                LogPath        = $logPath
+                Verified       = $true
+                EffectiveBlockVerified = $false
+            } | ConvertTo-Json -Depth 4
         }
-        $persisted = @(Get-PolicySet 'PersistentStore')
-        $active = @(Get-PolicySet 'ActiveStore')
-        if (-not (Test-RulesMatch $persisted $plan $true) -or -not (Test-RulesMatch $active $plan $true -Effective)) {
-            throw 'Verification after enabling the rules failed.'
-        }
-        Write-GuardLog 'installed' @{
-            InterfaceCount = @($plan.InterfaceAliases).Count
-            RuleCount      = @($plan.Rules).Count
-            BackupSha256   = $backupHash
-        }
-        [pscustomobject][ordered]@{
-            Status         = 'installed'
-            Action         = 'Install'
-            Group          = $Group
-            InterfaceCount = @($plan.InterfaceAliases).Count
-            RuleCount      = @($plan.Rules).Count
-            BackupPath     = $backupPath
-            BackupSha256   = $backupHash
-            LogPath        = $logPath
-            Verified       = $true
-            EffectiveBlockVerified = $false
-        } | ConvertTo-Json -Depth 4
     }
 } catch {
     $original = $_

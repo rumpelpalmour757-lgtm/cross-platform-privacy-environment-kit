@@ -31,6 +31,7 @@ try {
 }
 
 $warnings = New-Object 'System.Collections.Generic.List[string]'
+$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
 
 function Invoke-LocalFirewallProbe {
     param([string]$Label, [scriptblock]$Body)
@@ -143,6 +144,110 @@ if ($null -ne $outboundRules -and $outboundRules.MsixClaudeAllowCount -gt 0) {
     $warnings.Add('Detected enabled Outbound Allow firewall rules matching Claude/Cowork (e.g. MSIX package rules); explicit Allow overrides DefaultOutboundAction=Block when TUN disconnects.')
 }
 
+$activeTunnelCount = Invoke-LocalFirewallProbe 'Active tunnel adapters' {
+    @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
+        $descProp = $_.PSObject.Properties['InterfaceDescription']
+        $desc = if ($null -ne $descProp) { [string]$descProp.Value } else { '' }
+        $_.HardwareInterface -eq $false -and [string]$_.Status -eq 'Up' -and
+        ([string]$_.Name -match $tunnelPattern -or $desc -match $tunnelPattern)
+    }).Count
+}
+
+$managedGuardRules = Invoke-LocalFirewallProbe 'PersistentStore managed guard rules' {
+    $lanEnabled = 0
+    $lanDisabled = 0
+    $ksEnabled = 0
+    $ksDisabled = 0
+    try {
+        Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop |
+            Where-Object { $_.Group -in @('CPPEK-LanDnsGuard-v1', 'CPPEK-KillSwitch-v1') } |
+            ForEach-Object {
+                $isOn = ([string]$_.Enabled -eq 'True')
+                if ($_.Group -eq 'CPPEK-LanDnsGuard-v1') {
+                    if ($isOn) { $lanEnabled += 1 } else { $lanDisabled += 1 }
+                } else {
+                    if ($isOn) { $ksEnabled += 1 } else { $ksDisabled += 1 }
+                }
+            }
+    } catch {
+        if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound -or
+            $_.FullyQualifiedErrorId -notin @('CmdletizationQuery_NotFound,Get-NetFirewallRule')) {
+            throw
+        }
+    }
+    [pscustomobject]@{
+        LanDnsGuardEnabled  = $lanEnabled
+        LanDnsGuardDisabled = $lanDisabled
+        KillSwitchEnabled   = $ksEnabled
+        KillSwitchDisabled  = $ksDisabled
+    }
+}
+
+$ncsiState = Invoke-LocalFirewallProbe 'NCSI active probing configuration' {
+    $enableActiveProbing = $null
+    $policyNoActiveProbe = $null
+    $nlaKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\NlaSvc\Parameters\Internet'
+    if (Test-Path -LiteralPath $nlaKey) {
+        $props = Get-ItemProperty -LiteralPath $nlaKey -Name 'EnableActiveProbing' -ErrorAction SilentlyContinue
+        if ($null -ne $props -and $null -ne $props.PSObject.Properties['EnableActiveProbing']) {
+            $enableActiveProbing = [int]$props.EnableActiveProbing
+        }
+    }
+    $polKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\NetworkConnectivityStatusIndicator'
+    if (Test-Path -LiteralPath $polKey) {
+        $polProps = Get-ItemProperty -LiteralPath $polKey -Name 'NoActiveProbe' -ErrorAction SilentlyContinue
+        if ($null -ne $polProps -and $null -ne $polProps.PSObject.Properties['NoActiveProbe']) {
+            $policyNoActiveProbe = [int]$polProps.NoActiveProbe
+        }
+    }
+    $likelyEnabled = -not (($null -ne $enableActiveProbing -and $enableActiveProbing -eq 0) -or ($null -ne $policyNoActiveProbe -and $policyNoActiveProbe -eq 1))
+    [pscustomobject]@{
+        Status                              = 'observed'
+        EnableActiveProbing                 = $enableActiveProbing
+        PolicyNoActiveProbe                 = $policyNoActiveProbe
+        CaptivePortalDetectionLikelyEnabled = $likelyEnabled
+    }
+}
+
+$wlan4003 = & {
+    $since = [datetime]::UtcNow.AddHours(-24)
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 4003; StartTime = $since } -MaxEvents 201 -ErrorAction Stop)
+        [pscustomobject]@{
+            Status        = 'observed'
+            LookbackHours = 24
+            Last24hCount  = $events.Count
+            Truncated     = ($events.Count -gt 200)
+        }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+            [pscustomobject]@{
+                Status        = 'observed'
+                LookbackHours = 24
+                Last24hCount  = 0
+                Truncated     = $false
+            }
+        } else {
+            [pscustomobject]@{
+                Status        = 'unavailable'
+                LookbackHours = 24
+                Last24hCount  = $null
+                Truncated     = $null
+            }
+        }
+    }
+}
+
+if ($null -ne $outboundRules -and $outboundRules.Port53OutboundBlockCount -gt 0 -and $null -ne $activeTunnelCount -and $activeTunnelCount -eq 0) {
+    $warnings.Add('Detected active outbound port-53 block rules without any Up tunnel adapter; physical-NIC DNS queries (including captive-portal login) may be locked out. Use Manage-WindowsLanDnsGuard.ps1 -Action Suspend or Watch-WindowsTunnelGuard.ps1.')
+}
+if ($null -ne $ncsiState -and $ncsiState.CaptivePortalDetectionLikelyEnabled -eq $false) {
+    $warnings.Add('Windows NCSI active probing is disabled (EnableActiveProbing=0 or policy NoActiveProbe=1); captive-portal detection on public Wi-Fi may fail. Prefer Watch-WindowsTunnelGuard.ps1 grace periods over disabling NCSI.')
+}
+if ($null -ne $wlan4003 -and $wlan4003.Status -eq 'observed' -and $wlan4003.Last24hCount -gt 0) {
+    $warnings.Add("Observed $($wlan4003.Last24hCount) WLAN AutoConfig Event 4003 driver reset(s) in the last 24h; static physical-NIC DNS/firewall blocks during Wi-Fi switch or wake can trigger resets. Consider Watch-WindowsTunnelGuard.ps1.")
+}
+
 [pscustomobject]@{
     ObservedAtUtc                   = [datetime]::UtcNow.ToString('o')
     ActiveStoreProfiles             = $profiles
@@ -152,6 +257,10 @@ if ($null -ne $outboundRules -and $outboundRules.MsixClaudeAllowCount -gt 0) {
     EnabledOutboundAllowBreakdown   = if ($null -ne $outboundRules) { $outboundRules.AllowBreakdown } else { $null }
     LanDnsPort53OutboundBlockCount  = if ($null -ne $outboundRules) { $outboundRules.Port53OutboundBlockCount } else { $null }
     MsixClaudeOutboundAllowCount    = if ($null -ne $outboundRules) { $outboundRules.MsixClaudeAllowCount } else { $null }
+    ActiveTunnelAdapterCount        = $activeTunnelCount
+    ManagedGuardRules               = $managedGuardRules
+    NcsiActiveProbing               = $ncsiState
+    WlanAutoConfig4003              = $wlan4003
     Warnings                        = @($warnings.ToArray())
     EvidenceLimits                  = @(
         'Counts cover enabled outbound rules in ActiveStore across all profiles. Individual rules can have additional conditions.'

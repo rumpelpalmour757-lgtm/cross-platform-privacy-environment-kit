@@ -4,15 +4,16 @@
 Manage a persistent, outbound Windows Firewall guard for explicit physical uplinks.
 .DESCRIPTION
 Preview generates a rule plan natively in PowerShell without invoking external interpreters
-or writing settings. Install and Remove require an elevated, local Windows console, verify
-that the script directory is not writable by unprivileged shared groups, and write a private,
-redacted installation log. Status observes managed policy. Only separate fault probes and
-filter events can establish that a tested connection was blocked.
+or writing settings. Install, Suspend, Resume, and Remove require an elevated, local Windows
+console, verify that the script directory is not writable by unprivileged shared groups, and
+write a private, redacted operation log (Suspend and Remove continue even if logging fails).
+Status observes managed policy. Only separate fault probes and filter events can establish
+that a tested connection was blocked.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Preview', 'Install', 'Status', 'Remove')]
+    [ValidateSet('Preview', 'Install', 'Status', 'Suspend', 'Resume', 'Remove')]
     [string]$Action,
 
     [string[]]$InterfaceAlias,
@@ -23,6 +24,7 @@ param(
     [ValidateSet('TCP', 'UDP')]
     [string]$UpstreamProtocol = 'TCP',
     [string[]]$DhcpServer,
+    [switch]$RequireActiveTunnel,
     [string]$LogDirectory = $env:LOCALAPPDATA
 )
 
@@ -30,6 +32,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Group = 'CPPEK-KillSwitch-v1'
 $Owner = 'Cross-platform privacy environment kit: managed uplink guard v1'
+$tunnelRegex = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
 $NonTcpUdpProtocols = @(
     [pscustomobject]@{ Suffix = 'ExceptionProtoICMPv4'; Protocol = 'ICMPv4' }
     [pscustomobject]@{ Suffix = 'ExceptionProtoIGMP'; Protocol = '2' }
@@ -488,7 +491,6 @@ function Get-GuardPrerequisites {
         $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases
     } | ForEach-Object { $_.Name })
 
-    $tunnelRegex = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
     $virtualBridges = @($allAdapters | Where-Object {
         $_.HardwareInterface -ne $true -and $_.Status -eq 'Up' -and
         $_.Name -notin $Plan.InterfaceAliases -and
@@ -505,10 +507,55 @@ function Get-GuardPrerequisites {
     }
 }
 
+function Test-ActiveTunnelRoutePresent {
+    try {
+        $tunnelIndexes = @(
+            Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
+                $_.HardwareInterface -eq $false -and $_.Status -eq 'Up' -and
+                ($_.Name -match $tunnelRegex -or $_.InterfaceDescription -match $tunnelRegex)
+            } | ForEach-Object {
+                $ifIdxProp = $_.PSObject.Properties['InterfaceIndex']
+                if ($null -eq $ifIdxProp) { $ifIdxProp = $_.PSObject.Properties['ifIndex'] }
+                if ($null -ne $ifIdxProp) { [int]$ifIdxProp.Value }
+            }
+        )
+        if ($tunnelIndexes.Count -eq 0) { return $false }
+        $prefixes = @('0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '::/0', '::/1', '8000::/1', '2000::/3')
+        $routes = @(
+            Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+                [string]$_.State -ne 'Dead' -and
+                $_.DestinationPrefix -in $prefixes -and
+                ([int]$_.InterfaceIndex) -in $tunnelIndexes
+            }
+        )
+        return ($routes.Count -gt 0)
+    } catch {
+        return $false
+    }
+}
+
 function Write-GuardLog {
     param([string]$Event, $Data)
-    $logWriter.WriteLine(([ordered]@{ Utc = [DateTime]::UtcNow.ToString('o'); Event = $Event; Action = $Action; Data = $Data } |
-        ConvertTo-Json -Depth 8 -Compress))
+    if ($null -eq $logWriter -or $null -eq $logPath) { return }
+    try {
+        $logWriter.WriteLine(([ordered]@{ Utc = [DateTime]::UtcNow.ToString('o'); Event = $Event; Action = $Action; Data = $Data } |
+            ConvertTo-Json -Depth 8 -Compress))
+    } catch {
+        if ($Action -notin @('Remove', 'Suspend')) { throw }
+        $script:logPath = $null
+        [Console]::Error.WriteLine("WARNING: $Action continues with an incomplete log: $($_.Exception.Message)")
+    }
+}
+
+function Close-GuardLog {
+    param($Stream)
+    if ($null -eq $Stream) { return }
+    try {
+        $Stream.Dispose()
+    } catch {
+        if ($Action -notin @('Remove', 'Suspend')) { throw }
+        [Console]::Error.WriteLine("WARNING: Could not close the $Action log: $($_.Exception.Message)")
+    }
 }
 
 function Remove-OwnedRules {
@@ -523,11 +570,22 @@ function Remove-OwnedRules {
     $removed
 }
 
+function Get-GuardStateFromRules {
+    param($OwnedRules)
+    $all = @($OwnedRules)
+    if ($all.Count -eq 0) { return 'not-installed' }
+    $enabledCount = @($all | Where-Object { [string]$_.Enabled -eq 'True' }).Count
+    if ($enabledCount -eq $all.Count) { return 'armed' }
+    if ($enabledCount -eq 0) { return 'suspended' }
+    'partial'
+}
+
 function Get-GuardStatus {
     param($Plan)
 
     $persisted = @(Get-PolicySet 'PersistentStore')
     $active = @(Get-PolicySet 'ActiveStore')
+    $ownedPersisted = @($persisted | Where-Object { Test-OwnedRule $_ })
     $bootTime = $null
     try {
         $system = Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop
@@ -547,7 +605,8 @@ function Get-GuardStatus {
         Status = 'policy-observed'
         ObservedAtUtc = [DateTime]::UtcNow.ToString('o')
         BootTimeUtc = $bootTime
-        PersistentRules = @($persisted | Where-Object { Test-OwnedRule $_ } | Select-Object Name, Enabled, Direction, Action)
+        GuardState = (Get-GuardStateFromRules $ownedPersisted)
+        PersistentRules = @($ownedPersisted | Select-Object Name, Enabled, Direction, Action)
         ActiveRules = @($active | Where-Object { Test-OwnedRule $_ } | Select-Object Name, Enabled, Direction, Action)
         ForeignOrUnexpectedRules = @($persisted + $active | Where-Object { -not (Test-OwnedRule $_) } |
             ForEach-Object { $_.Name } | Sort-Object -Unique)
@@ -603,20 +662,14 @@ $operatorSid = Assert-Elevated
 Assert-SafeElevatedScriptPath
 $plan = if ($Action -eq 'Install') { New-RulePlan } else { $null }
 
-$logDir = Assert-UnlinkedLocalDirectory -Path $LogDirectory -Label 'LogDirectory'
-$logName = 'CPPEK-KillSwitch-{0}-{1}.jsonl' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), [Guid]::NewGuid().ToString('N')
-$logPath = Join-Path $logDir $logName
-$logStream = [IO.File]::Open($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+$logPath = $null
+$logStream = $null
 $logWriter = $null
 $mutex = $null
 $ownsMutex = $false
 $created = @()
 $exitCode = 0
 try {
-    Set-PrivateFileAcl -FilePath $logPath -OperatorSid $operatorSid
-    $logWriter = [IO.StreamWriter]::new($logStream, [Text.UTF8Encoding]::new($false))
-    $logWriter.AutoFlush = $true
-    Write-GuardLog 'started' @{ PolicyGroup = $Group; HostVersion = [Environment]::OSVersion.Version.ToString() }
     $mutex = [Threading.Mutex]::new($false, "Global\$Group")
     try {
         $ownsMutex = $mutex.WaitOne(0)
@@ -624,6 +677,32 @@ try {
         $ownsMutex = $true
     }
     if (-not $ownsMutex) { throw 'Another operation is already managing these rules.' }
+
+    try {
+        $logDir = Assert-UnlinkedLocalDirectory -Path $LogDirectory -Label 'LogDirectory'
+        $logName = 'CPPEK-KillSwitch-{0}-{1}.jsonl' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), [Guid]::NewGuid().ToString('N')
+        $logPath = Join-Path $logDir $logName
+        $logStream = [IO.File]::Open($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        Set-PrivateFileAcl -FilePath $logPath -OperatorSid $operatorSid
+        $logWriter = [IO.StreamWriter]::new($logStream, [Text.UTF8Encoding]::new($false))
+        $logWriter.AutoFlush = $true
+    } catch {
+        $logProblem = $_.Exception.Message
+        if ($null -ne $logStream) {
+            Close-GuardLog $logStream
+            if ($logPath) {
+                try { [IO.File]::Delete($logPath) } catch {
+                    [Console]::Error.WriteLine("WARNING: Could not clean up the empty log: $($_.Exception.Message)")
+                }
+            }
+        }
+        $logStream = $null
+        $logWriter = $null
+        $logPath = $null
+        if ($Action -notin @('Remove', 'Suspend')) { throw }
+        [Console]::Error.WriteLine("WARNING: No log is written for this ${Action}: $logProblem")
+    }
+    Write-GuardLog 'started' @{ PolicyGroup = $Group; HostVersion = [Environment]::OSVersion.Version.ToString() }
 
     if ($Action -eq 'Remove') {
         $removed = @(Remove-OwnedRules $KnownNames)
@@ -645,6 +724,115 @@ try {
         } else {
             Write-GuardLog 'removed' @{ RemovedRuleCount = $removed.Count; Rules = $removed }
             [pscustomobject]@{ Status = 'removed'; RemovedRules = $removed; LogPath = $logPath } | ConvertTo-Json -Depth 5
+        }
+    } elseif ($Action -eq 'Suspend') {
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $ownedPersisted = @($persisted | Where-Object { Test-OwnedRule $_ })
+        $suspended = @()
+        foreach ($rule in $ownedPersisted) {
+            if ([string]$rule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -PolicyStore PersistentStore -Name $rule.Name -ErrorAction Stop | Out-Null
+                $suspended += $rule.Name
+            }
+        }
+        $persistedAfter = @(Get-PolicySet 'PersistentStore')
+        $activeAfter = @(Get-PolicySet 'ActiveStore')
+        $stillEnabledOwned = @($persistedAfter + $activeAfter | Where-Object { (Test-OwnedRule $_) -and [string]$_.Enabled -eq 'True' })
+        if ($stillEnabledOwned.Count) {
+            throw 'Some managed rules remain enabled after Suspend. Inspect Status and retry locally.'
+        }
+        $ownedAfter = @($persistedAfter | Where-Object { Test-OwnedRule $_ })
+        $guardState = Get-GuardStateFromRules $ownedAfter
+        $remainingEnabled = @($persistedAfter + $activeAfter | Where-Object {
+            -not (Test-OwnedRule $_) -and [string]$_.Enabled -eq 'True'
+        } | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
+        if ($remainingEnabled.Count) {
+            Write-GuardLog 'suspended-other-rules-remain' @{ SuspendedCount = $suspended.Count; Rules = $suspended; RemainingEnabledCount = $remainingEnabled.Count }
+            [pscustomobject][ordered]@{
+                Status                = 'suspended-other-rules-remain'
+                GuardState            = $guardState
+                SuspendedRules        = $suspended
+                OwnedRuleCount        = $ownedAfter.Count
+                RemainingEnabledRules = $remainingEnabled
+                NextStep              = "These rules use the group $Group or the names of this kit, were not modified by Suspend, and remain enabled so they may still block traffic. Check them in wf.msc (Outbound Rules, Filter by Group) or with Get-NetFirewallRule. See WINDOWS-KILL-SWITCH.md."
+                LogPath               = $logPath
+            } | ConvertTo-Json -Depth 5
+            $exitCode = 2
+        } elseif ($ownedAfter.Count -eq 0) {
+            Write-GuardLog 'suspend-not-installed' @{}
+            [pscustomobject][ordered]@{
+                Status         = 'not-installed'
+                GuardState     = 'not-installed'
+                SuspendedRules = @()
+                OwnedRuleCount = 0
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 5
+        } elseif ($suspended.Count -eq 0) {
+            Write-GuardLog 'already-suspended' @{ OwnedRuleCount = $ownedAfter.Count }
+            [pscustomobject][ordered]@{
+                Status         = 'already-suspended'
+                GuardState     = $guardState
+                SuspendedRules = @()
+                OwnedRuleCount = $ownedAfter.Count
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 5
+        } else {
+            Write-GuardLog 'suspended' @{ SuspendedCount = $suspended.Count; Rules = $suspended }
+            [pscustomobject][ordered]@{
+                Status         = 'suspended'
+                GuardState     = $guardState
+                SuspendedRules = $suspended
+                OwnedRuleCount = $ownedAfter.Count
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 5
+        }
+    } elseif ($Action -eq 'Resume') {
+        $persisted = @(Get-PolicySet 'PersistentStore')
+        $active = @(Get-PolicySet 'ActiveStore')
+        $foreign = @($persisted + $active | Where-Object { -not (Test-OwnedRule $_) } | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
+        if ($foreign.Count) {
+            throw 'Cannot Resume: foreign or modified rules exist in this namespace. Inspect Status first.'
+        }
+        $ownedPersisted = @($persisted | Where-Object { Test-OwnedRule $_ })
+        if ($ownedPersisted.Count -eq 0) {
+            Write-GuardLog 'not-installed' @{}
+            [pscustomobject][ordered]@{
+                Status     = 'not-installed'
+                GuardState = 'not-installed'
+                Armed      = $false
+                LogPath    = $logPath
+            } | ConvertTo-Json -Depth 5
+            $exitCode = 2
+        } elseif ($RequireActiveTunnel -and -not (Test-ActiveTunnelRoutePresent)) {
+            Write-GuardLog 'resume-deferred-no-tunnel' @{ OwnedRuleCount = $ownedPersisted.Count }
+            [pscustomobject][ordered]@{
+                Status     = 'deferred-no-tunnel'
+                GuardState = (Get-GuardStateFromRules $ownedPersisted)
+                Armed      = $false
+                LogPath    = $logPath
+            } | ConvertTo-Json -Depth 5
+            $exitCode = 2
+        } else {
+            $toEnable = @($ownedPersisted | Where-Object { [string]$_.Enabled -ne 'True' } | ForEach-Object { $_.Name })
+            if ($toEnable.Count) {
+                Enable-NetFirewallRule -PolicyStore PersistentStore -Name $toEnable -ErrorAction Stop | Out-Null
+            }
+            $persistedAfter = @(Get-PolicySet 'PersistentStore' | Where-Object { Test-OwnedRule $_ })
+            $activeAfter = @(Get-PolicySet 'ActiveStore' | Where-Object { Test-OwnedRule $_ })
+            $unarmed = @($persistedAfter + $activeAfter | Where-Object { [string]$_.Enabled -ne 'True' })
+            if ($persistedAfter.Count -ne $ownedPersisted.Count -or $activeAfter.Count -ne $ownedPersisted.Count -or $unarmed.Count) {
+                throw 'Verification after resuming firewall rules failed.'
+            }
+            $statusName = if ($toEnable.Count) { 'resumed' } else { 'already-armed' }
+            Write-GuardLog $statusName @{ ResumedCount = $toEnable.Count; OwnedRuleCount = $ownedPersisted.Count }
+            [pscustomobject][ordered]@{
+                Status         = $statusName
+                ResumedRules   = $toEnable
+                OwnedRuleCount = $ownedPersisted.Count
+                GuardState     = 'armed'
+                Armed          = $true
+                LogPath        = $logPath
+            } | ConvertTo-Json -Depth 5
         }
     } else {
         $prereq = Get-GuardPrerequisites $plan
@@ -673,6 +861,9 @@ try {
                 Write-GuardLog 'already-installed' @{ ConfigurationMatched = $status.ConfigurationMatched; RuleCount = @($status.ActiveRules).Count }
                 [pscustomobject]@{ Status = 'already-installed'; LogPath = $logPath; Policy = $status } | ConvertTo-Json -Depth 8
                 return
+            }
+            if (Test-RulesMatch $persisted $plan $false) {
+                throw 'The managed namespace already contains suspended rules matching this plan. Run -Action Resume to arm them, or -Action Remove first.'
             }
             throw 'The managed namespace already contains a different, incomplete, or foreign policy. Inspect Status before changing it.'
         }
@@ -722,10 +913,11 @@ try {
             # Report the log path and rollback finding even if the log disk failed.
         }
     }
-    throw "$($original.Exception.Message) Rollback: $rollback. Log: $logPath"
+    $logText = if ($logPath) { $logPath } else { 'none' }
+    throw "$($original.Exception.Message) Rollback: $rollback. Log: $logText"
 } finally {
     if ($ownsMutex) { $mutex.ReleaseMutex() }
     if ($null -ne $mutex) { $mutex.Dispose() }
-    if ($null -ne $logWriter) { $logWriter.Dispose() } else { $logStream.Dispose() }
+    if ($null -ne $logWriter) { Close-GuardLog $logWriter } else { Close-GuardLog $logStream }
 }
 if ($exitCode -ne 0) { exit $exitCode }

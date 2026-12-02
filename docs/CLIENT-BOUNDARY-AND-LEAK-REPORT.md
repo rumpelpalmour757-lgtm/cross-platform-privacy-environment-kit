@@ -1,6 +1,6 @@
 # 跨端网络隐私边界与客户端外联实测综合报告
 
-> 适用工具包 `v0.4.3`（MIT 公开版）。四层实测整理于 2026-11-23，Cage 个案于 2026-11-24 核对。
+> 适用工具包 `v0.4.4`（MIT 公开版）。四层实测整理于 2026-11-23，Cage 个案于 2026-11-24 核对。
 > **性质声明**：本报告为干净原创的隐私工程与网络边界技术报告，由作者的本机独立四层实测数据与公开技术背景的原创归纳构成。**不包含任何第三方文章原文拷贝或未授权转载文本**，主要公开背景来源以可复核的外链形式列于文末，正文另有少量就地引用的官方文档链接。
 
 ---
@@ -180,13 +180,14 @@
 
 ---
 
-## 五、从实测发现到工具包 `v0.4.3` 的防护映射（含副作用说明）
+## 五、从实测发现到工具包 `v0.4.4` 的防护映射（含副作用说明）
 
 | 实测识别的风险点 | 工具包对应脚本 / 配置 | 必须提前了解的副作用与取舍 |
 | :--- | :--- | :--- |
 | 外围域名出口分裂 & IPv6 502 | `build_routing.py`、`routing-claude-ecosystem.json`、`routing-claude-global.json`、`claude-doh-domains.txt` | **外溢与 HTTP/3 取舍**：分流模式下把 `cdnjs`、`jsdelivr`、`sentry.io`、`stripe.com`、`segment.com`、`recaptcha.net` 等公共域名置顶走代理，会让用到它们的其他网站资源也走代理；此外**分流预设与全局预设均在顶部屏蔽所有经过代理客户端的 `udp/443`（HTTP/3）**，强制回退 TCP/443。 |
-| 断 TUN 静默回落直连 & MSIX 允许规则穿透 | `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py`（显式物理网卡 Block 优先级高于 Allow；IPv6 拆分为 `::/1` + `8000::/1` 兼容 Win11） | **仅支持固定 IPv4 上游 & DHCP 例外必需**：节点换 IP 或共用 CDN 会把代理自身挡掉；网卡启用 DHCP 时必须指定 `-DhcpServer`；卸载时若同组或同前缀仍有外来/被改写规则，返回 `removed-other-rules-remain`（退出码 2）提示人工清理；新增网卡或换上游须先 `Remove` 再 `Install`。 |
-| 分流模式下程序直查路由器 53 端口旁路 DNS | `Manage-WindowsLanDnsGuard.ps1`、`build_lan_dns_guard.py` | **离线解析影响**：安装后一旦关闭代理或 TUN，系统 DNS 指向家用路由器或公司 `10.x` 内网 DNS 的网络会全部解析失败；临时裸连前需运行 `-Action Remove` 精准卸载。 |
+| 断 TUN 静默回落直连 & MSIX 允许规则穿透 | `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py`（显式物理网卡 Block 优先级高于 Allow；IPv6 拆分为 `::/1` + `8000::/1` 兼容 Win11；支持 `Suspend`/`Resume`） | **仅支持固定 IPv4 上游 & DHCP 例外必需**：节点换 IP 或共用 CDN 会把代理自身挡掉；网卡启用 DHCP 时必须指定 `-DhcpServer`；卸载时若同组或同前缀仍有外来/被改写规则，返回 `removed-other-rules-remain`（退出码 2）提示人工清理；新增网卡或换上游须先 `Remove` 再 `Install`。 |
+| 分流模式下程序直查路由器 53 端口旁路 DNS | `Manage-WindowsLanDnsGuard.ps1`、`build_lan_dns_guard.py`（支持 `Suspend`/`Resume`、`-StartSuspended`、`-RequireActiveTunnel`） | **离线解析影响**：单独静态安装后一旦关闭代理或 TUN，系统 DNS 指向家用路由器或公司 `10.x` 内网 DNS 的网络会全部解析失败；请配合 `Watch-WindowsTunnelGuard.ps1` 或在停代理前运行 `-Action Suspend` / `-Action Remove`。 |
+| 任意 Wi-Fi 切换自锁、Captive Portal 死锁与 `WLAN AutoConfig 4003` 重置 | `Watch-WindowsTunnelGuard.ps1`、`Inspect-WindowsFirewall.ps1`（`WLAN 4003` 与 `NcsiActiveProbing` 只读诊断） | **守护退避与探测端点说明**：切网/唤醒会强制先挂起 53 端口阻断并等待 15 秒宽限期，这几秒窗口不阻断物理网卡 53 端口；启用 `-PortalPreset global\|cn` 时会向对应公共 204 端点发起不含凭据的轻量 HTTP 探测；请勿通过设置 `EnableActiveProbing=0` 来躲避 4003。 |
 | 宿主机时区/语言、CLI 防外联漏配与防火墙审计 | `audit_client_boundary.py`、`Inspect-WindowsFirewall.ps1`、`Inspect-WindowsProxy.ps1` | 默认全部只读并自动脱敏个人路径与网卡名；仅反映检查时刻的本机状态，不能替代受控断线演练。 |
 | 体检结果盲区隐匿 & 本地 MCP 跨界 | `environment_report.py`（合并 `audit_client_boundary.py` + 三态摘要 + `--html-out` 离线可打印报告） | 离线报告将外部出口信誉、运行态 GPU/TPM 与平台政策固定标为 `unknown`，**不代表自动通过**；MCP 盘点只统计数量、不读取命令和密钥，需人工核对具体桥接用途；体检单不含用户名路径，但带着宿主机时区、UTC 偏移和区域语言。 |
 | Android 规则拼写错漏、后台杀进程与原生边界 | `mobile/android-v2rayng-claude-routing.json`、`mobile/validate_android_v2rayng.py`、`mobile/README.md` | 静态校验脚本不包含 Xray 核心，只做规则结构检查，不逐条比对 13 条规则，改过的文件也可能通过；导入后务必重启 VPN 服务并在真机核对「始终开启 VPN」与电池白名单。 |

@@ -58,11 +58,17 @@ $settings = @{
 & .\Manage-WindowsKillSwitch.ps1 -Action Status @settings
 ```
 
-`Status` 不匹配时以退出码 2 结束；`ConfigurationMatched` 为 `true` 只说明规则和计划一致，`Prerequisites.AllActivePhysicalCovered`、`Prerequisites.ActiveVirtualNonTunnelAdapters` 也要看一眼。
+- `Status` 不匹配时以退出码 2 结束，并在 `GuardState` 中标出当前处于 `armed`、`suspended`、`partial` 或 `not-installed`。`ConfigurationMatched` 为 `true` 只说明规则和计划一致，`Prerequisites.AllActivePhysicalCovered`、`Prerequisites.ActiveVirtualNonTunnelAdapters` 也要看一眼。
+- **临时挂起与恢复（`v0.4.4` 新增，保留规则无需重配参数）**：需要短暂放行认证页或排查连通性、又不希望删掉已计算好的断网开关规则时，可运行 `-Action Suspend` 挂起（即使日志目录不可用也会强制完成挂起并输出 `LogPath = null`）；完成后运行 `-Action Resume`（或带 `-RequireActiveTunnel` 在确认隧道就绪后再恢复）。同样自 `v0.4.4` 起，`Manage-WindowsKillSwitch.ps1 -Action Remove` 在日志目录故障时也会继续完成卸载，不再因写日志失败把机器锁死在断网状态。
 
-需要恢复连接时，在管理员窗口运行离线卸载。下面的写法不依赖当前窗口的执行策略设置，新开的管理员窗口里可以直接用：
+需要永久卸载并清理规则时，在管理员窗口运行离线卸载。下面的写法不依赖当前窗口的执行策略设置，新开的管理员窗口里可以直接用：
 
 ```powershell
+# 临时挂起 / 仅在存在活动 TUN 路由时恢复：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsKillSwitch.ps1 -Action Suspend
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsKillSwitch.ps1 -Action Resume -RequireActiveTunnel
+
+# 永久卸载：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsKillSwitch.ps1 -Action Remove
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsKillSwitch.ps1 -Action Status
 ```
@@ -104,13 +110,15 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 | 参数 | 用在哪个脚本 | 作用 |
 | --- | --- | --- |
-| `-Action` | 两个都有 | `Preview`、`Install`、`Status`、`Remove` |
+| `-Action` | 两个都有 | `Preview`、`Install`、`Status`、`Suspend`、`Resume`、`Remove` |
 | `-InterfaceAlias` | 两个都有 | 指定物理网卡名，可以给多个 |
 | `-IncludeAllPhysicalAdapters` | 两个都有 | 自动纳入全部物理网卡。断网开关可以和 `-InterfaceAlias` 一起给（两者合并）；LAN DNS Guard 两个一起给会报错 |
 | `-AllowUncoveredPhysicalAdapters` | 两个都有 | 允许有处于连接状态的物理网卡不在保护范围内。带上以后，没覆盖的网卡**不受保护**，`Status` 的 `ConfigurationMatched`（断网开关）或 `MatchedPlan`（LAN DNS Guard）照样可能是 `true`；要看 `AllActivePhysicalCovered`（断网开关在 `Prerequisites` 下面）才知道有网卡没覆盖 |
 | `-UpstreamAddress`、`-UpstreamPort`、`-UpstreamProtocol` | 断网开关 | 上游的字面 IPv4、端口、`TCP` 或 `UDP`（默认 `TCP`） |
 | `-DhcpServer` | 断网开关 | DHCP 服务器的 RFC 1918 私网 IPv4，可以给多个 |
-| `-LogDirectory` | 两个都有 | 日志（LAN DNS Guard 还有 `.wfw` 备份）写在哪里，默认 `%LOCALAPPDATA%`。要给本机磁盘上已经存在、上级目录没有重定向的目录；默认目录过不了这项检查时，用它换一个本机目录。断网开关要求写绝对路径；LAN DNS Guard 会把相对路径按进程的当前目录解析（管理员窗口常常是 `C:\Windows\System32`），也请写绝对路径 |
+| `-RequireActiveTunnel` | 两个都有 | 断网开关用于 `Resume`，LAN DNS Guard 可用于 `Install` 与 `Resume`：仅当检测到活动 TUN/隧道默认路由（或分裂默认路由）时才启用规则，否则延迟启用并以退出码 `2`（`Resume`）或 `installed-suspended`（`Install`）返回 |
+| `-StartSuspended` | LAN DNS Guard | `Install` 导出 `.wfw` 备份并创建、核对全部 4 条规则，但保持禁用状态（`installed-suspended`），留待 `Resume` 或 `Watch-WindowsTunnelGuard.ps1` 在隧道就绪后再武装 |
+| `-LogDirectory` | 两个都有 | 日志（LAN DNS Guard 还有 `.wfw` 备份）写在哪里，默认 `%LOCALAPPDATA%`。要给本机磁盘上已经存在、上级目录没有重定向的目录；默认目录过不了这项检查时，用它换一个本机目录。`Remove` 与 `Suspend` 在日志目录不可写时仍会继续解锁。断网开关要求写绝对路径；LAN DNS Guard 会把相对路径按进程的当前目录解析（管理员窗口常常是 `C:\Windows\System32`），也请写绝对路径 |
 
 LAN DNS Guard 的 `Status` 总是以退出码 0 结束，要看输出里的 `MatchedPlan` 判断；断网开关的 `Status` 不匹配时退出码是 2。
 
@@ -185,15 +193,22 @@ auditpol.exe /set "/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}" /failure
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Preview -IncludeAllPhysicalAdapters
 
 # 2. 管理员 PowerShell 安装（安装前导出一份 .wfw 防火墙备份，SHA-256 记进日志）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Install -IncludeAllPhysicalAdapters
+#    若希望配合 Watch-WindowsTunnelGuard.ps1 仅在 TUN 就绪后启用，可附加 -StartSuspended 或 -RequireActiveTunnel
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Install -IncludeAllPhysicalAdapters -StartSuspended
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Resume -RequireActiveTunnel
 
-# 3. 核查生效状态（看输出里的 MatchedPlan 是否为 true）
+# 3. 核查生效状态（看输出里的 MatchedPlan、GuardState、ArmedCount/SuspendedCount）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters
 ```
 
-卸载单独一条，不要和上面几条一起粘贴执行（一起执行等于装完马上又卸掉）：
+临时挂起（保留规则以便稍后快速恢复）或永久卸载单独执行，不要和上面几条一起粘贴（一起执行等于装完马上又关/卸掉）：
 
 ```powershell
+# 临时挂起 / 恢复：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Suspend
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Resume -RequireActiveTunnel
+
+# 永久卸载：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Remove
 ```
 
@@ -239,9 +254,50 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 确认列出的是本工具包建的规则后，逐个删除：`Remove-NetFirewallRule -PolicyStore PersistentStore -Name '<规则名>'`。
 
+## 任意 Wi-Fi 自适应与防自锁：Watch-WindowsTunnelGuard.ps1
+
+静态物理网卡 53 端口阻断在单一固定家用路由器、TUN 常驻的场景有效，但在笔记本频繁切换 Wi-Fi、睡眠唤醒或接入需要网页认证（Captive Portal）的酒店/机场/校园无线网时，会出现三类真实问题：
+
+1. **代理未运行或已暂停时的全机 DNS 自锁**：隧道没建立或客户端退出后，物理网卡发往路由器的 53 端口仍被静态规则挡死，连国内站点或代理节点域名都解析不了。
+2. **Captive Portal 认证死锁**：酒店、机场、校园网下发私网 DNS 并在登录页完成前劫持明文 HTTP/DNS；静态阻断开启后根本解不开认证页，手工卸载再重装又极易遗漏或锁死。
+3. **Windows `WLAN AutoConfig` 事件 4003 驱动重置**：刚连上新 Wi-Fi 或睡眠唤醒的前几秒，Windows NCSI（Network Connectivity Status Indicator）会经物理网卡探测网络状态；若防火墙此刻已强硬拦死物理网卡 DNS，Windows 可能误判无线链路受限并下发 `recovery type: 4` 重置无线网卡驱动，造成反复闪断。
+
+**不要通过关闭 Windows NCSI 主动探测（`EnableActiveProbing = 0` 或策略 `NoActiveProbe = 1`）来规避 4003**——这会让系统失去公共 Wi-Fi 认证页自动弹窗识别能力。`Watch-WindowsTunnelGuard.ps1` 的做法是把规则生命周期与真实网络状态联动起来：
+
+- **只读评估（普通用户即可执行，零改动，全脱敏）**：
+
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Evaluate
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Inspect-WindowsFirewall.ps1
+  ```
+
+- **单次对账（管理员 PowerShell）**：检查上游路由、可选 204 认证页探测、TUN 活动路由与暂停标记，按需启用或挂起 `CPPEK-LanDnsGuard-v1`。
+
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action SyncOnce -PortalPreset global
+  ```
+
+- **持续自适应守护（管理员 PowerShell）**：切换 Wi-Fi / 上游签名立即先挂起 53 端口阻断并给出 `-GraceSeconds`（默认 `15` 秒）宽限期，让物理网卡 DHCP 与 NCSI 完成探测再重新武装；启用 `-PortalPreset`（`global` 探测 `cp.cloudflare.com` / `connectivitycheck.gstatic.com`，`cn` 探测 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com`，或自定义 `-PortalProbeUrl http://...`）时，可在 `CaptivePortal` / `Blocked` 下自动挂起规则，并在已连通后的巡检中连续两次确认被认证页劫持（忽略单次偶发或 `000` 超时）才退避放行；默认退出守护时会自动挂起 `CPPEK-LanDnsGuard-v1`，避免停掉脚本后留下孤立静态封锁（需保留状态才加 `-KeepStateOnExit`）。
+
+  ```powershell
+  # 通用/海外网络环境：
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Watch -PortalPreset global
+
+  # 中国大陆网络环境（同时可选用 -ManageKillSwitch 在认证页或暂停期间联动挂起/恢复断网开关）：
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Watch -PortalPreset cn -ManageKillSwitch
+  ```
+
+- **带自动过期时间（TTL）的暂停标记**：传入 `-PauseFilePath "<本机私有路径>"` 时，写入 `{"expiresAt":"2026-12-02T12:05:00Z"}` 即可让脚本在暂停期内保持 `Paused`（挂起保护），并在过期时间到达后自动清理标记恢复运行，避免外部脚本中断把机器永久留在暂停态。
+
+## 代理客户端 DNS 与无线网卡防闪断建议（Any-Wi-Fi）
+
+- **境内直连改用 IP 字面 DoH（TCP/443）+ UDP/53 兜底**：酒店、公司或校园 Wi-Fi 常直接拦截非路由器发出的 UDP/53。客户端若将境内直连 DNS 设为公网 DNS 服务商的 IP 字面 DoH（如 `https://223.5.5.5/dns-query`、`https://1.12.12.12/dns-query`，并保留 UDP `223.5.5.5` / `119.29.29.29` 作为兜底与引导地址 `223.5.5.5`），即可经标准 TLS 443 绕开端口 53 限制。切记先核对代理客户端和本机防火墙是否允许直连这些 IP。
+- **启用 `ServeStale` 并关闭并发 DNS 双发（`ParallelQuery = false`）**：多组远端加密 DNS 留作主备冗余即可；若同时打开并发双发（如 `ParallelQuery`），单次超时或节点解析回落时会对多家 DoH 发起并发请求风暴，反而挤占有限出口导致短时假死。保留陈旧缓存应答（`ServeStale = true`）并按顺序故障转移更稳妥。
+- **Windows 无线网卡与电源节能调优**：笔记本电池模式下 Windows 常开启无线适配器省电（可检查 `powercfg /query` 无线适配器设置并设为最高性能）；在网卡高级属性将漫游主动性适当调低、关闭数据包合并（`PacketCoalescing`）有助于减少高负载下丢包。自动化调整卸载特性时应先判断 `Get-NetAdapterLso` 等 CIM 对象是否存在，因为 Intel AX201 等部分无线驱动并不公开 `MSFT_NetAdapterLsoSettingData`，直接调用会抛出 `ObjectNotFound`。
+
 ## 已知问题与版本修复记录
 
-下面保留 v0.4.2 已知问题的原编号，标注 `v0.4.3` 的修复结果，并补记第 7 条 Windows 11 IPv6 规则修复。CI 已用桩命令对两份管理脚本的 `Install`、`Remove`、`Status` 做自动化回归测试，但不会改动 runner 的真实系统防火墙；真实主机上的流量阻断、断线与撤销仍须按上文受控实测。
+下面保留 v0.4.2 已知问题的原编号，标注 `v0.4.3` 与 `v0.4.4` 的修复结果，并补记第 7–8 条。CI 已用桩命令对管理脚本和守护脚本的 `Install`、`Suspend`、`Resume`、`Remove`、`Status`、`Watch` 做自动化回归测试，但不会改动 runner 的真实系统防火墙；真实主机上的流量阻断、认证页切换、断线与撤销仍须按上文受控实测。
 
 1. **v0.4.2 的目录 ACL 误判（v0.4.3 已修）。** 旧脚本把包含读取权限的复合枚举也计入了写掩码，Program Files 的普通只读执行授权会触发拒绝。`v0.4.3` 只检查独立的写入、删除和权限变更位。仍使用 v0.4.2 ZIP 的用户可在个人目录运行旧脚本，或参考上文的[手工撤销命令](#脚本跑不起来时的手工撤销)。
 2. **v0.4.2 断网开关 `Remove` 在同组仍有残留规则时静默输出 `removed`（v0.4.3 已修）。** `Remove` 只自动删除规则名、规则组、描述三项都匹配本工具包的规则；若描述在 `wf.msc` 里被改过，或存在同组/同前缀（`CPPEK-KillSwitch-v1-*`）的外来规则，`v0.4.3` 不再输出 `removed`，而是返回 `Status = removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束。遇到该状态或手工撤销后仍断网时，确认与清理办法三选一：
@@ -262,3 +318,4 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 5. **外来防火墙规则（v0.4.3 已修）。** `v0.4.3` 的 LAN DNS Guard 与断网开关在卸载时只删除归属本工具包的本地规则；若同组或同名前缀下仍有外来或被改动的规则，两个脚本均返回 `removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束，见上文手工核查步骤。
 6. **`Preview` 能出计划、`Install` 却报 `The selected physical adapter could not be identified`。** 文中查看网卡用的是 `Get-NetAdapter -Physical`，脚本核对网卡时看的是 `HardwareInterface` 属性，个别网卡两种口径给出的结果可能不同（没有实测）。用 `Get-NetAdapter -IncludeHidden | Select-Object Name, HardwareInterface, Status` 看这张网卡的 `HardwareInterface` 是否为 `True`。
 7. **Windows 11 防火墙拒绝 `::/0` 导致断网开关 `Install` 失败（v0.4.3 已修）。** Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。`v0.4.3` 已在 `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py` 与离线工作台规划器中将 IPv6 阻断规则改为等价的 `@('::/1', '8000::/1')` 两段，覆盖完整 IPv6 地址空间。
+8. **静态 53 端口阻断与 Captive Portal / `WLAN AutoConfig 4003` / 日志目录失败自锁（v0.4.4 已修）。** 此前断 TUN 后静态物理网卡 53 端口规则会持续阻断所有 DNS、切 Wi-Fi 时触发 `WLAN AutoConfig 4003` 驱动重置、酒店认证页无法放行，且 `Manage-WindowsKillSwitch.ps1 -Action Remove` 在日志目录不可写时也会中止解锁。`v0.4.4` 为两个管理脚本增加 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel` 与 LAN DNS Guard `-StartSuspended`）并确保 `Suspend`/`Remove` 在日志失败时仍强制解锁；新增 `Watch-WindowsTunnelGuard.ps1` 联动隧道生命周期、切网 15 秒宽限期与 Captive Portal 探测；同时升级 `Inspect-WindowsFirewall.ps1` 增加脱隧道孤立 53 端口自锁、NCSI `EnableActiveProbing` 误关及过去 24 小时 `WLAN AutoConfig 4003` 次数诊断。
