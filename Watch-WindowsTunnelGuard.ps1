@@ -902,7 +902,7 @@ function Test-RecordOwnerAlive {
 }
 
 function Read-KillSwitchSuspensionRecord {
-    # $null when there is no record. Otherwise Valid (parsed as JSON), Owner, OwnerAlive, Expired,
+    # $null when there is no record. Otherwise Valid (parsed as JSON), Foreign, OwnerAlive, Expired,
     # Reason and Stale (one of ours whose writer is gone, or expired, or unreadable).
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.File]::Exists($Path)) { return $null }
@@ -914,7 +914,7 @@ function Read-KillSwitchSuspensionRecord {
     try {
         if ([IO.FileInfo]::new($Path).Length -le 65536) {
             $record = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json -ErrorAction Stop
-            if ($null -ne $record -and $record -is [pscustomobject]) {
+            if ($null -ne $record) {
                 $valid = $true
                 $props = $record.PSObject.Properties
                 if ($null -ne $props['owner']) { $owner = [string]$props['owner'].Value }
@@ -932,7 +932,9 @@ function Read-KillSwitchSuspensionRecord {
     } catch {
         $valid = $false
     }
-    $foreign = $valid -and $owner -cne $KillSwitchRecordOwner
+    # Only a record that names another owner is foreign. One that cannot be parsed or has no owner
+    # is taken to be ours (it has our file name in our log directory) and counts as stale.
+    $foreign = $valid -and -not [string]::IsNullOrEmpty($owner) -and $owner -cne $KillSwitchRecordOwner
     [pscustomobject][ordered]@{
         Valid      = $valid
         Foreign    = $foreign
