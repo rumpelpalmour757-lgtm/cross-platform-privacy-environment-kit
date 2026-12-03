@@ -179,7 +179,7 @@ function Write-ActiveRuleStatus {
         $rawType = if ($null -ne $raw) { $raw.GetType().FullName } else { 'null' }
         Write-Host ("  {0}: enabled={1} EnforcementStatus=[{2}] ({3}) PrimaryStatus={4} Status={5} PolicyStoreSourceType={6} PolicyStoreSource={7}" -f $rule.Name, $rule.Enabled, (@($raw) -join ', '), $rawType, $rule.PrimaryStatus, $rule.Status, $rule.PolicyStoreSourceType, $rule.PolicyStoreSource)
     }
-    ,@($rules | ForEach-Object { @($_.PSObject.Properties['EnforcementStatus'].Value) -join '+' } | Sort-Object -Unique)
+    (@($rules | ForEach-Object { @($_.PSObject.Properties['EnforcementStatus'].Value) -join ' + ' } | Sort-Object -Unique) -join ' / ')
 }
 
 function Get-GroupState {
@@ -409,7 +409,7 @@ try {
     $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Resume', '-LogDirectory', $LogDir)
     $lan = Get-GroupState $LanDnsGroup
     Add-Check 'LAN DNS guard: Resume arms the 4 rules' ($r.ExitCode -eq 0 -and $lan.State -eq 'armed' -and $lan.Total -eq 4) "status $(Get-JsonValue $r.Json @('Status')); read back $($lan.Enabled)/$($lan.Total) enabled"
-    $script:Facts['EnforcementStatus of the armed LAN DNS guard rules'] = (@(Write-ActiveRuleStatus $LanDnsGroup) -join ' / ')
+    $script:Facts['EnforcementStatus of the armed LAN DNS guard rules'] = [string](Write-ActiveRuleStatus $LanDnsGroup)
     $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Status', '-IncludeAllPhysicalAdapters')
     Add-Check 'LAN DNS guard: Status matches the plan while armed' ($r.ExitCode -eq 0 -and (Get-JsonValue $r.Json @('MatchedPlan')) -eq $true) "MatchedPlan $(Get-JsonValue $r.Json @('MatchedPlan')), GuardState $(Get-JsonValue $r.Json @('GuardState'))"
     Write-Host 'LAN DNS guard rules as read back from the firewall:'
@@ -511,7 +511,7 @@ try {
         $highHalf = @($v6Addresses | Where-Object { $_ -match '^(8000::/1|8000:0:0:0:0:0:0:0/1|8000::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff)$' }).Count -eq 1
         Add-Check "Kill switch: the IPv6 rule exists in $store with ::/1 and 8000::/1" ($v6Rule.Count -eq 1 -and $v6Addresses.Count -eq 2 -and $lowHalf -and $highHalf -and [string]$v6Rule[0].Enabled -eq 'True' -and [string]$v6Rule[0].Action -eq 'Block') $v6Text
     }
-    $script:Facts['EnforcementStatus of the armed kill switch rules'] = (@(Write-ActiveRuleStatus $KillSwitchGroup) -join ' / ')
+    $script:Facts['EnforcementStatus of the armed kill switch rules'] = [string](Write-ActiveRuleStatus $KillSwitchGroup)
     Write-Host 'Kill switch rules as read back from the firewall (PersistentStore):'
     foreach ($rule in @(Get-GroupRules $KillSwitchGroup | Sort-Object Name)) {
         $address = $rule | Get-NetFirewallAddressFilter
