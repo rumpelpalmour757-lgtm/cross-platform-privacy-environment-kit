@@ -313,23 +313,42 @@ function Get-SharedWriteGrant {
 }
 
 function Assert-SafeElevatedScriptPath {
+    # Install and Resume refuse to run elevated from a folder that other local users could change,
+    # or that is redirected (a OneDrive folder, a junction). Remove and Suspend only warn and carry
+    # on: they only switch off or delete rules this kit created, and if the script had been altered
+    # this check would be gone too, so refusing them would protect nothing and only keep the network
+    # blocked (for example with the kit unpacked to a new folder under C:\ or on a OneDrive desktop).
+    param([switch]$WarnOnly)
     if (-not $PSCommandPath) { return }
-    $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
-    $attr = [IO.File]::GetAttributes($PSCommandPath)
-    if (($attr -band [IO.FileAttributes]::ReparsePoint) -or ($attr -band [IO.FileAttributes]::Directory)) {
-        throw 'Manage-WindowsKillSwitch.ps1 must be a regular local file without links.'
-    }
-    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
-    if ($drive.DriveFormat -notin @('NTFS', 'ReFS')) { return }
-
-    # Reject script execution as Administrator from directories writable by shared unprivileged SIDs.
-    foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
-        $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
-        $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
-            throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
+    $problem = $null
+    try {
+        $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
+        $attr = [IO.File]::GetAttributes($PSCommandPath)
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -or ($attr -band [IO.FileAttributes]::Directory)) {
+            throw 'Manage-WindowsKillSwitch.ps1 must be a regular local file without links.'
         }
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
+        if ($drive.DriveFormat -in @('NTFS', 'ReFS')) {
+            # Reject script execution as Administrator from directories writable by shared unprivileged SIDs.
+            foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
+                $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
+                $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
+                    throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
+                }
+            }
+        }
+    } catch {
+        $problem = $_.Exception.Message
     }
+    if ($null -eq $problem) { return }
+    if ($WarnOnly) {
+        [Console]::Error.WriteLine("WARNING: $problem")
+        [Console]::Error.WriteLine("WARNING: $Action continues anyway, because it only switches off or deletes rules this kit created. Move the kit to a private folder before the next Install or Resume.")
+        return
+    }
+    $undo = "To switch the rules off without this script, run in an elevated PowerShell: Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { `$_.Group -ceq '$Group' -and `$_.Description -ceq '$Owner' } | ForEach-Object { Disable-NetFirewallRule -PolicyStore PersistentStore -Name `$_.Name } (or use -Action Suspend or -Action Remove, which only warn about the folder). See the manual undo section of WINDOWS-KILL-SWITCH.md."
+    throw "$problem $undo"
 }
 
 function Set-PrivateFileAcl {
@@ -659,7 +678,7 @@ if ($Action -eq 'Status') {
 
 $operatorSid = Assert-Elevated
 
-Assert-SafeElevatedScriptPath
+Assert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend'))
 $plan = if ($Action -eq 'Install') { New-RulePlan } else { $null }
 
 $logPath = $null

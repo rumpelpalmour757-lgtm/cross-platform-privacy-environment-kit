@@ -323,6 +323,40 @@ foreach ($right in 131209,131241,1048576,0x20000000,197055) {
                                         capture_output=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_remove_and_suspend_only_warn_about_a_redirected_script_folder(self):
+        # A kit unpacked to a OneDrive desktop (a redirected folder) or a new folder under C:\ (which
+        # Authenticated Users may change) must still be able to switch its rules off. Install and
+        # Resume keep refusing and say how to undo by hand.
+        for name in (LAN, "Manage-WindowsKillSwitch.ps1"):
+            source = (ROOT / name).read_text(encoding="utf-8")
+            function = source.split("function Assert-SafeElevatedScriptPath {", 1)[1].split("\n}", 1)[0]
+            for action in ("Remove", "Suspend", "Install", "Resume"):
+                with self.subTest(script=name, action=action), tempfile.TemporaryDirectory() as tmp:
+                    harness = Path(tmp) / "harness.ps1"
+                    harness.write_text(
+                        f"$Action = '{action}'\n$Group = 'CPPEK-Test-v1'\n$Owner = 'Test owner'\n"
+                        "function Assert-UnlinkedLocalDirectory { param($Path, $Label) throw \"$Label must be a real directory without redirected parents.\" }\n"
+                        "function Assert-SafeElevatedScriptPath {" + function + "\n}\n"
+                        "try { Assert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend')); 'passed' }\n"
+                        "catch { [Console]::Error.WriteLine(\"REFUSED: $($_.Exception.Message)\"); exit 3 }\n",
+                        encoding="utf-8-sig",
+                    )
+                    result = subprocess.run(
+                        [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                        capture_output=True, timeout=25,
+                    )
+                    err = result.stderr.decode("utf-8", "replace")
+                    if action in ("Remove", "Suspend"):
+                        self.assertEqual(result.returncode, 0, err)
+                        self.assertIn(b"passed", result.stdout)
+                        self.assertIn("WARNING: Script directory must be a real directory", err)
+                        self.assertIn(f"WARNING: {action} continues anyway", err)
+                    else:
+                        self.assertEqual(result.returncode, 3, err)
+                        self.assertIn("REFUSED: Script directory must be a real directory", err)
+                        self.assertIn("Disable-NetFirewallRule -PolicyStore PersistentStore -Name", err)
+                        self.assertIn("CPPEK-Test-v1", err)
+
 
 if __name__ == "__main__":
     unittest.main()
