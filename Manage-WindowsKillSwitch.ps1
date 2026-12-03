@@ -160,11 +160,42 @@ function New-PlanRule {
     }
 }
 
+function Get-AdaptersWithoutIpInterface {
+    # Names of the given adapters that are up but have no IP interface: a member of a NIC team or
+    # of a network bridge, an adapter bound to a Hyper-V external switch, or the SR-IOV virtual
+    # function behind a Hyper-V adapter (accelerated networking in a cloud virtual machine).
+    # Windows Firewall cannot bind a rule to such an adapter (New-NetFirewallRule fails with
+    # "The specified interface was not found on the system"), and its traffic leaves through the
+    # team, bridge or virtual adapter that holds the IP addresses instead.
+    # Adapters that are not up are never listed, and neither is anything when the IP interfaces
+    # cannot be read: in both cases the adapter is handled as before.
+    param([object[]]$Adapters)
+    $known = @()
+    try {
+        $known = @(Get-NetIPInterface -ErrorAction Stop | ForEach-Object { [string]$_.InterfaceAlias } | Where-Object { $_ })
+    } catch {
+        return @()
+    }
+    if ($known.Count -eq 0) { return @() }
+    @($Adapters | Where-Object { $null -ne $_ -and [string]$_.Status -eq 'Up' -and ([string]$_.Name) -notin $known } |
+        ForEach-Object { [string]$_.Name })
+}
+
+$NoIpInterfaceHelp = 'It is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it; its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses.'
+
 function New-RulePlan {
     $candidateAliases = @()
     if ($IncludeAllPhysicalAdapters) {
-        $detected = @(Get-NetAdapter -Physical -IncludeHidden -ErrorAction Stop | ForEach-Object { [string]$_.Name })
+        $physicalAdapters = @(Get-NetAdapter -Physical -IncludeHidden -ErrorAction Stop)
+        $skipped = @(Get-AdaptersWithoutIpInterface $physicalAdapters)
+        $detected = @($physicalAdapters | ForEach-Object { [string]$_.Name } | Where-Object { $_ -notin $skipped })
         $candidateAliases += $detected
+        if ($skipped.Count) {
+            [Console]::Error.WriteLine("NOTE: -IncludeAllPhysicalAdapters leaves out $($skipped.Count) adapter(s): $($skipped -join ', '). Each is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it. Its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses; if that one is not a physical adapter, these rules do not cover it (see Prerequisites.ActiveVirtualNonTunnelAdapters in Status).")
+            if (-not $detected.Count -and -not $InterfaceAlias) {
+                throw 'No physical adapter with an IP interface was found, so there is nothing these rules can be bound to.'
+            }
+        }
     }
     if ($InterfaceAlias) {
         foreach ($item in $InterfaceAlias) {
@@ -506,8 +537,14 @@ function Get-GuardPrerequisites {
             throw "The selected physical adapter could not be identified: $alias"
         }
     }
+    $withoutIpInterface = @(Get-AdaptersWithoutIpInterface $physical)
+    foreach ($alias in $Plan.InterfaceAliases) {
+        if ($alias -in $withoutIpInterface) {
+            throw "The selected adapter cannot be used: $alias. $NoIpInterfaceHelp Leave it out of -InterfaceAlias (-IncludeAllPhysicalAdapters skips it)."
+        }
+    }
     $otherActivePhysical = @($physical | Where-Object {
-        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases
+        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases -and $_.Name -notin $withoutIpInterface
     } | ForEach-Object { $_.Name })
 
     $virtualBridges = @($allAdapters | Where-Object {
@@ -523,6 +560,7 @@ function Get-GuardPrerequisites {
         OtherActivePhysicalAdapters = $otherActivePhysical
         ActiveVirtualNonTunnelAdapters = $virtualBridges
         AllActivePhysicalCovered = ($otherActivePhysical.Count -eq 0)
+        PhysicalAdaptersWithoutIpInterface = $withoutIpInterface
     }
 }
 

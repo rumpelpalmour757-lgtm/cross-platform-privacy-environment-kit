@@ -304,6 +304,35 @@ try {
     $script:Facts['Wi-Fi adapters'] = $wifi.Count
 
     Add-Check 'The runner has a physical adapter that is up' ($physicalUp.Count -ge 1) "$($physicalUp.Count) up"
+
+    # Which physical adapters does Windows Firewall accept in a rule? Ask it directly, one disabled
+    # throwaway rule per adapter, and compare with the adapters that have no IP interface.
+    Write-Host 'IP interfaces:'
+    $ipInterfaces = @(Get-NetIPInterface)
+    $ipInterfaces | Sort-Object InterfaceAlias, AddressFamily |
+        Format-Table InterfaceAlias, ifIndex, AddressFamily, Dhcp, ConnectionState -AutoSize | Out-String -Width 220 | Write-Host
+    $ipAliases = @($ipInterfaces | ForEach-Object { [string]$_.InterfaceAlias } | Sort-Object -Unique)
+    $withoutIp = @($physicalUp | Where-Object { [string]$_.Name -notin $ipAliases } | ForEach-Object { [string]$_.Name })
+    $rejected = @()
+    $probeIndex = 0
+    foreach ($adapter in $physical) {
+        $probeIndex += 1
+        $probeName = "CPPEK-live-probe-$probeIndex"
+        try {
+            New-NetFirewallRule -PolicyStore PersistentStore -Name $probeName -DisplayName $probeName -Enabled False `
+                -Direction Outbound -Action Block -InterfaceAlias ([string]$adapter.Name) -RemoteAddress '192.0.2.1' -ErrorAction Stop | Out-Null
+            Write-Host "Windows Firewall accepts a rule bound to '$($adapter.Name)'."
+        } catch {
+            $rejected += [string]$adapter.Name
+            Write-Host "Windows Firewall rejects a rule bound to '$($adapter.Name)': $($_.Exception.Message)"
+        } finally {
+            Remove-NetFirewallRule -PolicyStore PersistentStore -Name $probeName -ErrorAction SilentlyContinue
+        }
+    }
+    $script:Facts['Physical adapters that are up without an IP interface'] = "$($withoutIp.Count): $($withoutIp -join '; ')"
+    $script:Facts['Physical adapters Windows Firewall refuses to bind a rule to'] = "$($rejected.Count): $($rejected -join '; ')"
+    Add-Check 'Windows Firewall refuses exactly the physical adapters that are up without an IP interface' ((@($rejected | Sort-Object) -join '|') -eq (@($withoutIp | Sort-Object) -join '|')) "refused: $($rejected -join ', '); up without IP interface: $($withoutIp -join ', ')"
+    $usablePhysical = @($physical | Where-Object { [string]$_.Name -notin $withoutIp })
     if ($physicalUp.Count -lt 1) { throw 'No physical adapter: nothing below can run on this runner.' }
 
     # A user's Windows has the firewall on in all three profiles; the kit requires that. If the
@@ -356,6 +385,9 @@ try {
     $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Install', '-IncludeAllPhysicalAdapters', '-StartSuspended', '-LogDirectory', $LogDir)
     $lan = Get-GroupState $LanDnsGroup
     Add-Check 'LAN DNS guard: Install -StartSuspended creates 4 disabled rules' ($r.ExitCode -eq 0 -and (Get-JsonValue $r.Json @('Status')) -eq 'installed-suspended' -and $lan.Total -eq 4 -and $lan.Enabled -eq 0) "status $(Get-JsonValue $r.Json @('Status')); read back $($lan.Enabled)/$($lan.Total) enabled"
+    if ($withoutIp.Count) {
+        Add-Check 'LAN DNS guard: -IncludeAllPhysicalAdapters leaves out the adapter without an IP interface and says so' ($r.StdErr -match 'leaves out' -and @($withoutIp | Where-Object { $r.StdErr -notmatch [regex]::Escape($_) }).Count -eq 0) "left out: $($withoutIp -join ', ')"
+    }
     $backups = @(Get-ChildItem -LiteralPath $LogDir -Filter 'CPPEK-LanDnsGuard-before-*.wfw' -ErrorAction SilentlyContinue)
     Add-Check 'LAN DNS guard: Install exported a .wfw backup' ($backups.Count -ge 1) "$($backups.Count) file(s)"
     $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Resume', '-RequireActiveTunnel', '-LogDirectory', $LogDir)
@@ -436,6 +468,9 @@ try {
     Write-Host ("    GuardState {0}; ConfigurationMatched {1}; AllActivePhysicalCovered {2}; ActiveVirtualNonTunnelAdapters {3}; ForeignOrUnexpectedRules {4}" -f `
         (Get-JsonValue $r.Json @('GuardState')), (Get-JsonValue $r.Json @('ConfigurationMatched')), (Get-JsonValue $r.Json @('Prerequisites', 'AllActivePhysicalCovered')), `
         (@(Get-JsonValue $r.Json @('Prerequisites', 'ActiveVirtualNonTunnelAdapters')) -join ','), (@(Get-JsonValue $r.Json @('ForeignOrUnexpectedRules')) -join ','))
+    $statusWithoutIp = @(Get-JsonValue $r.Json @('Prerequisites', 'PhysicalAdaptersWithoutIpInterface') | Where-Object { $_ })
+    $statusBound = @(Get-JsonValue $r.Json @('Prerequisites', 'PhysicalAdapters') | ForEach-Object { Get-JsonValue $_ @('Name') } | Where-Object { $_ })
+    Add-Check 'Kill switch: the rules are bound to every physical adapter that has an IP interface, and Status lists the ones left out' ((@($statusBound | Sort-Object) -join '|') -eq (@($usablePhysical | ForEach-Object { [string]$_.Name } | Sort-Object) -join '|') -and (@($statusWithoutIp | Sort-Object) -join '|') -eq (@($withoutIp | Sort-Object) -join '|') -and (Get-JsonValue $r.Json @('Prerequisites', 'AllActivePhysicalCovered')) -eq $true) "bound: $($statusBound -join ', '); left out: $($statusWithoutIp -join ', ')"
     Add-Check 'Kill switch: Status reports armed and matching the plan (exit code 0)' ($r.ExitCode -eq 0 -and (Get-JsonValue $r.Json @('GuardState')) -eq 'armed' -and (Get-JsonValue $r.Json @('ConfigurationMatched')) -eq $true) "GuardState $(Get-JsonValue $r.Json @('GuardState')), ConfigurationMatched $(Get-JsonValue $r.Json @('ConfigurationMatched'))"
 
     # Read the IPv6 rule back from both stores with the system cmdlets.

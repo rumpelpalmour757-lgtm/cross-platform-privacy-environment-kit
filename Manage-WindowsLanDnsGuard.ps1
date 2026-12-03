@@ -351,6 +351,29 @@ function Test-RulesMatch {
     $true
 }
 
+function Get-AdaptersWithoutIpInterface {
+    # Names of the given adapters that are up but have no IP interface: a member of a NIC team or
+    # of a network bridge, an adapter bound to a Hyper-V external switch, or the SR-IOV virtual
+    # function behind a Hyper-V adapter (accelerated networking in a cloud virtual machine).
+    # Windows Firewall cannot bind a rule to such an adapter (New-NetFirewallRule fails with
+    # "The specified interface was not found on the system"), and its traffic leaves through the
+    # team, bridge or virtual adapter that holds the IP addresses instead.
+    # Adapters that are not up are never listed, and neither is anything when the IP interfaces
+    # cannot be read: in both cases the adapter is handled as before.
+    param([object[]]$Adapters)
+    $known = @()
+    try {
+        $known = @(Get-NetIPInterface -ErrorAction Stop | ForEach-Object { [string]$_.InterfaceAlias } | Where-Object { $_ })
+    } catch {
+        return @()
+    }
+    if ($known.Count -eq 0) { return @() }
+    @($Adapters | Where-Object { $null -ne $_ -and [string]$_.Status -eq 'Up' -and ([string]$_.Name) -notin $known } |
+        ForEach-Object { [string]$_.Name })
+}
+
+$NoIpInterfaceHelp = 'It is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it; its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses.'
+
 function Get-GuardPrerequisites {
     param($Plan)
     $windowsServices = @(Get-Service -Name BFE, MpsSvc -ErrorAction Stop)
@@ -380,14 +403,21 @@ function Get-GuardPrerequisites {
             throw "The selected physical adapter could not be identified: $alias"
         }
     }
+    $withoutIpInterface = @(Get-AdaptersWithoutIpInterface $physical)
+    foreach ($alias in $Plan.InterfaceAliases) {
+        if ($alias -in $withoutIpInterface) {
+            throw "The selected adapter cannot be used: $alias. $NoIpInterfaceHelp Leave it out of -InterfaceAlias (-IncludeAllPhysicalAdapters skips it)."
+        }
+    }
     $otherActivePhysical = @($physical | Where-Object {
-        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases
+        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases -and $_.Name -notin $withoutIpInterface
     } | ForEach-Object { $_.Name })
     [pscustomobject]@{
         Profiles                    = @($profiles.Name)
         PhysicalAdapterCount        = @($Plan.InterfaceAliases).Count
         OtherActivePhysicalAdapters = $otherActivePhysical
         AllActivePhysicalCovered    = ($otherActivePhysical.Count -eq 0)
+        PhysicalAdaptersWithoutIpInterface = $withoutIpInterface
     }
 }
 
@@ -482,11 +512,18 @@ function Resolve-TargetAliases {
         if ($InterfaceAlias -and $InterfaceAlias.Count -gt 0) {
             throw 'Use either -InterfaceAlias or -IncludeAllPhysicalAdapters, not both.'
         }
-        $discovered = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop |
-            Where-Object { $_.HardwareInterface -eq $true } |
-            ForEach-Object { [string]$_.Name })
-        if ($discovered.Count -eq 0) {
+        $physicalAdapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop |
+            Where-Object { $_.HardwareInterface -eq $true })
+        if ($physicalAdapters.Count -eq 0) {
             throw 'No physical network adapters were detected on this host.'
+        }
+        $skipped = @(Get-AdaptersWithoutIpInterface $physicalAdapters)
+        $discovered = @($physicalAdapters | ForEach-Object { [string]$_.Name } | Where-Object { $_ -notin $skipped })
+        if ($skipped.Count) {
+            [Console]::Error.WriteLine("NOTE: -IncludeAllPhysicalAdapters leaves out $($skipped.Count) adapter(s): $($skipped -join ', '). Each is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it. Its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses; if that one is not a physical adapter, these rules do not cover it.")
+            if ($discovered.Count -eq 0) {
+                throw 'No physical adapter with an IP interface was found, so there is nothing these rules can be bound to.'
+            }
         }
         return ,$discovered
     }
@@ -538,6 +575,7 @@ if ($Action -eq 'Status') {
         EffectiveBlockVerified   = $false
         MatchedPlan              = $matched
         AllActivePhysicalCovered = if ($null -ne $prereq) { $prereq.AllActivePhysicalCovered } else { $null }
+        PhysicalAdaptersWithoutIpInterface = @(if ($null -ne $prereq) { $prereq.PhysicalAdaptersWithoutIpInterface })
     } | ConvertTo-Json -Depth 5
     # Like the kill switch: exit code 2 when a plan was given and the rules do not match it.
     if ($matched -eq $false) { exit 2 }
