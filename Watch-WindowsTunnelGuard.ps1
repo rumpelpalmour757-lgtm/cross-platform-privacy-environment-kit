@@ -13,7 +13,9 @@ permissions, and toggle only rules owned by CPPEK-LanDnsGuard-v1 (plus CPPEK-Kil
 Captive-portal probes that all fail (timeouts, refused connections, no curl.exe) give the status
 Unknown, which never suspends anything: with the kill switch armed and the tunnel still down every
 probe fails because the kill switch blocks it. Only a 200 or a redirect instead of 204 counts as a
-portal, and a portal suspension ends after -PortalSuspendMaxSeconds.
+portal. In Watch a portal suspension ends after -PortalSuspendMaxSeconds. SyncOnce never suspends
+the kill switch for a portal, because a one-shot run cannot end that suspension later; to log in
+with SyncOnce, use a pause marker (-PauseFilePath) with an expiresAt time.
 When Watch exits through its finally block (end of -MaxIterations, Ctrl+C, too many failed checks)
 it suspends CPPEK-LanDnsGuard-v1 unless -KeepStateOnExit is set, and re-arms CPPEK-KillSwitch-v1
 if this watcher had suspended it (regardless of -KeepStateOnExit). If the process is killed or the
@@ -504,10 +506,17 @@ function Test-CaptivePortal204 {
 
 function ConvertTo-WatcherTime {
     # PowerShell 7's ConvertFrom-Json turns ISO 8601 strings into DateTime; Windows PowerShell 5.1
-    # leaves them as strings. Accept both and return a DateTimeOffset, or throw.
+    # leaves them as strings. Accept both and return a DateTimeOffset, or throw. A time without a
+    # zone (no Z, no offset) is read as UTC on both: 5.1 parses the string with AssumeUniversal,
+    # and on 7 the DateTime it gets has Kind Unspecified, which ToUniversalTime would read as local.
     param($Value)
     if ($Value -is [DateTimeOffset]) { return $Value }
-    if ($Value -is [DateTime]) { return [DateTimeOffset]::new($Value.ToUniversalTime()) }
+    if ($Value -is [DateTime]) {
+        if ($Value.Kind -eq [DateTimeKind]::Unspecified) {
+            return [DateTimeOffset]::new([DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc))
+        }
+        return [DateTimeOffset]::new($Value.ToUniversalTime())
+    }
     $text = [string]$Value
     if ([string]::IsNullOrWhiteSpace($text)) { throw 'empty time' }
     [DateTimeOffset]::Parse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
@@ -552,12 +561,17 @@ function Test-PauseMarkerActive {
     # A pause marker is a small JSON object with an expiresAt time. Anything else (larger than 64 KB,
     # not JSON, no expiresAt, a time that does not parse) counts as expired: the guards stay armed
     # and a warning goes to stderr, so a corrupt or hand-made marker cannot pause them indefinitely.
-    # Expired and invalid markers are deleted, except in read-only mode (Evaluate).
+    # Only a valid marker whose expiresAt has passed is deleted (never in read-only mode, Evaluate).
+    # Any other file at -PauseFilePath is left in place: it may be a user file passed by mistake,
+    # and deleting it from an elevated process could not be undone.
+    # While a marker is active, $script:PauseExpiresAt holds its expiry.
     param([string]$Path, [switch]$ReadOnly)
+    $script:PauseExpiresAt = $null
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     $full = Assert-SafePauseMarkerPath $Path
     if (-not [IO.File]::Exists($full)) { return $false }
     $problem = $null
+    $expiredMarker = $false
     try {
         $info = [IO.FileInfo]::new($full)
         if ($info.Length -gt 65536) {
@@ -573,16 +587,20 @@ function Test-PauseMarkerActive {
                 $problem = 'it is not a JSON object with an expiresAt time'
             } else {
                 $exp = ConvertTo-WatcherTime $expProp.Value
-                if ((Get-WatcherUtcNow) -lt $exp) { return $true }
+                if ((Get-WatcherUtcNow) -lt $exp) {
+                    $script:PauseExpiresAt = $exp
+                    return $true
+                }
+                $expiredMarker = $true
             }
         }
     } catch {
         $problem = 'it could not be read or its expiresAt time could not be parsed'
     }
     if ($null -ne $problem) {
-        [Console]::Error.WriteLine("WARNING: The pause marker is ignored because $problem. It is treated as expired, so the guards stay armed. To pause, write {""expiresAt"":""<UTC time, for example 2026-12-02T12:05:00Z>""} to it.")
+        [Console]::Error.WriteLine("WARNING: The pause marker is ignored because $problem. It is treated as expired, so the guards stay armed, and the file is left in place. To pause, write {""expiresAt"":""<UTC time, for example 2026-12-02T12:05:00Z>""} to it.")
     }
-    if (-not $ReadOnly) {
+    if ($expiredMarker -and -not $ReadOnly) {
         Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
     }
     $false
@@ -877,6 +895,7 @@ function Write-WatcherWarning {
 # record has expired, the next SyncOnce or Watch run restores the suspension.
 $KillSwitchRecordOwner = 'CPPEK-TunnelGuard-v1'
 $KillSwitchRecordName = 'CPPEK-TunnelGuard-KillSwitchSuspended.json'
+$script:PauseExpiresAt = $null
 
 function Get-WatcherProcessIdentity {
     $process = [Diagnostics.Process]::GetCurrentProcess()
@@ -903,22 +922,27 @@ function Test-RecordOwnerAlive {
 
 function Read-KillSwitchSuspensionRecord {
     # $null when there is no record. Otherwise Valid (parsed as JSON), Foreign, OwnerAlive, Expired,
-    # Reason and Stale (one of ours whose writer is gone, or expired, or unreadable).
+    # OneShot, Reason and Stale (one of ours whose writer is gone, or expired, or unreadable).
+    # A one-shot record (written by SyncOnce, which exits at once) is stale only once it expires.
+    # A record that is a link is never read through; it counts as an unreadable record of ours.
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.File]::Exists($Path)) { return $null }
     $valid = $false
     $owner = ''
     $alive = $false
     $expired = $true
+    $oneShot = $false
     $reason = 'unknown'
     try {
-        if ([IO.FileInfo]::new($Path).Length -le 65536) {
+        $isLink = ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0
+        if (-not $isLink -and [IO.FileInfo]::new($Path).Length -le 65536) {
             $record = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json -ErrorAction Stop
             if ($null -ne $record) {
                 $valid = $true
                 $props = $record.PSObject.Properties
                 if ($null -ne $props['owner']) { $owner = [string]$props['owner'].Value }
                 if ($null -ne $props['reason']) { $reason = [string]$props['reason'].Value }
+                if ($null -ne $props['oneShot']) { $oneShot = ($props['oneShot'].Value -eq $true) }
                 if ($null -ne $props['pid'] -and $null -ne $props['processStartUtc']) {
                     $startValue = $props['processStartUtc'].Value
                     $startText = if ($startValue -is [DateTime]) { $startValue.ToUniversalTime().ToString('o') } else { [string]$startValue }
@@ -935,21 +959,28 @@ function Read-KillSwitchSuspensionRecord {
     # Only a record that names another owner is foreign. One that cannot be parsed or has no owner
     # is taken to be ours (it has our file name in our log directory) and counts as stale.
     $foreign = $valid -and -not [string]::IsNullOrEmpty($owner) -and $owner -cne $KillSwitchRecordOwner
+    $stale = if ($foreign) { $false } elseif (-not $valid) { $true } elseif ($oneShot) { $expired } else { (-not $alive) -or $expired }
     [pscustomobject][ordered]@{
         Valid      = $valid
         Foreign    = $foreign
         OwnerAlive = $alive
         Expired    = $expired
+        OneShot    = ($valid -and $oneShot)
         Reason     = $reason
-        Stale      = (-not $foreign) -and ((-not $valid) -or (-not $alive) -or $expired)
+        Stale      = $stale
     }
 }
 
 function Write-KillSwitchSuspensionRecord {
     param([hashtable]$State, [string]$Reason)
+    # The log directory is writable without elevation, so the record path may have been replaced by
+    # a link. The record is never written through an existing file: it is written to a new file
+    # (CreateNew, so an existing name or link fails), the ACL is set while that file is still open,
+    # and then the old record, or a link in its place, is deleted (File.Delete removes a link, not
+    # its target) and the new file is moved in. Move fails if the name has reappeared meanwhile.
     $me = Get-WatcherProcessIdentity
     $now = Get-WatcherUtcNow
-    $expires = $now.AddSeconds($State.RecordTtlSeconds)
+    $expires = if ($State.OneShot -and $null -ne $State.OneShotExpiresAt) { $State.OneShotExpiresAt } else { $now.AddSeconds($State.RecordTtlSeconds) }
     $json = [ordered]@{
         owner           = $KillSwitchRecordOwner
         pid             = $me.Id
@@ -957,10 +988,28 @@ function Write-KillSwitchSuspensionRecord {
         suspendedAtUtc  = $now.ToString('o')
         expiresAt       = $expires.ToString('o')
         reason          = $Reason
+        oneShot         = [bool]$State.OneShot
     } | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText($State.RecordPath, $json, [Text.UTF8Encoding]::new($false))
-    if ($null -ne $State.OperatorSid) {
-        Set-PrivateFileAcl -FilePath $State.RecordPath -OperatorSid $State.OperatorSid
+    $dir = [IO.Path]::GetDirectoryName($State.RecordPath)
+    $tmp = Join-Path $dir ('{0}.{1}.tmp' -f $KillSwitchRecordName, [Guid]::NewGuid().ToString('N'))
+    try {
+        $stream = [IO.File]::Open($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        try {
+            if ($null -ne $State.OperatorSid) {
+                Set-PrivateFileAcl -FilePath $tmp -OperatorSid $State.OperatorSid
+            }
+            $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json)
+            $stream.Write($bytes, 0, $bytes.Length)
+        } finally {
+            $stream.Dispose()
+        }
+        if ([IO.File]::Exists($State.RecordPath)) {
+            [IO.File]::Delete($State.RecordPath)
+        }
+        [IO.File]::Move($tmp, $State.RecordPath)
+    } catch {
+        try { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } } catch {}
+        throw
     }
     $State.RecordWritten = $true
     $State.RecordReason = $Reason
@@ -971,6 +1020,9 @@ function Sync-WatcherKillSwitch {
     # Sync-OwnedGroupState for the kill switch, plus bookkeeping of whether this watcher is the one
     # holding it suspended. A suspension this watcher did not make (for example Manage-WindowsKillSwitch
     # -Action Suspend before the watcher started) is never claimed, so it is never re-armed on exit.
+    # This only concerns the exit path: while it runs with -ManageKillSwitch, every check whose
+    # decision is Armed enables all owned rules, whoever disabled them. Only the pause marker keeps
+    # the kill switch suspended while such a watcher runs.
     param([string]$Desired, [string]$Reason, [hashtable]$State)
     $sync = Sync-OwnedGroupState $KillSwitchGroup $KillSwitchOwner $KillSwitchKnownNames $Desired
     if ($Desired -eq 'Suspended') {
@@ -1012,8 +1064,15 @@ function Resolve-StaleKillSwitchSuspension {
         Write-WatcherWarning "$($State.RecordPath) was not written by this watcher; it and the kill switch are left alone."
         return 'foreign-record'
     }
-    if (-not $record.Stale) { return 'held-by-running-watcher' }
-    $why = "An earlier watcher run suspended CPPEK-KillSwitch-v1 (reason: $($record.Reason)) and did not re-arm it: it was stopped before it could, or the computer restarted."
+    if (-not $record.Stale) {
+        if ($record.OneShot) { return 'held-until-pause-expires' }
+        return 'held-by-running-watcher'
+    }
+    $why = if ($record.OneShot) {
+        "An earlier SyncOnce run suspended CPPEK-KillSwitch-v1 (reason: $($record.Reason)) until its pause marker expired, and that time has passed."
+    } else {
+        "An earlier watcher run suspended CPPEK-KillSwitch-v1 (reason: $($record.Reason)) and did not re-arm it: it was stopped before it could, or the computer restarted."
+    }
     if ($Adopt) {
         $State.Suspended = $true
         $State.RecordWritten = $false
@@ -1064,6 +1123,8 @@ if ($Action -eq 'Evaluate') {
             'foreign-record'
         } elseif ($record.Stale) {
             'stale'
+        } elseif ($record.OneShot) {
+            'held-until-pause-expires'
         } else {
             'held-by-running-watcher'
         }
@@ -1071,7 +1132,7 @@ if ($Action -eq 'Evaluate') {
         $recordState = 'unknown'
     }
     if ($recordState -eq 'stale') {
-        Write-WatcherWarning 'An earlier watcher run left CPPEK-KillSwitch-v1 suspended. The next SyncOnce or Watch run restores it; Manage-WindowsKillSwitch.ps1 -Action Resume re-arms it now.'
+        Write-WatcherWarning 'An earlier watcher or SyncOnce run left CPPEK-KillSwitch-v1 suspended. The next SyncOnce or Watch run restores it; Manage-WindowsKillSwitch.ps1 -Action Resume re-arms it now.'
     }
 
     [pscustomobject][ordered]@{
@@ -1114,6 +1175,8 @@ $killSwitchState = @{
     RecordReason     = ''
     RecordExpiresAt  = [DateTimeOffset]::MinValue
     RecordTtlSeconds = [Math]::Max(300, 4 * $PollIntervalSeconds)
+    OneShot          = $false
+    OneShotExpiresAt = $null
     OperatorSid      = $operatorSid
     Group            = $KillSwitchGroup
     Owner            = $KillSwitchOwner
@@ -1151,10 +1214,27 @@ try {
             -GraceSeconds $GraceSeconds `
             -ManageKillSwitch $ManageKillSwitch.IsPresent
 
-        # A taken-over suspension that this decision would not keep is re-armed before exiting,
-        # because a one-shot run cannot re-arm it later.
+        # A one-shot run cannot end a portal suspension after -PortalSuspendMaxSeconds, so SyncOnce
+        # never suspends the kill switch for a portal. A taken-over suspension that this decision
+        # would not keep is re-armed before exiting, because a one-shot run cannot re-arm it later.
+        # A suspension for an active pause marker is recorded as one-shot, expiring with the marker,
+        # so later runs leave it alone until then and restore it afterwards.
         $ksDesired = $decision.DesiredKillSwitch
+        if ($decision.State -eq 'CaptivePortal' -and $ksDesired -eq 'Suspended') {
+            $ksDesired = 'Unchanged'
+            Write-WatcherWarning 'SyncOnce does not suspend CPPEK-KillSwitch-v1 for a captive portal: a one-shot run cannot end the suspension after -PortalSuspendMaxSeconds. To log in, write a pause marker with an expiresAt time (-PauseFilePath), or use -Action Watch.'
+        }
         if ($killSwitchState.Suspended -and $ksDesired -eq 'Unchanged') { $ksDesired = 'Armed' }
+        if ($ksDesired -eq 'Suspended') {
+            if ($staleResult -eq 'held-until-pause-expires') {
+                # An earlier SyncOnce pause still holds it: take it over, so the record follows
+                # the current marker's expiresAt (the marker may have been extended).
+                $killSwitchState.Suspended = $true
+                $killSwitchState.RecordWritten = $false
+            }
+            $killSwitchState.OneShot = $true
+            $killSwitchState.OneShotExpiresAt = $script:PauseExpiresAt
+        }
         $ksSync = Sync-WatcherKillSwitch $ksDesired $decision.Reason $killSwitchState
         $lanSync = Sync-OwnedGroupState $LanDnsGroup $LanDnsOwner $LanDnsKnownNames $decision.DesiredLanDnsGuard
 
@@ -1175,6 +1255,7 @@ try {
             PortalStatus     = $portalStatus
             TunnelActive     = $tunnelActive
             Decision         = $decision
+            KillSwitchDesired = $ksDesired
             LanDnsGuardSync  = $lanSync
             KillSwitchSync   = $ksSync
             StaleKillSwitchSuspension = $staleResult
@@ -1246,6 +1327,14 @@ try {
         while ($MaxIterations -eq 0 -or $iterations -lt $MaxIterations) {
             $iterations += 1
             try {
+                # A record left by another run (a SyncOnce pause that has now expired) is restored,
+                # or taken over with -ManageKillSwitch, as at start.
+                if (-not $killSwitchState.Suspended) {
+                    $pendingRecord = Read-KillSwitchSuspensionRecord $killSwitchState.RecordPath
+                    if ($null -ne $pendingRecord -and $pendingRecord.Stale) {
+                        [void](Resolve-StaleKillSwitchSuspension -State $killSwitchState -Adopt $ManageKillSwitch.IsPresent -Writer $logWriter)
+                    }
+                }
                 $pauseActive = Test-PauseMarkerActive -Path $PauseFilePath
                 if ($pauseActive) {
                     $lastSignature = $null
@@ -1293,11 +1382,16 @@ try {
                             $networkSettledAt = Get-WatcherUtcNow
                             $portalHijackStreak = 0
                             $inCaptivePortal = $false
-                            $portalSuppressedSignature = $null
+                            # Coming back to the network whose portal suspension expired (after a
+                            # pause or a short loss of upstream) keeps it suppressed; only another
+                            # network clears it.
+                            if ($portalSuppressedSignature -ne $upstream.NetworkSignature) {
+                                $portalSuppressedSignature = $null
+                            }
                             if (-not $isInitial) {
                                 [void](Sync-OwnedGroupState $LanDnsGroup $LanDnsOwner $LanDnsKnownNames 'Suspended')
                             }
-                            if ($probeUrls.Count -gt 0) {
+                            if ($probeUrls.Count -gt 0 -and $null -eq $portalSuppressedSignature) {
                                 $portalStatus = Test-CaptivePortal204 -ProbeUrls $probeUrls
                                 $lastPortalRecheckAt = Get-WatcherUtcNow
                                 if ($portalStatus -eq 'Portal') {
@@ -1323,7 +1417,10 @@ try {
                                     # A portal suspension never lasts longer than -PortalSuspendMaxSeconds.
                                     # Networks that answer every probe with 200 or a redirect would
                                     # otherwise keep the guards open; this network is not treated
-                                    # as a portal again until the network signature changes.
+                                    # as a portal again until the watcher sees another network.
+                                    # The decision then follows the tunnel checks: with
+                                    # -ManageKillSwitch the kill switch is re-armed; the LAN DNS
+                                    # guard stays suspended until the tunnel is up and settled.
                                     $inCaptivePortal = $false
                                     $portalHijackStreak = 0
                                     $portalSuppressedSignature = $upstream.NetworkSignature
@@ -1331,7 +1428,7 @@ try {
                                         Iteration = $iterations
                                         PortalSuspendMaxSeconds = $PortalSuspendMaxSeconds
                                     }
-                                    Write-WatcherWarning "The captive-portal suspension reached -PortalSuspendMaxSeconds ($PortalSuspendMaxSeconds s); the guards are re-armed and this network is not treated as a portal again until it changes. To log in to a portal that takes longer, use -PauseFilePath with an expiresAt time."
+                                    Write-WatcherWarning "The captive-portal suspension reached -PortalSuspendMaxSeconds ($PortalSuspendMaxSeconds s); it is no longer treated as a portal, and this network is not treated as one again until the watcher sees another network. The kill switch is re-armed if -ManageKillSwitch is set; CPPEK-LanDnsGuard-v1 stays suspended until the tunnel is up. To log in to a portal that takes longer, use -PauseFilePath with an expiresAt time."
                                 } else {
                                     $portalForDecision = 'Portal'
                                 }

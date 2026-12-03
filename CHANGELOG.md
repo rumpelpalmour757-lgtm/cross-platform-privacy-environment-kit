@@ -2,14 +2,14 @@
 
 ## v0.4.5（未发布）— 守护不再自己放开断网开关、退出恢复、解锁不受目录检查阻拦
 
-这一段的改动只有桩测试（需要 PowerShell，以 CI 的 Windows 任务结果为准），**没有在 Windows 真机上验证**。发布前需要在真机上走一遍安装、`Status`、断线演练与解除。
+这一段的改动只有桩测试（需要 PowerShell：CI 的 ubuntu 任务用 PowerShell 7、windows 任务用 Windows PowerShell 5.1 运行，两边结果都要看），**没有在 Windows 真机上验证**。发布前需要在真机上走一遍安装、`Status`、断线演练与解除。
 
 ### 守护（`Watch-WindowsTunnelGuard.ps1`）
 
 - **修复：带 `-ManageKillSwitch` 时守护会自己放开断网开关。** v0.4.4 把探测全部失败（`000`：超时、被拦、解析失败，或系统里没有 `curl.exe`）判成认证页（`Blocked`）。断网开关已武装、隧道还没起来（切 Wi-Fi、睡眠唤醒、刚开机）时，探测必然被断网开关拦下，守护随即挂起断网开关；探测地址被封的网络上会一直开着。现在全部失败记为 `PortalStatus = Unknown`，不挂起任何规则；只有探测拿到 `200` 或跳转（而不是 `204`）才算认证页（`Portal`）。
-- **新增 `-PortalSuspendMaxSeconds`（默认 `300`，范围 `30`–`3600`）**：每次认证页挂起最长这么久，到时重新武装，同一网络在换网之前不再当作认证页。
-- **修复：守护退出后不恢复它挂起过的断网开关。** 现在 `Watch` 在退出时（`finally` 块，加上 `PowerShell.Exiting` 处理）重新武装它自己挂起的断网开关，不受 `-KeepStateOnExit` 影响；启动前就已挂起的不动。持有挂起期间在 `-LogDirectory` 里写 `CPPEK-TunnelGuard-KillSwitchSuspended.json`（记录归属、进程号和进程启动时间）；窗口被强关、进程被结束或重启后，下次 `SyncOnce`/`Watch` 发现写记录的进程已不在或记录已过期，就恢复断网开关并打印警告（带 `-ManageKillSwitch` 时由新守护接管）。`Evaluate` 新增 `WatcherKillSwitchSuspension` 字段，`SyncOnce` 新增 `StaleKillSwitchSuspension` 字段，`Watch -MaxIterations` 的输出新增 `FinalKillSwitchState`。脚本开头的说明不再声称“绝不留下孤立规则”，改为如实说明强关窗口时靠下次运行兜底。
-- **修复：暂停标记损坏或缺 `expiresAt` 时无限期暂停。** 现在不是 JSON、没有 `expiresAt`、时间解析不出来或超过 64 KB 的标记一律按已过期处理（保持武装）、打印警告并删除（`Evaluate` 只读不删）。也兼容 PowerShell 7 的 `ConvertFrom-Json` 把时间转成 `DateTime` 的情况。
+- **新增 `-PortalSuspendMaxSeconds`（默认 `300`，范围 `30`–`3600`）**：`Watch` 里每次认证页挂起最长这么久。到时不再按认证页处理，改按隧道状态决定：带 `-ManageKillSwitch` 时断网开关重新武装，LAN DNS Guard 要等隧道起来才武装；之后守护看到另一个网络之前，不再把这个网络当作认证页（短暂断网、暂停后回到同一网络不算换网）。`SyncOnce` 跑一次就退出、没法到时收回，所以遇到认证页不挂起断网开关，登录认证页请用暂停标记。
+- **修复：守护退出后不恢复它挂起过的断网开关。** 现在 `Watch` 在退出时（`finally` 块，加上 `PowerShell.Exiting` 处理）重新武装它自己挂起的断网开关，不受 `-KeepStateOnExit` 影响；启动前就已挂起的，退出时不去武装（运行期间检查结果是应当武装时照样会重新启用，所以守护运行时手工 `-Action Suspend` 会被撤回，要先停守护或用暂停标记）。持有挂起期间在 `-LogDirectory` 里写 `CPPEK-TunnelGuard-KillSwitchSuspended.json`（记录归属、进程号和进程启动时间）；窗口被强关、进程被结束或重启后，下次 `SyncOnce`/`Watch` 发现写记录的进程已不在或记录已过期，就恢复断网开关并打印警告（带 `-ManageKillSwitch` 时由新守护接管）。`Evaluate` 新增 `WatcherKillSwitchSuspension` 字段，`SyncOnce` 新增 `StaleKillSwitchSuspension` 字段，`Watch -MaxIterations` 的输出新增 `FinalKillSwitchState`。脚本开头的说明不再声称“绝不留下孤立规则”，改为如实说明强关窗口时靠下次运行兜底。记录先写到新建的临时文件再改名替换，不会顺着别人放在 `%LOCALAPPDATA%` 里的链接写文件、改权限；读记录时也不顺着链接读。`SyncOnce` 因暂停标记挂起断网开关时，记录的过期时间就是标记的 `expiresAt`，到期前之后的运行不动它，到期后下一次运行（包括正在运行的 `Watch`）恢复。`Manage-WindowsKillSwitch.ps1 -Action Suspend`/`Resume` 成功后删掉这条记录，免得之后的守护撤回手工操作。
+- **修复：暂停标记损坏或缺 `expiresAt` 时无限期暂停。** 现在不是 JSON、没有 `expiresAt`、时间解析不出来或超过 64 KB 的标记一律按已过期处理（保持武装）并打印警告，但不删除该文件（可能是误填路径指到的用户文件）；只删除合法且已过期的标记（`Evaluate` 只读不删）。也兼容 PowerShell 7 的 `ConvertFrom-Json` 把时间转成 `DateTime` 的情况；不带时区的时间在 5.1 和 7 上都按 UTC 计。
 - **修复：守护循环里一次异常就整个退出。** 现在单次检查出错记日志、打印警告后继续，连续 5 次出错才退出并给出提示（退出前照样恢复）。
 
 ### 管理脚本（`Manage-WindowsKillSwitch.ps1`、`Manage-WindowsLanDnsGuard.ps1`）
@@ -18,7 +18,7 @@
 
 ### 文档
 
-- [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)：守护一节按新行为重写（`Unknown`、认证页挂起时限、退出恢复与下次运行兜底、带断网开关时如何登录认证页）；已知问题第 7、8 条注明“桩测试通过、Windows 真机未验证”（第 7 条注明作者在 Windows 11 Build 26200 上手工确认过 `::/1` + `8000::/1` 能建成，但脚本整体未在真机跑过），“消除 4003”一类说法改为“设计上避免切网时立即触发，真机未验证”；新增第 9 条记录本段修复与仍未验证的部分；`DnsCachedBeforeProbe` 注明非管理员窗口里 `Get-DnsClientCache` 返回 0 行，要用管理员窗口。
+- [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)：守护一节按新行为重写（`Unknown`、认证页挂起时限、退出恢复与下次运行兜底、带断网开关时如何登录认证页）；已知问题第 7、8 条注明“桩测试通过、Windows 真机未验证”，“消除 4003”一类说法改为“设计上避免切网时立即触发，真机未验证”；新增第 9 条记录本段修复与仍未验证的部分；`DnsCachedBeforeProbe` 注明非管理员窗口里 `Get-DnsClientCache` 返回 0 行，要用管理员窗口。
 - 离线工作台（[docs/index.html](docs/index.html)、[docs/app.js](docs/app.js)）与 v0.4.3、v0.4.4 发布说明里的同类说法一并加了限定。
 
 ### 未处理
@@ -58,7 +58,7 @@
 
 ### Windows 防火墙与断网开关（`Manage-WindowsKillSwitch.ps1`、`Manage-WindowsLanDnsGuard.ps1`、`build_kill_switch.py`、`docs/app.js`）
 
-- **修复 Windows 11 拒绝 `::/0` 导致断网开关无法安装**（桩测试通过；作者在 Windows 11 Build 26200 上手工确认过两段能建成，脚本整体未在真机跑过）：Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。现将断网开关 IPv6 阻断规则拆分为等价的 `@('::/1', '8000::/1')` 两段，同步更新 `Manage-WindowsKillSwitch.ps1`（含地址归一化）、`build_kill_switch.py` 与离线工作台 `docs/app.js` 规划器。
+- **修复 Windows 11 拒绝 `::/0` 导致断网开关无法安装**（桩测试通过，Windows 真机未验证）：Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。现将断网开关 IPv6 阻断规则拆分为等价的 `@('::/1', '8000::/1')` 两段，同步更新 `Manage-WindowsKillSwitch.ps1`（含地址归一化）、`build_kill_switch.py` 与离线工作台 `docs/app.js` 规划器。
 - **修复断网开关 `Remove` 在残留规则存在时仍输出 `removed`**：`Manage-WindowsKillSwitch.ps1` 的规则枚举同时纳入同名前缀 `CPPEK-KillSwitch-v1-*`；`-Action Remove` 删除归属本工具包的规则后复查 `ForeignOrUnexpectedRules`，若仍有描述被修改或同组/同前缀外来规则，返回 `Status = removed-other-rules-remain`、列出 `RemovedRules` 与 `RemainingRules` 并以退出码 `2` 结束。
 - **修正两份管理脚本的目录 ACL 写权限掩码与 LAN DNS Guard 分阶段回退**：正常读取和执行授权（如 `C:\Program Files` 下的受保护子目录）不再触发写权限误判。`Manage-WindowsLanDnsGuard.ps1` 安装前检查有效防火墙配置排除的网卡、持久与有效规则来源；用互斥锁串行执行安装与删除，分阶段创建禁用规则、复核、启用并再次检查，出错时撤销已创建规则并明确报告回退结果；卸载遇到外来规则时同样返回 `removed-other-rules-remain`（退出码 `2`）。
 - **补齐 PowerShell 管理脚本的行为级桩测试**：`test_kill_switch_powershell.py` 与 `test_lan_dns_guard_safety.py` 在 Windows PowerShell 中用桩命令覆盖断网开关（`Install` 传入 `::/1` + `8000::/1`、`Remove` 残留规则返回退出码 `2`）和 LAN DNS Guard（分阶段安装、中途失败回退、外来规则拦截）的核心分支。

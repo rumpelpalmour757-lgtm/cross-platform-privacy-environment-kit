@@ -566,6 +566,26 @@ function Write-GuardLog {
     }
 }
 
+function Clear-WatcherSuspensionRecord {
+    # Watch-WindowsTunnelGuard.ps1 leaves CPPEK-TunnelGuard-KillSwitchSuspended.json in its
+    # -LogDirectory while it holds the kill switch suspended, and a later watcher run re-arms (or
+    # takes over) a suspension whose record it finds stale. A deliberate Suspend or Resume here
+    # supersedes that record, so it is deleted from this script's -LogDirectory (the same default,
+    # %LOCALAPPDATA%); otherwise a later watcher run could undo this manual Suspend. File.Delete
+    # removes a link in its place, not the link's target. Failure only prints a warning.
+    try {
+        if ([string]::IsNullOrWhiteSpace($LogDirectory)) { return }
+        $recordPath = Join-Path $LogDirectory 'CPPEK-TunnelGuard-KillSwitchSuspended.json'
+        if ([IO.File]::Exists($recordPath)) {
+            [IO.File]::Delete($recordPath)
+            Write-GuardLog 'watcher-suspension-record-cleared' @{}
+            [Console]::Error.WriteLine("Removed the Watch-WindowsTunnelGuard suspension record; a later watcher run will not undo this $Action.")
+        }
+    } catch {
+        [Console]::Error.WriteLine("WARNING: Could not remove the Watch-WindowsTunnelGuard suspension record ($($_.Exception.Message)). A later SyncOnce or Watch run may re-arm or take over the kill switch.")
+    }
+}
+
 function Close-GuardLog {
     param($Stream)
     if ($null -eq $Stream) { return }
@@ -762,6 +782,7 @@ try {
         }
         $ownedAfter = @($persistedAfter | Where-Object { Test-OwnedRule $_ })
         $guardState = Get-GuardStateFromRules $ownedAfter
+        Clear-WatcherSuspensionRecord
         $remainingEnabled = @($persistedAfter + $activeAfter | Where-Object {
             -not (Test-OwnedRule $_) -and [string]$_.Enabled -eq 'True'
         } | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
@@ -842,6 +863,7 @@ try {
             if ($persistedAfter.Count -ne $ownedPersisted.Count -or $activeAfter.Count -ne $ownedPersisted.Count -or $unarmed.Count) {
                 throw 'Verification after resuming firewall rules failed.'
             }
+            Clear-WatcherSuspensionRecord
             $statusName = if ($toEnable.Count) { 'resumed' } else { 'already-armed' }
             Write-GuardLog $statusName @{ ResumedCount = $toEnable.Count; OwnedRuleCount = $ownedPersisted.Count }
             [pscustomobject][ordered]@{

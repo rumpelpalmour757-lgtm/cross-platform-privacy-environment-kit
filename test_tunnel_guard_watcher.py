@@ -499,8 +499,11 @@ class TunnelGuardWatcherTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_corrupt_or_incomplete_pause_marker_counts_as_expired(self):
+        # Such a file is ignored (the guards stay armed) but never deleted: it may be a user file
+        # passed to -PauseFilePath by mistake.
         for label, content in (("not-json", "pause please"), ("no-expiresAt", json.dumps({"note": "x"})),
-                               ("bad-time", json.dumps({"expiresAt": "tomorrow-ish"}))):
+                               ("bad-time", json.dumps({"expiresAt": "tomorrow-ish"})),
+                               ("large", "x" * 70000)):
             with self.subTest(marker=label):
                 code, out, err, calls, exists_after = self.run_watcher(
                     ["-Action", "SyncOnce", "-ManageKillSwitch"],
@@ -513,7 +516,8 @@ class TunnelGuardWatcherTests(unittest.TestCase):
                 self.assertEqual(data["Decision"]["State"], "Armed")
                 self.assertNotIn(self.KS_RULE_DISABLE, calls)
                 self.assertIn("pause marker is ignored", err)
-                self.assertFalse(exists_after)
+                self.assertIn("left in place", err)
+                self.assertTrue(exists_after)
 
     def test_watch_survives_transient_failures_and_stops_after_five_in_a_row(self):
         flaky = r"""
@@ -547,6 +551,169 @@ function Get-NetFirewallRule {
         )
         self.assertNotEqual(code, 0)
         self.assertIn("Stopping: 5 failed checks in a row", err)
+
+    # --- review fixes: one-shot runs, suppression, links, time zones --------------------------
+
+    RECORD = "CPPEK-TunnelGuard-KillSwitchSuspended.json"
+
+    def test_synconce_never_suspends_the_kill_switch_for_a_portal(self):
+        # A one-shot run cannot end a portal suspension after -PortalSuspendMaxSeconds.
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "SyncOnce", "-PortalPreset", "global", "-ManageKillSwitch"],
+            env_overrides={"WATCH_TUNNEL": "down", "WATCH_PROBE_DEFAULT": "302", "WATCH_KS_INIT": "armed"},
+            after=lambda root: (root / self.RECORD).exists(),
+        )
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["Decision"]["State"], "CaptivePortal")
+        self.assertEqual(data["KillSwitchDesired"], "Unchanged")
+        self.assertNotIn(self.KS_RULE_DISABLE, calls)
+        self.assertIn("SyncOnce does not suspend CPPEK-KillSwitch-v1 for a captive portal", err)
+        self.assertFalse(self.after_result)
+
+        # A stale portal suspension it takes over is re-armed, not kept open.
+        def stale(root):
+            (root / self.RECORD).write_text(json.dumps({
+                "owner": "CPPEK-TunnelGuard-v1", "pid": 2147480000,
+                "processStartUtc": "2000-01-01T00:00:00.0000000Z",
+                "expiresAt": "2099-01-01T00:00:00Z", "reason": "captive-portal-portal",
+            }), encoding="utf-8")
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "SyncOnce", "-PortalPreset", "global", "-ManageKillSwitch"],
+            env_overrides={"WATCH_TUNNEL": "down", "WATCH_PROBE_DEFAULT": "302", "WATCH_KS_INIT": "suspended"},
+            setup=stale,
+            after=lambda root: (root / self.RECORD).exists(),
+        )
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["StaleKillSwitchSuspension"], "adopted")
+        self.assertIn(self.KS_RULE_ENABLE, calls)
+        self.assertFalse(self.after_result)
+
+    def test_synconce_pause_record_lasts_until_the_marker_expires(self):
+        future = "2026-12-02T12:10:00Z"
+
+        def read_record(root):
+            path = root / self.RECORD
+            return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "SyncOnce", "-ManageKillSwitch"],
+            pause_setup=lambda p: p.write_text(json.dumps({"expiresAt": future}), encoding="utf-8"),
+            after=read_record,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(self.KS_RULE_DISABLE, calls)
+        record = self.after_result
+        self.assertTrue(record["oneShot"])
+        self.assertTrue(record["expiresAt"].startswith("2026-12-02T12:10:00"))
+
+        def one_shot(expires):
+            def setup(root):
+                (root / self.RECORD).write_text(json.dumps({
+                    "owner": "CPPEK-TunnelGuard-v1", "pid": 2147480000,
+                    "processStartUtc": "2000-01-01T00:00:00.0000000Z",
+                    "expiresAt": expires, "reason": "pause-marker-active", "oneShot": True,
+                }), encoding="utf-8")
+            return setup
+
+        # While the pause lasts, a later run without -ManageKillSwitch leaves it alone, and
+        # Evaluate reports it without a stale warning.
+        for args in (["-Action", "SyncOnce"], ["-Action", "Watch", "-MaxIterations", "1", "-KeepStateOnExit"]):
+            with self.subTest(action=args[1]):
+                code, out, err, calls, _ = self.run_watcher(
+                    args, env_overrides={"WATCH_KS_INIT": "suspended"}, setup=one_shot(future),
+                )
+                self.assertEqual(code, 0, err)
+                self.assertNotIn(self.KS_RULE_ENABLE, calls)
+                if args[1] == "SyncOnce":
+                    self.assertEqual(json.loads(out)["StaleKillSwitchSuspension"], "held-until-pause-expires")
+        code, out, err, calls, _ = self.run_watcher(["-Action", "Evaluate"], setup=one_shot(future))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["WatcherKillSwitchSuspension"], "held-until-pause-expires")
+        self.assertNotIn("left CPPEK-KillSwitch-v1 suspended", err)
+
+        # Once it has expired, the next run restores it.
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "SyncOnce"], env_overrides={"WATCH_KS_INIT": "suspended"},
+            setup=one_shot("2026-12-02T11:59:00Z"),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["StaleKillSwitchSuspension"], "restored-armed")
+        self.assertIn(self.KS_RULE_ENABLE, calls)
+        self.assertIn("until its pause marker expired", err)
+
+        # A Watch already running notices the expiry too: the record expires at 12:00:30 and the
+        # watcher (no -ManageKillSwitch) checks every 20 s.
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "Watch", "-PollIntervalSeconds", "20", "-MaxIterations", "3", "-KeepStateOnExit"],
+            env_overrides={"WATCH_KS_INIT": "suspended"}, setup=one_shot("2026-12-02T12:00:30Z"),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls.count(self.KS_RULE_ENABLE), 1)
+        self.assertEqual(json.loads(out)["FinalKillSwitchState"]["GuardState"], "armed")
+
+    def test_expired_portal_suppression_survives_a_short_loss_of_upstream(self):
+        # Every probe answers 200. t=0 portal; t=40 the 30 s limit expires and the network is
+        # suppressed; t=60 upstream is gone; t=80 the same network is back and must not be
+        # treated as a portal again.
+        blip = r"""
+$script:realGetNetRoute = ${function:Get-NetRoute}
+$script:realGetNetIPAddress = ${function:Get-NetIPAddress}
+function Set-BlipUpstream {
+    $t = ($script:simNow - [DateTimeOffset]::Parse('2026-12-02T12:00:00Z')).TotalSeconds
+    $env:WATCH_UPSTREAM = if ($t -ge 60 -and $t -lt 80) { '0' } else { '1' }
+}
+function Get-NetRoute { param($PolicyStore) Set-BlipUpstream; & $script:realGetNetRoute -PolicyStore $PolicyStore }
+function Get-NetIPAddress { param($InterfaceIndex, $AddressFamily) Set-BlipUpstream; & $script:realGetNetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily }
+"""
+        for iterations, state in ((4, "WaitingForNetwork"), (5, "Armed")):
+            with self.subTest(iterations=iterations):
+                code, out, err, _, _ = self.run_watcher(
+                    ["-Action", "Watch", "-PortalPreset", "global", "-GraceSeconds", "0", "-PollIntervalSeconds", "20",
+                     "-PortalSuspendMaxSeconds", "30", "-MaxIterations", str(iterations), "-KeepStateOnExit"],
+                    extra_mock=blip,
+                    env_overrides={"WATCH_PROBE_DEFAULT": "200", "WATCH_LAN_INIT": "armed"},
+                )
+                self.assertEqual(code, 0, err)
+                data = json.loads(out)
+                self.assertEqual(data["LastDecision"]["State"], state)
+                self.assertNotIn("guards are re-armed", err)
+
+    def test_suspension_record_is_never_written_through_a_link(self):
+        def plant(root):
+            target = root / "protected.txt"
+            target.write_text("original", encoding="utf-8")
+            try:
+                os.symlink(target, root / self.RECORD)
+            except OSError:
+                self.skipTest("cannot create a symlink here")
+
+        def check(root):
+            return (root / "protected.txt").read_text(encoding="utf-8")
+
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "Watch", "-PortalPreset", "global", "-ManageKillSwitch", "-GraceSeconds", "0",
+             "-MaxIterations", "1", "-KeepStateOnExit"],
+            env_overrides={"WATCH_TUNNEL": "down", "WATCH_PROBE_DEFAULT": "302", "WATCH_KS_INIT": "armed"},
+            setup=plant, after=check,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(self.KS_RULE_DISABLE, calls)
+        self.assertEqual(self.after_result, "original")
+
+    def test_pause_time_without_a_zone_is_utc_on_every_host(self):
+        # The simulated clock is 12:00Z. Read as local time, 12:05 in UTC+8 would already have
+        # passed and 11:55 in UTC-8 would still be ahead.
+        for tz, expires, paused in (("Asia/Shanghai", "2026-12-02T12:05:00", True),
+                                    ("America/Los_Angeles", "2026-12-02T11:55:00", False)):
+            with self.subTest(tz=tz):
+                code, out, err, _, _ = self.run_watcher(
+                    ["-Action", "Evaluate"], env_overrides={"TZ": tz},
+                    pause_setup=lambda p, e=expires: p.write_text(json.dumps({"expiresAt": e}), encoding="utf-8"),
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)["PauseMarkerActive"], paused)
 
     def test_rejects_unsafe_portal_probe_urls(self):
         bad_urls = (
@@ -585,13 +752,13 @@ class TunnelGuardWatcherSourceTests(unittest.TestCase):
     def test_pause_marker_problems_never_mean_paused(self):
         marker = self.function("Test-PauseMarkerActive")
         self.assertEqual(marker.count("return $true"), 1)
-        self.assertIn("if ((Get-WatcherUtcNow) -lt $exp) { return $true }", marker)
+        self.assertRegex(marker, r"if \(\(Get-WatcherUtcNow\) -lt \$exp\) \{\s+\$script:PauseExpiresAt = \$exp\s+return \$true")
         self.assertTrue(marker.rstrip().endswith("$false\n}"))
 
     def test_watch_restores_its_kill_switch_suspension_on_exit_and_next_start(self):
         self.assertIn("exit-rearmed-kill-switch", self.text)
         self.assertIn("[Management.Automation.PsEngineEvent]::Exiting", self.text)
-        self.assertEqual(self.text.count("Resolve-StaleKillSwitchSuspension -State $killSwitchState"), 2)
+        self.assertEqual(self.text.count("Resolve-StaleKillSwitchSuspension -State $killSwitchState"), 3)
         self.assertNotIn("never leaves", self.text)
 
     def test_unlock_actions_only_warn_about_the_script_folder(self):
@@ -601,6 +768,43 @@ class TunnelGuardWatcherSourceTests(unittest.TestCase):
                 self.assertIn("\nAssert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend'))\n", text)
                 self.assertEqual(text.count("Assert-SafeElevatedScriptPath"), 2)
                 self.assertIn("Disable-NetFirewallRule -PolicyStore PersistentStore -Name", text)
+
+    def test_invalid_pause_files_are_never_deleted(self):
+        marker = self.function("Test-PauseMarkerActive")
+        self.assertEqual(marker.count("Remove-Item"), 1)
+        self.assertIn("if ($expiredMarker -and -not $ReadOnly) {", marker)
+
+    def test_suspension_record_write_does_not_follow_links(self):
+        writer = self.function("Write-KillSwitchSuspensionRecord")
+        self.assertNotIn("WriteAllText", writer)
+        self.assertIn("[IO.FileMode]::CreateNew", writer)
+        self.assertIn("[IO.File]::Move($tmp, $State.RecordPath)", writer)
+        reader = self.function("Read-KillSwitchSuspensionRecord")
+        self.assertIn("[IO.FileAttributes]::ReparsePoint", reader)
+
+    def test_time_without_zone_is_utc(self):
+        self.assertIn("[DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc)", self.function("ConvertTo-WatcherTime"))
+
+    def test_synconce_portal_and_suppression_rules(self):
+        self.assertIn("SyncOnce does not suspend CPPEK-KillSwitch-v1 for a captive portal", self.text)
+        self.assertIn("if ($portalSuppressedSignature -ne $upstream.NetworkSignature) {", self.text)
+        self.assertNotIn("guards are re-armed", self.text)
+
+    def test_manual_suspend_and_resume_clear_the_watcher_record(self):
+        text = (ROOT / "Manage-WindowsKillSwitch.ps1").read_text(encoding="utf-8-sig")
+        self.assertEqual(text.count("Clear-WatcherSuspensionRecord"), 3)
+        self.assertIn("'CPPEK-TunnelGuard-KillSwitchSuspended.json'", text)
+
+    def test_docs_do_not_overstate_verification(self):
+        for name in ("WINDOWS-KILL-SWITCH.md", "CHANGELOG.md", "docs/releases/v0.4.3.md"):
+            with self.subTest(doc=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                self.assertNotIn("手工确认", text)
+                self.assertNotIn("只在 CI 的 Windows 任务里运行", text)
+        guide = (ROOT / "WINDOWS-KILL-SWITCH.md").read_text(encoding="utf-8")
+        self.assertNotIn("先用下文的暂停标记或 `Manage-WindowsKillSwitch.ps1 -Action Suspend`", guide)
+        self.assertNotIn("到时重新武装", guide)
+        self.assertNotIn("打印警告并删除该文件", guide)
 
 
 if __name__ == "__main__":

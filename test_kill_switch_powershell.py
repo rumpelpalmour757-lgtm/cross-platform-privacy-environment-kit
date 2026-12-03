@@ -115,7 +115,7 @@ foreach ($path in $scripts) {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SourcePort", result.stderr)
 
-    def _run_mocked_kill_switch(self, args, extra_setup="", env_overrides=None):
+    def _run_mocked_kill_switch(self, args, extra_setup="", env_overrides=None, setup=None, after=None):
         import tempfile
 
         mocks = r"""
@@ -207,6 +207,8 @@ function Get-NetFirewallServiceFilter { process { [pscustomobject]@{ Service = '
 """ + "\n" + extra_setup
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            if setup is not None:
+                setup(root)
             source = (SCRIPTS / "Manage-WindowsKillSwitch.ps1").read_text(encoding="utf-8")
             patched = source.replace("Import-Module NetSecurity -ErrorAction Stop", mocks, 1)
             patched = patched.replace('"Global\\$Group"', f'"Global\\KsFixture-{root.name}"', 1)
@@ -218,6 +220,7 @@ function Get-NetFirewallServiceFilter { process { [pscustomobject]@{ Service = '
                 [str(self.powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd],
                 cwd=root, env=proc_env, capture_output=True, text=True, encoding="utf-8", timeout=25, check=False,
             )
+            self.after_result = after(root) if after is not None else None
             return proc
 
     def test_mocked_install_uses_split_ipv6_prefixes_and_rejects_slash_zero(self):
@@ -314,6 +317,27 @@ $script:rules["$Group-CustomEdited"] = New-MockKsRule "$Group-CustomEdited" $Gro
         )
         self.assertEqual(already_armed.returncode, 0, already_armed.stderr)
         self.assertEqual(json.loads(already_armed.stdout)["Status"], "already-armed")
+
+    def test_mocked_suspend_and_resume_clear_the_watcher_suspension_record(self):
+        # A deliberate Suspend or Resume supersedes the watcher's record, so a later watcher run
+        # cannot undo it.
+        record = "CPPEK-TunnelGuard-KillSwitchSuspended.json"
+        for action, enabled in (("Suspend", "True"), ("Resume", "False")):
+            with self.subTest(action=action):
+                setup_rules = (
+                    "$script:rules[\"$Group-IPv6\"] = New-MockKsRule \"$Group-IPv6\" $Group $Owner "
+                    f"'{enabled}' @('Wi-Fi') 'Any' @('::/1', '8000::/1') $null $null\n"
+                )
+                proc = self._run_mocked_kill_switch(
+                    f"-Action {action}",
+                    extra_setup=setup_rules,
+                    env_overrides={"KS_TUNNEL": "up"},
+                    setup=lambda root: (root / record).write_text('{"owner":"CPPEK-TunnelGuard-v1"}', encoding="utf-8"),
+                    after=lambda root: (root / record).exists(),
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(self.after_result)
+                self.assertIn("suspension record", proc.stderr)
 
     def test_mocked_remove_and_suspend_succeed_when_log_directory_fails(self):
         broken_log_setup = r"""
