@@ -30,12 +30,23 @@ jobs:
           persist-credentials: false
 
       # 会断网的操作全在这一个 step 里：脚本自己用 try/finally 撤掉规则并核对连通已恢复。
-      - name: 对真实防火墙实跑（会短暂断网）
-        shell: ${{ matrix.shell }}
+      # shell 不能写成表达式，所以两种 PowerShell 各写一个 step，每个任务只跑其中一个。
+      - name: 对真实防火墙实跑（Windows PowerShell 5.1，会短暂断网）
+        if: matrix.shell == 'powershell'
+        shell: powershell
         timeout-minutes: 12
         run: |
           Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-          & .\tools\ci\windows-live.ps1 -HostName ${{ matrix.shell }}
+          & .\tools\ci\windows-live.ps1 -HostName powershell
+          exit $LASTEXITCODE
+
+      - name: 对真实防火墙实跑（PowerShell 7，会短暂断网）
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+          & .\tools\ci\windows-live.ps1 -HostName pwsh
           exit $LASTEXITCODE
 
       # 兜底：上一步被超时掐掉、finally 没跑完时，按规则组名直接删。
