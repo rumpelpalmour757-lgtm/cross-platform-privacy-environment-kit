@@ -439,7 +439,7 @@
       num: 3,
       title: "物理网卡断网开关、防 DNS 旁路与任意 Wi-Fi 自适应联动",
       scripts: ["Manage-WindowsKillSwitch.ps1", "build_kill_switch.py", "Manage-WindowsLanDnsGuard.ps1", "build_lan_dns_guard.py", "Watch-WindowsTunnelGuard.ps1"],
-      solves: "通过高优先级显式物理网卡 Block 规则堵死断 TUN 回落并封堵 53 端口旁路；v0.4.4 新增 Suspend/Resume、-RequireActiveTunnel/-StartSuspended 与 Watch-WindowsTunnelGuard.ps1，在无隧道、切 Wi-Fi 宽限期与酒店认证页期间自动挂起阻断，防止自锁断网与 WLAN AutoConfig 4003 重置。",
+      solves: "通过高优先级显式物理网卡 Block 规则堵死断 TUN 回落并封堵 53 端口旁路；v0.4.4 新增 Suspend/Resume、-RequireActiveTunnel/-StartSuspended 与 Watch-WindowsTunnelGuard.ps1，在无隧道、切 Wi-Fi 宽限期与酒店认证页期间自动挂起阻断，设计上避免自锁断网和切网时立即触发 WLAN AutoConfig 4003 重置（Windows 真机未验证）。",
       tradeoff: "断网开关在 DHCP 网卡上必须提供 -DhcpServer；切勿通过禁用 Windows NCSI ActiveProbing 来躲避 WLAN 4003（会破坏认证页弹窗）；Watch 模式退出时默认自动挂起 LAN DNS Guard，以免残留静态封锁。"
     },
     {
@@ -596,7 +596,7 @@
     "CLI 终端千万别只改一个 ANTHROPIC_BASE_URL 就收工——补齐 5 项防后台外联开关，实测冷启动外联直接从 3 次 / 549 KB 归零！",
     "如果这台 Windows 上装过官方桌面端 MSIX，记得跑 Inspect-WindowsFirewall.ps1 查一眼 MsixClaudeOutboundAllowCount，防它穿透断网兜底。",
     "改完手机 v2rayNG 的 DNS 或路由规则后，光点保存不算生效！一定要回到主页点一次「停止」再「启动」重新加载核心喵。",
-    "千万别为了躲 WLAN AutoConfig 4003 把 Windows 的 EnableActiveProbing 关掉！那样酒店/机场 Wi-Fi 弹不出认证页。v0.4.4 用 Watch-WindowsTunnelGuard.ps1 的 15 秒切网宽限期 + 自动挂起/恢复就能同时保住认证页和防旁路喵！",
+    "千万别为了躲 WLAN AutoConfig 4003 把 Windows 的 EnableActiveProbing 关掉！那样酒店/机场 Wi-Fi 弹不出认证页。v0.4.4 起用 Watch-WindowsTunnelGuard.ps1 的 15 秒切网宽限期 + 自动挂起/恢复，设计上兼顾认证页和防旁路（还没在 Windows 真机上验证过）喵！",
     "v0.4.1 可以直接跑 environment_report.py --html-out ./env-health.html 出一份可打印 PDF 的三态体检单！记住 unknown 代表“本地没测到”，千万别当成通过喵。",
     "本地 MCP 工具桥跑在宿主机上，需要严格隔离时记得用 environment_report.py 查一眼 localMcpBridges 数量，别让读本机时钟的桥接悄悄跨界啦！",
     "网络隐私工具包帮你把链路卫生、备份和防泄漏做到位，但合规边界还得按官方地区政策实事求是判断——诚实是第一准则！"
