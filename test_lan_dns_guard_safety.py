@@ -63,7 +63,7 @@ $script:rules = @{}
 function New-MockRule {
     param($Name,$Protocol,$RemoteAddress)
     [pscustomobject]@{Name=$Name; Group=$Group; Description=$Owner; Direction='Outbound'; Action='Block'
-        Profile='Any'; Enabled='False'; PolicyStoreSourceType='Local'; EnforcementStatus='Full'; Owner=''
+        Profile='Any'; Enabled='False'; PolicyStoreSourceType='Local'; EnforcementStatus='NotApplicable'; Owner=''
         Protocol=$Protocol; RemoteAddress=$RemoteAddress}
 }
 function Get-NetFirewallRule {
@@ -81,8 +81,18 @@ function Get-NetFirewallRule {
     }
     foreach ($rule in $script:rules.Values) {
         $copy = $rule.PSObject.Copy()
-        if ($PolicyStore -eq 'ActiveStore' -and $env:GUARD_CASE -eq 'inactive') {
-            $copy.EnforcementStatus = 'InterfaceResolutionEmpty'
+        if ($PolicyStore -eq 'ActiveStore') {
+            # What Windows Server 2025 (build 26100) reports for an enabled rule for all three
+            # profiles while one network profile is active: a list, "ProfileInactive, Enforced".
+            $copy.EnforcementStatus = switch ($env:GUARD_ENFORCEMENT) {
+                'all-profiles-active' { @('Enforced') }
+                'cim-names'           { 'Full' }
+                'inactive-only'       { @('ProfileInactive') }
+                'interface-missing'   { @('ProfileInactive', 'Enforced', 'InterfaceResolutionEmpty') }
+                'empty'               { @() }
+                default               { @('ProfileInactive', 'Enforced') }
+            }
+            if ($env:GUARD_CASE -eq 'inactive') { $copy.EnforcementStatus = 'InterfaceResolutionEmpty' }
         }
         $copy
     }
@@ -276,6 +286,43 @@ if (-not $ready.Wait(10000)) { throw 'Test mutex holder did not start.' }
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["InterfaceAliases"], ["Ethernet 5", "Ethernet 9", "Wi-Fi"])
         self.assertNotIn("leaves out", err.decode("utf-8", "replace"))
+
+    def test_enforcement_status_list_reported_by_windows_counts_as_in_force(self):
+        # The default mock reports "ProfileInactive, Enforced", as a real Windows host does; the
+        # other tests in this file run with it. Here: the other shapes that must pass or fail.
+        for reported, in_force in [
+            ("", True),
+            ("all-profiles-active", True),
+            ("cim-names", True),
+            ("inactive-only", False),
+            ("interface-missing", False),
+            ("empty", False),
+        ]:
+            env = {"GUARD_ENFORCEMENT": reported}
+            with self.subTest(reported=reported or "ProfileInactive, Enforced", action="Install"):
+                code, out, err, mutations, _ = self.invoke("Install", "fresh", env_overrides=env)
+                new = [x for x in mutations if x.startswith("new ")]
+                removed = [x for x in mutations if x.startswith("remove ")]
+                if in_force:
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["Status"], "installed")
+                    self.assertEqual((len(new), removed), (4, []))
+                else:
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("Verification after enabling the rules failed", err.decode("utf-8", "replace"))
+                    self.assertEqual((len(new), len(removed)), (4, 4))
+            with self.subTest(reported=reported or "ProfileInactive, Enforced", action="Resume"):
+                code, out, err, mutations, _ = self.invoke("Resume", "suspended", env_overrides=env)
+                if in_force:
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["Status"], "resumed")
+                else:
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("Verification after resuming the rules failed", err.decode("utf-8", "replace"))
+            with self.subTest(reported=reported or "ProfileInactive, Enforced", action="Status"):
+                code, out, err, _, _ = self.invoke("Status", "already", env_overrides=env)
+                self.assertEqual(code, 0 if in_force else 2, err)
+                self.assertEqual(json.loads(out)["MatchedPlan"], in_force)
 
     def test_remove_leaves_foreign_effective_rule_visible(self):
         code, out, err, changes, _ = self.invoke("Remove", "foreign")

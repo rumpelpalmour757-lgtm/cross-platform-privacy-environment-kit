@@ -301,6 +301,25 @@ function Test-Any {
     @($Value | Where-Object { $_ -and [string]$_ -ne 'Any' }).Count -eq 0
 }
 
+function Test-RuleInForce {
+    # Windows reports how a rule of the effective policy is applied as a list (EnforcementStatus).
+    # For a rule that is in force the list holds Enforced, and also ProfileInactive when one of the
+    # rule's profiles is not the active one: a rule for all three profiles reads
+    # "ProfileInactive, Enforced" on a computer whose network uses one profile (seen on Windows
+    # Server 2025, build 26100). Any other entry (an interface that could not be resolved, the
+    # firewall switched off in the profile, local rules disallowed by policy, ...) means the rule
+    # is not in force as written. Full and 1 are the name and number of Enforced in the CIM class,
+    # InactiveProfile and 5 those of ProfileInactive.
+    param($Rule)
+    $property = $Rule.PSObject.Properties['EnforcementStatus']
+    if ($null -eq $property) { return $false }
+    $states = @($property.Value | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $inForce = @('Enforced', 'Full', '1')
+    $harmless = @('ProfileInactive', 'InactiveProfile', '5')
+    if (@($states | Where-Object { $_ -in $inForce }).Count -eq 0) { return $false }
+    @($states | Where-Object { $_ -notin $inForce -and $_ -notin $harmless }).Count -eq 0
+}
+
 function Test-RulesMatch {
     param($Actual, $Plan, [bool]$Enabled, [switch]$Effective)
     if (@($Actual).Count -ne @($Plan.Rules).Count) { return $false }
@@ -313,12 +332,7 @@ function Test-RulesMatch {
             [string]$rule.Enabled -ne [string]$Enabled) {
             return $false
         }
-        if ($Effective) {
-            $status = $rule.PSObject.Properties['EnforcementStatus']
-            if ($null -eq $status) { return $false }
-            $states = @($status.Value)
-            if ($states.Count -ne 1 -or [string]$states[0] -notin @('Full', '1')) { return $false }
-        }
+        if ($Effective -and -not (Test-RuleInForce $rule)) { return $false }
         $addresses = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
         $ports = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
         $interfaces = $rule | Get-NetFirewallInterfaceFilter -ErrorAction Stop
@@ -813,9 +827,7 @@ try {
                 }
             }
             foreach ($rule in $ownedActiveAfter) {
-                $statusProp = $rule.PSObject.Properties['EnforcementStatus']
-                $states = @(if ($null -ne $statusProp) { $statusProp.Value })
-                if ([string]$rule.Enabled -ne 'True' -or $states.Count -ne 1 -or [string]$states[0] -notin @('Full', '1')) {
+                if ([string]$rule.Enabled -ne 'True' -or -not (Test-RuleInForce $rule)) {
                     throw 'Verification after resuming the rules failed.'
                 }
             }

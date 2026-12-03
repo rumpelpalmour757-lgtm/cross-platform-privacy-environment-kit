@@ -425,6 +425,17 @@ try {
     $lan = Get-GroupState $LanDnsGroup
     Add-Check 'LAN DNS guard: Remove works from a folder other users can change (warning only) and leaves no rule' ($r.ExitCode -eq 0 -and (Get-JsonValue $r.Json @('Status')) -eq 'removed' -and $lan.Total -eq 0 -and $r.StdErr -match 'WARNING') "status $(Get-JsonValue $r.Json @('Status')); $($lan.Total) rules left"
 
+    # The plain Install arms the rules in one go and checks the effective policy before reporting success.
+    $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Install', '-IncludeAllPhysicalAdapters', '-LogDirectory', $LogDir)
+    $lan = Get-GroupState $LanDnsGroup
+    Add-Check 'LAN DNS guard: plain Install (armed at once) succeeds and verifies' ($r.ExitCode -eq 0 -and (Get-JsonValue $r.Json @('Status')) -eq 'installed' -and (Get-JsonValue $r.Json @('Verified')) -eq $true -and $lan.State -eq 'armed' -and $lan.Total -eq 4) "status $(Get-JsonValue $r.Json @('Status')), exit $($r.ExitCode); read back $($lan.Enabled)/$($lan.Total) enabled"
+    $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Suspend', '-LogDirectory', $LogDir)
+    $lan = Get-GroupState $LanDnsGroup
+    Add-Check 'LAN DNS guard: Suspend disables the 4 rules' ($r.ExitCode -eq 0 -and $lan.State -eq 'suspended') "status $(Get-JsonValue $r.Json @('Status')); read back $($lan.Enabled)/$($lan.Total) enabled"
+    $r = Invoke-Kit 'Manage-WindowsLanDnsGuard.ps1' @('-Action', 'Remove', '-LogDirectory', $LogDir)
+    $lan = Get-GroupState $LanDnsGroup
+    Add-Check 'LAN DNS guard: Remove leaves no rule' ($r.ExitCode -eq 0 -and (Get-JsonValue $r.Json @('Status')) -eq 'removed' -and $lan.Total -eq 0) "status $(Get-JsonValue $r.Json @('Status')); $($lan.Total) rules left"
+
     # ---------------------------------------------------------------------------------------------
     Write-Section 'Kill switch: Preview and refusals (network untouched)'
     $dhcpEnabled = @(Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -in @($physical | ForEach-Object { $_.Name }) -and [string]$_.Dhcp -eq 'Enabled' }).Count -gt 0
