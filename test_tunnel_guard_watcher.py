@@ -798,6 +798,9 @@ class TunnelGuardWatcherSourceTests(unittest.TestCase):
     def test_docs_do_not_overstate_verification(self):
         for name in ("WINDOWS-KILL-SWITCH.md", "CHANGELOG.md", "docs/releases/v0.4.3.md"):
             with self.subTest(doc=name):
+                if name.startswith("docs/") and not (ROOT / name).exists():
+                    # The release archive leaves docs/ out; the repository run covers it.
+                    continue
                 text = (ROOT / name).read_text(encoding="utf-8")
                 self.assertNotIn("手工确认", text)
                 self.assertNotIn("只在 CI 的 Windows 任务里运行", text)
