@@ -1,12 +1,12 @@
 # 跨端代理环境优化与实测边界对照指南
 
-本指南将原创综合报告 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) 中的跨端网络边界与独立四层实测观察，逐一映射为 `v0.4.4` 工具包中可落地、可校验、可回滚的防护配置。
+本指南将原创综合报告 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) 中的跨端网络边界与独立四层实测观察，逐一映射为 `v0.4.5` 工具包中可落地、可校验、可回滚的防护配置。
 
 > 阅读与交互入口：完整干净版 Markdown 报告见 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)；也可以直接双击打开零依赖离线交互工作台 [docs/index.html](docs/index.html) 浏览可视化对比与实时生成配置。
 
 ## 一、核心发现到工具包能力的逐项映射
 
-| 研究报告观察点 | 潜在风险 | 工具包 v0.4.4 落地工具与规则 |
+| 研究报告观察点 | 潜在风险 | 工具包 v0.4.5 落地工具与规则 |
 | --- | --- | --- |
 | **核心与外围生态分裂出口**<br>遥测、风控、验证、支付、客服、Artifact 预览 CDN 与核验流量跨越 30 个条目（含 `datadoghq-browser-agent.com`、`hexagon-analytics.com`、`segment.com`、`statsigapi.net`、`claude.site`、`cdnjs.cloudflare.com`、`cdn.jsdelivr.net`）与官方 IPv4 网段 `160.79.104.0/21`（AS399358） | 仅将主域名走代理时，Sentry / Datadog RUM / Sift / Segment / Statsig / GrowthBook / Artifact CDN / Stripe / hCaptcha / Persona 等请求可能走直连或境内 DNS，形成双出口分裂 | 使用 [routing-claude-ecosystem.json](routing-claude-ecosystem.json)（分流模式）或 [routing-claude-global.json](routing-claude-global.json)（全局模式，配断网开关）；也可用 `build_routing.py generate ... --claude-ecosystem` 生成并校验；远程 DoH 域名清单见 [claude-doh-domains.txt](claude-doh-domains.txt)。副作用：30 项里包含 `cdnjs`、`jsdelivr`、`recaptcha.net`、`stripe.com`、`sentry.io` 等大量网站共用的域名，分流模式下其他网站加载这些资源也会走代理 |
 | **Anthropic IPv6 引发 502**<br>`2607:6bc0::/48`、`2607:6bc0:11::/48` 在单 IPv4 出口节点上高频返回 502；UDP/443（QUIC）易出现非预期传输路径 | 会话频繁中断、重试或触发异常连接模式 | 上述两套路由模板（含分流版与全局版）均在顶部全局阻断经过代理客户端的所有应用 `udp/443`（HTTP/3），迫使连接回退 TCP/443，同时阻断 `2607:6bc0::/48`、`2607:6bc0:11::/48` |

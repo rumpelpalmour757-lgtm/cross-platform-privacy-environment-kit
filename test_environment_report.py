@@ -283,7 +283,7 @@ class ReportTests(unittest.TestCase):
     def test_render_html_report_is_offline_printable_and_escapes_html(self):
         payload = {
             "schemaVersion": 2,
-            "kitVersion": "0.4.4",
+            "kitVersion": "0.4.5",
             "generatedAtUtc": "2026-11-23T14:30:00Z",
             "platform": "Windows",
             "network": {"status": "unavailable", "reason": "<script>alert(1)</script>"},
