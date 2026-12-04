@@ -1,6 +1,6 @@
 # 版本记录
 
-## v0.4.5（未发布）— 守护不再自己放开断网开关、退出恢复、解锁不受目录检查阻拦
+## v0.4.5 — 守护不再自己放开断网开关、退出恢复、解锁不受目录检查阻拦
 
 这一段的改动有两层验证。桩测试：CI 的 ubuntu 任务用 PowerShell 7、windows 任务用 Windows PowerShell 5.1 运行，不碰防火墙。实跑：新增的 `windows-live.yml` 在 GitHub 的 Windows Server 2025 云主机（build 26100.33828） 上对真实防火墙跑安装、`Status`、拦截核对、挂起、恢复、守护与卸载，Windows PowerShell 5.1 和 PowerShell 7 各一遍，各 60 项检查通过。**Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证**，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 的“在 Windows 云主机上实跑过什么”。
 

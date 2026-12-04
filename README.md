@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.4"><img alt="版本 v0.4.4" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.5"><img alt="版本 v0.4.5" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -35,7 +35,7 @@
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.4/cross-platform-privacy-environment-kit-v0.4.4.zip"><img alt="下载发布包（v0.4.4）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.5/cross-platform-privacy-environment-kit-v0.4.5.zip"><img alt="下载发布包（v0.4.5）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-本页顶部的下载按钮对应 `v0.4.4` 发布包，已包含任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
+本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
 
 下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
 

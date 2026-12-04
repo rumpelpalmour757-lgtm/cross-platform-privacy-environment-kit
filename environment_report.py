@@ -18,7 +18,7 @@ from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
 ROOT = Path(__file__).resolve().parent
-KIT_VERSION = "0.4.4"
+KIT_VERSION = "0.4.5"
 
 STATUS_META = {
     "pass": ("已通过", "pass"),
