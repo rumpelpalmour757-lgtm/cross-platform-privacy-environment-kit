@@ -160,11 +160,42 @@ function New-PlanRule {
     }
 }
 
+function Get-AdaptersWithoutIpInterface {
+    # Names of the given adapters that are up but have no IP interface: a member of a NIC team or
+    # of a network bridge, an adapter bound to a Hyper-V external switch, or the SR-IOV virtual
+    # function behind a Hyper-V adapter (accelerated networking in a cloud virtual machine).
+    # Windows Firewall cannot bind a rule to such an adapter (New-NetFirewallRule fails with
+    # "The specified interface was not found on the system"), and its traffic leaves through the
+    # team, bridge or virtual adapter that holds the IP addresses instead.
+    # Adapters that are not up are never listed, and neither is anything when the IP interfaces
+    # cannot be read: in both cases the adapter is handled as before.
+    param([object[]]$Adapters)
+    $known = @()
+    try {
+        $known = @(Get-NetIPInterface -ErrorAction Stop | ForEach-Object { [string]$_.InterfaceAlias } | Where-Object { $_ })
+    } catch {
+        return @()
+    }
+    if ($known.Count -eq 0) { return @() }
+    @($Adapters | Where-Object { $null -ne $_ -and [string]$_.Status -eq 'Up' -and ([string]$_.Name) -notin $known } |
+        ForEach-Object { [string]$_.Name })
+}
+
+$NoIpInterfaceHelp = 'It is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it; its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses.'
+
 function New-RulePlan {
     $candidateAliases = @()
     if ($IncludeAllPhysicalAdapters) {
-        $detected = @(Get-NetAdapter -Physical -IncludeHidden -ErrorAction Stop | ForEach-Object { [string]$_.Name })
+        $physicalAdapters = @(Get-NetAdapter -Physical -IncludeHidden -ErrorAction Stop)
+        $skipped = @(Get-AdaptersWithoutIpInterface $physicalAdapters)
+        $detected = @($physicalAdapters | ForEach-Object { [string]$_.Name } | Where-Object { $_ -notin $skipped })
         $candidateAliases += $detected
+        if ($skipped.Count) {
+            [Console]::Error.WriteLine("NOTE: -IncludeAllPhysicalAdapters leaves out $($skipped.Count) adapter(s): $($skipped -join ', '). Each is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it. Its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses; if that one is not a physical adapter, these rules do not cover it (see Prerequisites.ActiveVirtualNonTunnelAdapters in Status).")
+            if (-not $detected.Count -and -not $InterfaceAlias) {
+                throw 'No physical adapter with an IP interface was found, so there is nothing these rules can be bound to.'
+            }
+        }
     }
     if ($InterfaceAlias) {
         foreach ($item in $InterfaceAlias) {
@@ -313,23 +344,42 @@ function Get-SharedWriteGrant {
 }
 
 function Assert-SafeElevatedScriptPath {
+    # Install and Resume refuse to run elevated from a folder that other local users could change,
+    # or that is redirected (a OneDrive folder, a junction). Remove and Suspend only warn and carry
+    # on: they only switch off or delete rules this kit created, and if the script had been altered
+    # this check would be gone too, so refusing them would protect nothing and only keep the network
+    # blocked (for example with the kit unpacked to a new folder under C:\ or on a OneDrive desktop).
+    param([switch]$WarnOnly)
     if (-not $PSCommandPath) { return }
-    $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
-    $attr = [IO.File]::GetAttributes($PSCommandPath)
-    if (($attr -band [IO.FileAttributes]::ReparsePoint) -or ($attr -band [IO.FileAttributes]::Directory)) {
-        throw 'Manage-WindowsKillSwitch.ps1 must be a regular local file without links.'
-    }
-    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
-    if ($drive.DriveFormat -notin @('NTFS', 'ReFS')) { return }
-
-    # Reject script execution as Administrator from directories writable by shared unprivileged SIDs.
-    foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
-        $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
-        $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
-            throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
+    $problem = $null
+    try {
+        $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
+        $attr = [IO.File]::GetAttributes($PSCommandPath)
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -or ($attr -band [IO.FileAttributes]::Directory)) {
+            throw 'Manage-WindowsKillSwitch.ps1 must be a regular local file without links.'
         }
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
+        if ($drive.DriveFormat -in @('NTFS', 'ReFS')) {
+            # Reject script execution as Administrator from directories writable by shared unprivileged SIDs.
+            foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
+                $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
+                $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
+                    throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
+                }
+            }
+        }
+    } catch {
+        $problem = $_.Exception.Message
     }
+    if ($null -eq $problem) { return }
+    if ($WarnOnly) {
+        [Console]::Error.WriteLine("WARNING: $problem")
+        [Console]::Error.WriteLine("WARNING: $Action continues anyway, because it only switches off or deletes rules this kit created. Move the kit to a private folder before the next Install or Resume.")
+        return
+    }
+    $undo = "To switch the rules off without this script, run in an elevated PowerShell: Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { `$_.Group -ceq '$Group' -and `$_.Description -ceq '$Owner' } | ForEach-Object { Disable-NetFirewallRule -PolicyStore PersistentStore -Name `$_.Name } (or use -Action Suspend or -Action Remove, which only warn about the folder). See the manual undo section of WINDOWS-KILL-SWITCH.md."
+    throw "$problem $undo"
 }
 
 function Set-PrivateFileAcl {
@@ -487,8 +537,14 @@ function Get-GuardPrerequisites {
             throw "The selected physical adapter could not be identified: $alias"
         }
     }
+    $withoutIpInterface = @(Get-AdaptersWithoutIpInterface $physical)
+    foreach ($alias in $Plan.InterfaceAliases) {
+        if ($alias -in $withoutIpInterface) {
+            throw "The selected adapter cannot be used: $alias. $NoIpInterfaceHelp Leave it out of -InterfaceAlias (-IncludeAllPhysicalAdapters skips it)."
+        }
+    }
     $otherActivePhysical = @($physical | Where-Object {
-        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases
+        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases -and $_.Name -notin $withoutIpInterface
     } | ForEach-Object { $_.Name })
 
     $virtualBridges = @($allAdapters | Where-Object {
@@ -504,6 +560,7 @@ function Get-GuardPrerequisites {
         OtherActivePhysicalAdapters = $otherActivePhysical
         ActiveVirtualNonTunnelAdapters = $virtualBridges
         AllActivePhysicalCovered = ($otherActivePhysical.Count -eq 0)
+        PhysicalAdaptersWithoutIpInterface = $withoutIpInterface
     }
 }
 
@@ -544,6 +601,26 @@ function Write-GuardLog {
         if ($Action -notin @('Remove', 'Suspend')) { throw }
         $script:logPath = $null
         [Console]::Error.WriteLine("WARNING: $Action continues with an incomplete log: $($_.Exception.Message)")
+    }
+}
+
+function Clear-WatcherSuspensionRecord {
+    # Watch-WindowsTunnelGuard.ps1 leaves CPPEK-TunnelGuard-KillSwitchSuspended.json in its
+    # -LogDirectory while it holds the kill switch suspended, and a later watcher run re-arms (or
+    # takes over) a suspension whose record it finds stale. A deliberate Suspend or Resume here
+    # supersedes that record, so it is deleted from this script's -LogDirectory (the same default,
+    # %LOCALAPPDATA%); otherwise a later watcher run could undo this manual Suspend. File.Delete
+    # removes a link in its place, not the link's target. Failure only prints a warning.
+    try {
+        if ([string]::IsNullOrWhiteSpace($LogDirectory)) { return }
+        $recordPath = Join-Path $LogDirectory 'CPPEK-TunnelGuard-KillSwitchSuspended.json'
+        if ([IO.File]::Exists($recordPath)) {
+            [IO.File]::Delete($recordPath)
+            Write-GuardLog 'watcher-suspension-record-cleared' @{}
+            [Console]::Error.WriteLine("Removed the Watch-WindowsTunnelGuard suspension record; a later watcher run will not undo this $Action.")
+        }
+    } catch {
+        [Console]::Error.WriteLine("WARNING: Could not remove the Watch-WindowsTunnelGuard suspension record ($($_.Exception.Message)). A later SyncOnce or Watch run may re-arm or take over the kill switch.")
     }
 }
 
@@ -659,7 +736,7 @@ if ($Action -eq 'Status') {
 
 $operatorSid = Assert-Elevated
 
-Assert-SafeElevatedScriptPath
+Assert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend'))
 $plan = if ($Action -eq 'Install') { New-RulePlan } else { $null }
 
 $logPath = $null
@@ -743,6 +820,7 @@ try {
         }
         $ownedAfter = @($persistedAfter | Where-Object { Test-OwnedRule $_ })
         $guardState = Get-GuardStateFromRules $ownedAfter
+        Clear-WatcherSuspensionRecord
         $remainingEnabled = @($persistedAfter + $activeAfter | Where-Object {
             -not (Test-OwnedRule $_) -and [string]$_.Enabled -eq 'True'
         } | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
@@ -823,6 +901,7 @@ try {
             if ($persistedAfter.Count -ne $ownedPersisted.Count -or $activeAfter.Count -ne $ownedPersisted.Count -or $unarmed.Count) {
                 throw 'Verification after resuming firewall rules failed.'
             }
+            Clear-WatcherSuspensionRecord
             $statusName = if ($toEnable.Count) { 'resumed' } else { 'already-armed' }
             Write-GuardLog $statusName @{ ResumedCount = $toEnable.Count; OwnedRuleCount = $ownedPersisted.Count }
             [pscustomobject][ordered]@{

@@ -186,22 +186,41 @@ function Get-SharedWriteGrant {
 }
 
 function Assert-SafeElevatedScriptPath {
+    # Install and Resume refuse to run elevated from a folder that other local users could change,
+    # or that is redirected (a OneDrive folder, a junction). Remove and Suspend only warn and carry
+    # on: they only switch off or delete rules this kit created, and if the script had been altered
+    # this check would be gone too, so refusing them would protect nothing and only keep the network
+    # blocked (for example with the kit unpacked to a new folder under C:\ or on a OneDrive desktop).
+    param([switch]$WarnOnly)
     if (-not $PSCommandPath) { return }
-    $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
-    $attr = [IO.File]::GetAttributes($PSCommandPath)
-    if (($attr -band [IO.FileAttributes]::ReparsePoint) -or ($attr -band [IO.FileAttributes]::Directory)) {
-        throw 'Manage-WindowsLanDnsGuard.ps1 must be a regular local file without links.'
-    }
-    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
-    if ($drive.DriveFormat -notin @('NTFS', 'ReFS')) { return }
-
-    foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
-        $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
-        $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
-            throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
+    $problem = $null
+    try {
+        $scriptDir = Assert-UnlinkedLocalDirectory -Path (Split-Path -Parent $PSCommandPath) -Label 'Script directory'
+        $attr = [IO.File]::GetAttributes($PSCommandPath)
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -or ($attr -band [IO.FileAttributes]::Directory)) {
+            throw 'Manage-WindowsLanDnsGuard.ps1 must be a regular local file without links.'
         }
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scriptDir))
+        if ($drive.DriveFormat -in @('NTFS', 'ReFS')) {
+            foreach ($itemPath in @($scriptDir, $PSCommandPath)) {
+                $acl = Get-Acl -LiteralPath $itemPath -ErrorAction Stop
+                $entries = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                foreach ($grant in @(Get-SharedWriteGrant -Rule $entries)) {
+                    throw "$($grant.Group) can change '$itemPath'. Move the kit to a folder only administrators and your own account can change before running elevated."
+                }
+            }
+        }
+    } catch {
+        $problem = $_.Exception.Message
     }
+    if ($null -eq $problem) { return }
+    if ($WarnOnly) {
+        [Console]::Error.WriteLine("WARNING: $problem")
+        [Console]::Error.WriteLine("WARNING: $Action continues anyway, because it only switches off or deletes rules this kit created. Move the kit to a private folder before the next Install or Resume.")
+        return
+    }
+    $undo = "To switch the rules off without this script, run in an elevated PowerShell: Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { `$_.Group -ceq '$Group' -and `$_.Description -ceq '$Owner' } | ForEach-Object { Disable-NetFirewallRule -PolicyStore PersistentStore -Name `$_.Name } (or use -Action Suspend or -Action Remove, which only warn about the folder). See the manual undo section of WINDOWS-KILL-SWITCH.md."
+    throw "$problem $undo"
 }
 
 function Set-PrivateFileAcl {
@@ -282,6 +301,25 @@ function Test-Any {
     @($Value | Where-Object { $_ -and [string]$_ -ne 'Any' }).Count -eq 0
 }
 
+function Test-RuleInForce {
+    # Windows reports how a rule of the effective policy is applied as a list (EnforcementStatus).
+    # For a rule that is in force the list holds Enforced, and also ProfileInactive when one of the
+    # rule's profiles is not the active one: a rule for all three profiles reads
+    # "ProfileInactive, Enforced" on a computer whose network uses one profile (seen on Windows
+    # Server 2025, build 26100). Any other entry (an interface that could not be resolved, the
+    # firewall switched off in the profile, local rules disallowed by policy, ...) means the rule
+    # is not in force as written. Full and 1 are the name and number of Enforced in the CIM class,
+    # InactiveProfile and 5 those of ProfileInactive.
+    param($Rule)
+    $property = $Rule.PSObject.Properties['EnforcementStatus']
+    if ($null -eq $property) { return $false }
+    $states = @($property.Value | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $inForce = @('Enforced', 'Full', '1')
+    $harmless = @('ProfileInactive', 'InactiveProfile', '5')
+    if (@($states | Where-Object { $_ -in $inForce }).Count -eq 0) { return $false }
+    @($states | Where-Object { $_ -notin $inForce -and $_ -notin $harmless }).Count -eq 0
+}
+
 function Test-RulesMatch {
     param($Actual, $Plan, [bool]$Enabled, [switch]$Effective)
     if (@($Actual).Count -ne @($Plan.Rules).Count) { return $false }
@@ -294,12 +332,7 @@ function Test-RulesMatch {
             [string]$rule.Enabled -ne [string]$Enabled) {
             return $false
         }
-        if ($Effective) {
-            $status = $rule.PSObject.Properties['EnforcementStatus']
-            if ($null -eq $status) { return $false }
-            $states = @($status.Value)
-            if ($states.Count -ne 1 -or [string]$states[0] -notin @('Full', '1')) { return $false }
-        }
+        if ($Effective -and -not (Test-RuleInForce $rule)) { return $false }
         $addresses = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
         $ports = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
         $interfaces = $rule | Get-NetFirewallInterfaceFilter -ErrorAction Stop
@@ -332,6 +365,29 @@ function Test-RulesMatch {
     $true
 }
 
+function Get-AdaptersWithoutIpInterface {
+    # Names of the given adapters that are up but have no IP interface: a member of a NIC team or
+    # of a network bridge, an adapter bound to a Hyper-V external switch, or the SR-IOV virtual
+    # function behind a Hyper-V adapter (accelerated networking in a cloud virtual machine).
+    # Windows Firewall cannot bind a rule to such an adapter (New-NetFirewallRule fails with
+    # "The specified interface was not found on the system"), and its traffic leaves through the
+    # team, bridge or virtual adapter that holds the IP addresses instead.
+    # Adapters that are not up are never listed, and neither is anything when the IP interfaces
+    # cannot be read: in both cases the adapter is handled as before.
+    param([object[]]$Adapters)
+    $known = @()
+    try {
+        $known = @(Get-NetIPInterface -ErrorAction Stop | ForEach-Object { [string]$_.InterfaceAlias } | Where-Object { $_ })
+    } catch {
+        return @()
+    }
+    if ($known.Count -eq 0) { return @() }
+    @($Adapters | Where-Object { $null -ne $_ -and [string]$_.Status -eq 'Up' -and ([string]$_.Name) -notin $known } |
+        ForEach-Object { [string]$_.Name })
+}
+
+$NoIpInterfaceHelp = 'It is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it; its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses.'
+
 function Get-GuardPrerequisites {
     param($Plan)
     $windowsServices = @(Get-Service -Name BFE, MpsSvc -ErrorAction Stop)
@@ -361,14 +417,21 @@ function Get-GuardPrerequisites {
             throw "The selected physical adapter could not be identified: $alias"
         }
     }
+    $withoutIpInterface = @(Get-AdaptersWithoutIpInterface $physical)
+    foreach ($alias in $Plan.InterfaceAliases) {
+        if ($alias -in $withoutIpInterface) {
+            throw "The selected adapter cannot be used: $alias. $NoIpInterfaceHelp Leave it out of -InterfaceAlias (-IncludeAllPhysicalAdapters skips it)."
+        }
+    }
     $otherActivePhysical = @($physical | Where-Object {
-        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases
+        $_.Status -eq 'Up' -and $_.Name -notin $Plan.InterfaceAliases -and $_.Name -notin $withoutIpInterface
     } | ForEach-Object { $_.Name })
     [pscustomobject]@{
         Profiles                    = @($profiles.Name)
         PhysicalAdapterCount        = @($Plan.InterfaceAliases).Count
         OtherActivePhysicalAdapters = $otherActivePhysical
         AllActivePhysicalCovered    = ($otherActivePhysical.Count -eq 0)
+        PhysicalAdaptersWithoutIpInterface = $withoutIpInterface
     }
 }
 
@@ -463,11 +526,18 @@ function Resolve-TargetAliases {
         if ($InterfaceAlias -and $InterfaceAlias.Count -gt 0) {
             throw 'Use either -InterfaceAlias or -IncludeAllPhysicalAdapters, not both.'
         }
-        $discovered = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop |
-            Where-Object { $_.HardwareInterface -eq $true } |
-            ForEach-Object { [string]$_.Name })
-        if ($discovered.Count -eq 0) {
+        $physicalAdapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop |
+            Where-Object { $_.HardwareInterface -eq $true })
+        if ($physicalAdapters.Count -eq 0) {
             throw 'No physical network adapters were detected on this host.'
+        }
+        $skipped = @(Get-AdaptersWithoutIpInterface $physicalAdapters)
+        $discovered = @($physicalAdapters | ForEach-Object { [string]$_.Name } | Where-Object { $_ -notin $skipped })
+        if ($skipped.Count) {
+            [Console]::Error.WriteLine("NOTE: -IncludeAllPhysicalAdapters leaves out $($skipped.Count) adapter(s): $($skipped -join ', '). Each is up but has no IP interface (a NIC team or bridge member, an adapter bound to a Hyper-V switch, or an SR-IOV virtual function), so Windows Firewall cannot bind rules to it. Its traffic leaves through the team, bridge or virtual adapter that holds the IP addresses; if that one is not a physical adapter, these rules do not cover it.")
+            if ($discovered.Count -eq 0) {
+                throw 'No physical adapter with an IP interface was found, so there is nothing these rules can be bound to.'
+            }
         }
         return ,$discovered
     }
@@ -519,6 +589,7 @@ if ($Action -eq 'Status') {
         EffectiveBlockVerified   = $false
         MatchedPlan              = $matched
         AllActivePhysicalCovered = if ($null -ne $prereq) { $prereq.AllActivePhysicalCovered } else { $null }
+        PhysicalAdaptersWithoutIpInterface = @(if ($null -ne $prereq) { $prereq.PhysicalAdaptersWithoutIpInterface })
     } | ConvertTo-Json -Depth 5
     # Like the kill switch: exit code 2 when a plan was given and the rules do not match it.
     if ($matched -eq $false) { exit 2 }
@@ -526,7 +597,7 @@ if ($Action -eq 'Status') {
 }
 
 $operatorSid = Assert-Elevated
-Assert-SafeElevatedScriptPath
+Assert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend'))
 
 # Install and Resume need private logs. Remove and Suspend carry on without one, so a broken
 # log location cannot keep the rules locked in place.
@@ -756,9 +827,7 @@ try {
                 }
             }
             foreach ($rule in $ownedActiveAfter) {
-                $statusProp = $rule.PSObject.Properties['EnforcementStatus']
-                $states = @(if ($null -ne $statusProp) { $statusProp.Value })
-                if ([string]$rule.Enabled -ne 'True' -or $states.Count -ne 1 -or [string]$states[0] -notin @('Full', '1')) {
+                if ([string]$rule.Enabled -ne 'True' -or -not (Test-RuleInForce $rule)) {
                     throw 'Verification after resuming the rules failed.'
                 }
             }

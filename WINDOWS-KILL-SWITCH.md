@@ -4,7 +4,7 @@
 
 > **安全加固说明**：
 > - `Manage-WindowsKillSwitch.ps1` 现已完全采用原生 PowerShell 计算规则，**不再在管理员权限下调用外部 `py.exe` 或外部 Python 脚本**。本修订中的两个管理脚本检查普通共享用户组是否获准写入、删除、修改权限或取得所有权。只读、执行和同步权限可以通过这一项；目录若另有可写授权，仍会被拒。可将工具包解压到受保护的个人目录或 `C:\Program Files` 下权限合适的子目录。不要放在公共可写分区的根目录，也不要放在被 OneDrive 接管的“桌面”“文档”里（上级目录带重解析点属性时可能报 `Script directory must be a real directory without redirected parents.`）。请放在 NTFS 盘上：在 FAT32、exFAT（常见于 U 盘）上脚本不检查目录权限，任何本机用户都能改这些脚本。
-> - 默认要求覆盖**所有当前处于连接（Up）状态的物理网卡**（推荐直接使用 `-IncludeAllPhysicalAdapters` 把机器上所有有线/无线物理网卡一次全部纳入），防止漏掉第二张活动网卡。新增 USB 共享网络或扩展坞网卡后，要先 `-Action Remove` 再用新参数 `-Action Install`，见下文[更新保护范围](#更新保护范围新网卡新上游)。
+> - 默认要求覆盖**所有当前处于连接（Up）状态的物理网卡**（推荐直接使用 `-IncludeAllPhysicalAdapters` 把机器上所有有线/无线物理网卡一次全部纳入），防止漏掉第二张活动网卡。处于连接状态却没有 IP 接口的物理网卡（网卡组合或网桥的成员、绑在 Hyper-V 外部虚拟交换机上的网卡、云主机里 Hyper-V 网卡背后的 SR-IOV 虚拟功能网卡）会被自动跳过并在窗口里提示：Windows 防火墙没法把规则绑到这种网卡上，它的流量从持有 IP 地址的那张网卡出去，见[已知问题](#已知问题与版本修复记录)第 10 条。新增 USB 共享网络或扩展坞网卡后，要先 `-Action Remove` 再用新参数 `-Action Install`，见下文[更新保护范围](#更新保护范围新网卡新上游)。
 > - **虚拟网卡选不进保护范围，不保证覆盖。** `-IncludeAllPhysicalAdapters` 只取物理网卡；用 `-InterfaceAlias` 指定虚拟网卡（例如 Hyper-V 虚拟交换机的 `vEthernet` 网卡）会报 `The selected physical adapter could not be identified`。处于连接状态的非隧道虚拟网卡会列在 `Install`、`Status` 输出的 `Prerequisites.ActiveVirtualNonTunnelAdapters` 里，但脚本不发警告，`ConfigurationMatched` 照样是 `true`，这一项不为空时不要当作已受保护。建了 Hyper-V 外部虚拟交换机以后主机流量会改从 `vEthernet` 网卡出去，这时只绑物理网卡名的规则还拦不拦得住，没有实测；WSL2、虚拟机 NAT、移动热点共享这类由主机转发的流量是否经过这些规则，也没有实测。
 > - 对例外 IP（上游地址与可选 DHCP 地址）已同步封堵 ICMPv4、IGMP、IP-in-IP、IPv6-in-IPv4（6to4/ISATAP）、GRE、ESP、AH 与 SCTP 这 8 种协议；其余协议号发往这些地址的流量没有封。
 > - 安装日志 `CPPEK-KillSwitch-*.jsonl`（默认写在 `%LOCALAPPDATA%`）自动设置私有 NTFS 权限，并**已脱敏移除真实代理上游 IP、内网网关 IP 与网卡名**。`Install`、`Status` 在窗口里打印的结果**没有脱敏**：含网卡名、日志的完整路径（路径里有 Windows 用户名）和开机时间，贴到公开的问题反馈前请自己遮掉。
@@ -112,7 +112,7 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 | --- | --- | --- |
 | `-Action` | 两个都有 | `Preview`、`Install`、`Status`、`Suspend`、`Resume`、`Remove` |
 | `-InterfaceAlias` | 两个都有 | 指定物理网卡名，可以给多个 |
-| `-IncludeAllPhysicalAdapters` | 两个都有 | 自动纳入全部物理网卡。断网开关可以和 `-InterfaceAlias` 一起给（两者合并）；LAN DNS Guard 两个一起给会报错 |
+| `-IncludeAllPhysicalAdapters` | 两个都有 | 自动纳入全部物理网卡（处于连接状态却没有 IP 接口的除外，见已知问题第 10 条）。断网开关可以和 `-InterfaceAlias` 一起给（两者合并）；LAN DNS Guard 两个一起给会报错 |
 | `-AllowUncoveredPhysicalAdapters` | 两个都有 | 允许有处于连接状态的物理网卡不在保护范围内。带上以后，没覆盖的网卡**不受保护**，`Status` 的 `ConfigurationMatched`（断网开关）或 `MatchedPlan`（LAN DNS Guard）照样可能是 `true`；要看 `AllActivePhysicalCovered`（断网开关在 `Prerequisites` 下面）才知道有网卡没覆盖 |
 | `-UpstreamAddress`、`-UpstreamPort`、`-UpstreamProtocol` | 断网开关 | 上游的字面 IPv4、端口、`TCP` 或 `UDP`（默认 `TCP`） |
 | `-DhcpServer` | 断网开关 | DHCP 服务器的 RFC 1918 私网 IPv4，可以给多个 |
@@ -141,7 +141,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 - 没检测到 TUN 默认路由时，`normal`、`upstream-unreachable` 默认拒绝发包；`-AllowDirectWithoutTun` 跳过这项检查，等于有意用真实 IP 直连，只在明白后果时用。
 - TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`，见[已知问题与版本修复记录](#已知问题与版本修复记录)第 4 条。
 - 怎么读结果：每个探测的 `Verdict` 是 `observed`（符合预期）、`not-observed`（期望能连上却没连上）、`unexpected-connectivity`（期望断开却连上了，可能回落了直连）或 `inconclusive`。总的 `ObservationsMatchStage` 为 `true` 才算这一阶段符合预期。
-- 断网开关正常工作时，`tun-down`、`client-down` 常见的结果是 `inconclusive`、`Observation` 为 `name-resolution-failed`（curl 退出码 6）：断网开关把物理网卡上发往任何地址的 53 端口也拦了，系统解析不了探测站点的域名，这次没测到连接这一层。想测到连接层，先在隧道正常时跑一次 `normal`，让域名进系统 DNS 缓存（输出里的 `DnsCachedBeforeProbe` 会是 `true`），再马上做断线阶段；缓存过期后又会回到 `inconclusive`。
+- 断网开关正常工作时，`tun-down`、`client-down` 常见的结果是 `inconclusive`、`Observation` 为 `name-resolution-failed`（curl 退出码 6）：断网开关把物理网卡上发往任何地址的 53 端口也拦了，系统解析不了探测站点的域名，这次没测到连接这一层。想测到连接层，先在隧道正常时跑一次 `normal`，让域名进系统 DNS 缓存（输出里的 `DnsCachedBeforeProbe` 会是 `true`），再马上做断线阶段；缓存过期后又会回到 `inconclusive`。`DnsCachedBeforeProbe` 靠 `Get-DnsClientCache` 读取，非管理员窗口里 `Get-DnsClientCache` 返回 0 行，这一项会一直是 `false`；要看它，请在管理员 PowerShell 里运行 `Test-ProxyState.ps1`。
 
 ## 实机验收与 5157 阻断事件关联
 
@@ -277,7 +277,7 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action SyncOnce -PortalPreset global
   ```
 
-- **持续自适应守护（管理员 PowerShell）**：切换 Wi-Fi / 上游签名立即先挂起 53 端口阻断并给出 `-GraceSeconds`（默认 `15` 秒）宽限期，让物理网卡 DHCP 与 NCSI 完成探测再重新武装；启用 `-PortalPreset`（`global` 探测 `cp.cloudflare.com` / `connectivitycheck.gstatic.com`，`cn` 探测 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com`，或自定义 `-PortalProbeUrl http://...`）时，可在 `CaptivePortal` / `Blocked` 下自动挂起规则，并在已连通后的巡检中连续两次确认被认证页劫持（忽略单次偶发或 `000` 超时）才退避放行；默认退出守护时会自动挂起 `CPPEK-LanDnsGuard-v1`，避免停掉脚本后留下孤立静态封锁（需保留状态才加 `-KeepStateOnExit`）。
+- **持续自适应守护（管理员 PowerShell）**：切换 Wi-Fi / 上游签名立即先挂起 53 端口阻断并给出 `-GraceSeconds`（默认 `15` 秒）宽限期，让物理网卡 DHCP 与 NCSI 完成探测再重新武装；启用 `-PortalPreset`（`global` 探测 `cp.cloudflare.com` / `connectivitycheck.gstatic.com`，`cn` 探测 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com`，或自定义 `-PortalProbeUrl http://...`）时，只有探测拿到 `200` 或跳转（`301`/`302`/`303`/`307`/`308`）而不是 `204`，才算认证页（`PortalStatus = Portal`）并挂起规则；探测全部失败（`000`：超时、被拦、解析失败，或系统里没有 `curl.exe`）记为 `Unknown`，**不挂起任何规则**——断网开关已武装、隧道还没起来时，探测本来就会被断网开关拦下。已连通后的巡检要连续两次确认被认证页劫持才退避放行。每次认证页挂起最长 `-PortalSuspendMaxSeconds`（默认 `300` 秒，可设 `30`–`3600`）。到时不再按认证页处理，改按隧道状态决定：带 `-ManageKillSwitch` 时断网开关重新武装；`CPPEK-LanDnsGuard-v1` 要等隧道起来、过了宽限期才武装，隧道没起来时仍是挂起。之后守护在看到另一个网络之前，不再把这个网络当作认证页（中途短暂断网、暂停后回到同一网络都不算换网）。这个时限只在 `Watch` 里有：`SyncOnce` 跑一次就退出，没法到时收回，所以 `SyncOnce` 遇到认证页**不挂起断网开关**（只挂起 `CPPEK-LanDnsGuard-v1`，下一次运行再按当时情况决定），用 `SyncOnce` 登录认证页请用下文的暂停标记。带 `-ManageKillSwitch` 时，断网开关武装期间探测发不出去，守护看不到认证页，也就不会自动放开断网开关；要登录认证页，用下文的暂停标记。守护运行时不要用 `Manage-WindowsKillSwitch.ps1 -Action Suspend`：带 `-ManageKillSwitch` 的守护每次检查只要判断应当武装，就会重新启用断网开关，不管是谁关掉的，几秒内手工挂起就会被撤回；要用 `-Action Suspend`，先停掉守护。默认退出守护时会自动挂起 `CPPEK-LanDnsGuard-v1`（需保留状态才加 `-KeepStateOnExit`）。
 
   ```powershell
   # 通用/海外网络环境：
@@ -287,7 +287,8 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Watch -PortalPreset cn -ManageKillSwitch
   ```
 
-- **带自动过期时间（TTL）的暂停标记**：传入 `-PauseFilePath "<本机私有路径>"` 时，写入 `{"expiresAt":"2026-12-02T12:05:00Z"}` 即可让脚本在暂停期内保持 `Paused`（挂起保护），并在过期时间到达后自动清理标记恢复运行，避免外部脚本中断把机器永久留在暂停态。
+- **带自动过期时间（TTL）的暂停标记**：传入 `-PauseFilePath "<本机私有路径>"` 时，写入 `{"expiresAt":"2026-12-02T12:05:00Z"}` 即可让脚本在暂停期内保持 `Paused`（挂起保护），并在过期时间到达后自动清理标记恢复运行，避免外部脚本中断把机器永久留在暂停态。`expiresAt` 不带时区（没有 `Z` 也没有 `+08:00` 这类偏移）时一律按 UTC 计，Windows PowerShell 5.1 和 PowerShell 7 结果相同；建议照示例写 `Z`。只有合法且已过期的标记会被删除（`Evaluate` 只读，不删除）。标记文件超过 64 KB、不是 JSON、没有 `expiresAt` 或时间解析不出来时，一律按已过期处理（保持武装）并打印警告，但**不删除**该文件：它可能是误填路径指到的用户文件，管理员进程删掉的文件不进回收站。
+- **守护退出与断网开关恢复**：带 `-ManageKillSwitch` 时，守护只在断网开关是它自己挂起的情况下，于退出时（`-MaxIterations` 跑完、`Ctrl+C`、连续 5 次检查出错）重新武装 `CPPEK-KillSwitch-v1`，不受 `-KeepStateOnExit` 影响；守护启动前就已挂起的，退出时不去武装。注意这只说退出：守护运行期间，只要检查结果是应当武装（例如隧道没起来），就会重新启用断网开关，启动前就已挂起的也一样，见上文。守护持有挂起期间会在 `-LogDirectory`（默认 `%LOCALAPPDATA%`）里写一个 `CPPEK-TunnelGuard-KillSwitchSuspended.json` 记录。直接关掉窗口、结束进程、断电或重启时，退出清理不一定来得及执行：下次运行 `SyncOnce` 或 `Watch`（用同一个 `-LogDirectory`）会发现这条记录（写它的进程已不在，或记录已过期），恢复断网开关并打印警告；带 `-ManageKillSwitch` 时改由新守护接管，按它自己的检查结果决定何时武装。`Evaluate` 输出里 `WatcherKillSwitchSuspension` 为 `stale` 就是这种情况。下次运行守护之前，可用 `Manage-WindowsKillSwitch.ps1 -Action Resume` 手工恢复。`Manage-WindowsKillSwitch.ps1` 的 `-Action Resume` 和 `-Action Suspend` 成功后会删掉它自己 `-LogDirectory`（默认同样是 `%LOCALAPPDATA%`）里的这条记录，免得之后的守护把手工挂起又撤回；守护用了别的 `-LogDirectory` 时，要给管理脚本传同一个目录。`SyncOnce -ManageKillSwitch` 在暂停标记有效期间挂起断网开关时，记录的过期时间就是标记的 `expiresAt`：到期之前，之后的 `SyncOnce`/`Watch` 不动它（`Evaluate` 显示 `held-until-pause-expires`）；到期之后，下一次 `SyncOnce`，或正在运行的 `Watch` 的下一次检查，会恢复断网开关。没有任何一次运行时，`SyncOnce` 挂起的断网开关会一直挂起到下一次运行。单次检查出错会记日志并继续，连续 5 次出错守护才退出并给出提示。
 
 ## 代理客户端 DNS 与无线网卡防闪断建议（Any-Wi-Fi）
 
@@ -297,7 +298,26 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 ## 已知问题与版本修复记录
 
-下面保留 v0.4.2 已知问题的原编号，标注 `v0.4.3` 与 `v0.4.4` 的修复结果，并补记第 7–8 条。CI 已用桩命令对管理脚本和守护脚本的 `Install`、`Suspend`、`Resume`、`Remove`、`Status`、`Watch` 做自动化回归测试，但不会改动 runner 的真实系统防火墙；真实主机上的流量阻断、认证页切换、断线与撤销仍须按上文受控实测。
+下面保留 v0.4.2 已知问题的原编号，标注 `v0.4.3`、`v0.4.4` 与未发布的 `v0.4.5` 的修复结果，并补记第 7–11 条。这里的“已修”指修改已经写进脚本、桩测试通过。`tests.yml` 里的桩测试不碰 runner 的防火墙；另有 `windows-live.yml` 在 GitHub 的 Windows Server 2025 云主机（build 26100.33828） 上对真实防火墙实跑，结果和验证不了的部分见下面一小节。Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为都没有实跑过，仍须按上文在自己的机器上受控实测。
+
+### 在 Windows 云主机上实跑过什么
+
+`.github/workflows/windows-live.yml` 在改动 `.ps1` 的 pull request 上运行，用 Windows PowerShell 5.1.26100 和 PowerShell 7.6.10 各跑一遍（各一台新的云主机），照本文的用法 `-NoProfile -ExecutionPolicy Bypass -File` 调用脚本。云主机是 Windows Server 2025 云主机（build 26100.33828），有线网卡、没有隧道、没有 Wi-Fi。上游用一个公网测试地址代替。两遍各 60 项检查全部通过，包括：
+
+- **断网开关**：`Preview`；不给 `-DhcpServer` 时 `Install` 被拒；`Install` 建成并启用 15 条规则，`Status` 为 `armed`、`ConfigurationMatched = true`；从防火墙读回 IPv6 规则，持久规则和有效规则里都是 `::/1` 与 `8000::/1`；武装后到另一个公网地址的 TCP 443 被拦、到上游地址的 443 仍能连、上游地址的 80 端口被拦、DNS 解析失败；`curl.exe` 固定源端口的探测失败，`Get-WindowsKillSwitchEvidence.ps1` 得到 `attributed-block-observed`（事件 5157 归到 `IPv4OtherAddresses` 规则）；`Suspend` 后连通恢复、`Status` 退出码 2；`Resume -RequireActiveTunnel` 在没有隧道时返回 `deferred-no-tunnel`；`Resume` 后重新拦截；`Remove` 删掉全部 15 条，持久规则和有效规则里都没有残留，连通和 DNS 恢复。
+- **目录检查**：从 `Authenticated Users` 可改的文件夹运行时，`Install`、`Resume` 被拒，`Suspend`、`Remove` 只打印警告并完成；放在 `C:\Program Files` 的子目录里运行正常。
+- **守护（带 `-ManageKillSwitch`，断网开关已武装、没有隧道）**：`Evaluate` 与 `SyncOnce -PortalPreset global` 的探测全部失败，`PortalStatus = Unknown`，断网开关保持武装；`Watch` 跑两次检查也保持武装。损坏的暂停标记（不是 JSON、没有 `expiresAt`、时间解析不出来、空文件）都按已过期处理，断网开关保持武装，文件不删。合法的暂停标记让 `SyncOnce` 挂起断网开关并写记录，到期前后面的 `SyncOnce` 不动它，到期后下一次 `SyncOnce` 重新武装并删掉标记和记录。`Watch` 因暂停标记挂起断网开关后正常退出（`-MaxIterations` 跑完）时重新武装；把正在挂起断网开关的守护进程直接结束掉以后，`Evaluate` 显示 `stale`，下一次 `SyncOnce` 恢复断网开关并删掉记录。
+- **LAN DNS Guard**：`Install -StartSuspended`、`.wfw` 备份、`Resume -RequireActiveTunnel`（没有隧道时延迟）、`Resume`、`Status`（`MatchedPlan = true`）、直接 `Install`、`Suspend`、`Remove`；没有隧道时守护的 `SyncOnce` 把它挂起。
+
+这台云主机上**验证不了**的：
+
+- Windows 10、Windows 11 客户端版（云主机是 Windows Server；第 7 条里拒绝 `::/0` 的是 Windows 11）。
+- Wi-Fi：切换网络、切网宽限期、`WLAN AutoConfig 4003`、真实认证页（`PortalStatus = Portal`、`-PortalSuspendMaxSeconds` 到时收回）。
+- 隧道在时的行为：`Resume -RequireActiveTunnel` 真正武装、守护的 `Settling` 与 `Armed` 状态、断网开关武装时流量从隧道出去。
+- 睡眠唤醒、带着规则重启、直接关窗口、对运行中的守护按 `Ctrl+C`。实跑看到的退出方式只有 `-MaxIterations` 跑完和进程被结束后由下一次运行兜底。
+- `Test-ProxyState.ps1` 的断线演练：脚本要求普通用户运行，云主机的账户是提升后的管理员，脚本拒绝执行。拦截是用直接的 TCP 连接和 `curl.exe` 验的。
+- DHCP 例外：云主机的 DHCP 服务器是公网地址，`-DhcpServer` 不接受，实跑用了一个私网占位地址，续租经例外放行这一点没有验到。
+- IPv6 流量（云主机没有 IPv6 路由，只读回了规则）、ICMP 等非 TCP/UDP 协议的规则（只读回了规则，没有发包）、Hyper-V 外部虚拟交换机、WSL2、热点共享。
 
 1. **v0.4.2 的目录 ACL 误判（v0.4.3 已修）。** 旧脚本把包含读取权限的复合枚举也计入了写掩码，Program Files 的普通只读执行授权会触发拒绝。`v0.4.3` 只检查独立的写入、删除和权限变更位。仍使用 v0.4.2 ZIP 的用户可在个人目录运行旧脚本，或参考上文的[手工撤销命令](#脚本跑不起来时的手工撤销)。
 2. **v0.4.2 断网开关 `Remove` 在同组仍有残留规则时静默输出 `removed`（v0.4.3 已修）。** `Remove` 只自动删除规则名、规则组、描述三项都匹配本工具包的规则；若描述在 `wf.msc` 里被改过，或存在同组/同前缀（`CPPEK-KillSwitch-v1-*`）的外来规则，`v0.4.3` 不再输出 `removed`，而是返回 `Status = removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束。遇到该状态或手工撤销后仍断网时，确认与清理办法三选一：
@@ -317,5 +337,15 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 4. **`Test-ProxyState.ps1` 默认把 IPv4 和 IPv6 混在一起预检。** `-AddressFamily` 默认是 `auto`：隧道网卡上只要有 IPv4 或 IPv6 任意一条默认路由就算预检通过，`curl` 也不限定地址族。TUN 只接管 IPv4、物理网卡上还有原生 IPv6 默认路由时，`-Stage normal` 可能通过预检，请求却走 IPv6 从物理网卡直连，测试站点看到真实的 IPv6 地址，结果仍显示符合预期。TUN 只接管 IPv4 时，请显式加 `-AddressFamily ipv4`。预检也不比较路由的跃点数。
 5. **外来防火墙规则（v0.4.3 已修）。** `v0.4.3` 的 LAN DNS Guard 与断网开关在卸载时只删除归属本工具包的本地规则；若同组或同名前缀下仍有外来或被改动的规则，两个脚本均返回 `removed-other-rules-remain`、列出 `RemainingRules` 并以退出码 2 结束，见上文手工核查步骤。
 6. **`Preview` 能出计划、`Install` 却报 `The selected physical adapter could not be identified`。** 文中查看网卡用的是 `Get-NetAdapter -Physical`，脚本核对网卡时看的是 `HardwareInterface` 属性，个别网卡两种口径给出的结果可能不同（没有实测）。用 `Get-NetAdapter -IncludeHidden | Select-Object Name, HardwareInterface, Status` 看这张网卡的 `HardwareInterface` 是否为 `True`。
-7. **Windows 11 防火墙拒绝 `::/0` 导致断网开关 `Install` 失败（v0.4.3 已修）。** Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。`v0.4.3` 已在 `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py` 与离线工作台规划器中将 IPv6 阻断规则改为等价的 `@('::/1', '8000::/1')` 两段，覆盖完整 IPv6 地址空间。
-8. **静态 53 端口阻断与 Captive Portal / `WLAN AutoConfig 4003` / 日志目录失败自锁（v0.4.4 已修）。** 此前断 TUN 后静态物理网卡 53 端口规则会持续阻断所有 DNS、切 Wi-Fi 时触发 `WLAN AutoConfig 4003` 驱动重置、酒店认证页无法放行，且 `Manage-WindowsKillSwitch.ps1 -Action Remove` 在日志目录不可写时也会中止解锁。`v0.4.4` 为两个管理脚本增加 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel` 与 LAN DNS Guard `-StartSuspended`）并确保 `Suspend`/`Remove` 在日志失败时仍强制解锁；新增 `Watch-WindowsTunnelGuard.ps1` 联动隧道生命周期、切网 15 秒宽限期与 Captive Portal 探测；同时升级 `Inspect-WindowsFirewall.ps1` 增加脱隧道孤立 53 端口自锁、NCSI `EnableActiveProbing` 误关及过去 24 小时 `WLAN AutoConfig 4003` 次数诊断。
+7. **Windows 11 防火墙拒绝 `::/0` 导致断网开关 `Install` 失败（v0.4.3 起改用两段；在 Windows Server 2025 云主机上建成并读回，Windows 11 客户端未验证）。** Windows 11（如 Build 26200）的 `New-NetFirewallRule` 拒绝 `-RemoteAddress '::/0'` 并抛出 `CimException`（地址无效）。`v0.4.3` 已在 `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py` 与离线工作台规划器中将 IPv6 阻断规则改为等价的 `@('::/1', '8000::/1')` 两段，覆盖完整 IPv6 地址空间。两段写法在 GitHub 的 Windows Server 2025 云主机（build 26100.33828） 上建成了规则，`Install` 跑通，从持久规则和有效规则里读回的都是 `::/1` 与 `8000::/1`（Windows PowerShell 5.1 和 PowerShell 7 各一遍）。Windows 11 客户端版上没有跑过；云主机没有 IPv6 路由，也没有看到 IPv6 流量被拦。
+8. **静态 53 端口阻断与 Captive Portal / `WLAN AutoConfig 4003` / 日志目录失败自锁（v0.4.4 起有对策；挂起、恢复与日志之外的解锁在 Windows Server 云主机上实跑通过，Wi-Fi 切换、认证页和 4003 未验证）。** 此前断 TUN 后静态物理网卡 53 端口规则会持续阻断所有 DNS、切 Wi-Fi 时触发 `WLAN AutoConfig 4003` 驱动重置、酒店认证页无法放行，且 `Manage-WindowsKillSwitch.ps1 -Action Remove` 在日志目录不可写时也会中止解锁。`v0.4.4` 为两个管理脚本增加 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel` 与 LAN DNS Guard `-StartSuspended`）并确保 `Suspend`/`Remove` 在日志失败时仍强制解锁；新增 `Watch-WindowsTunnelGuard.ps1` 联动隧道生命周期、切网 15 秒宽限期与 Captive Portal 探测；同时升级 `Inspect-WindowsFirewall.ps1` 增加脱隧道孤立 53 端口自锁、NCSI `EnableActiveProbing` 误关及过去 24 小时 `WLAN AutoConfig 4003` 次数诊断。两个管理脚本的 `Suspend`/`Resume`、`-RequireActiveTunnel`（没有隧道时延迟）、`-StartSuspended` 和没有隧道时守护挂起 LAN DNS Guard，在 Windows Server 2025 云主机上实跑通过；云主机没有 Wi-Fi，切网宽限期能否避免切网时立即触发 4003、认证页探测与放行，都没有验证；v0.4.4 的守护本身还有第 9 条所列的问题。
+9. **守护在断网开关武装时自己放开断网开关、退出后不恢复、解锁被目录检查挡住（未发布的 v0.4.5 修复；桩测试在 CI 的 ubuntu 任务里用 PowerShell 7、windows 任务里用 Windows PowerShell 5.1 运行；在 Windows Server 2025 云主机上实跑通过，Wi-Fi 切换、睡眠唤醒和 Windows 11 客户端未验证）。**
+   - v0.4.4 的 `Watch-WindowsTunnelGuard.ps1 -ManageKillSwitch` 把探测全部失败（`000`，包括系统里没有 `curl.exe`）判成认证页。断网开关已武装、隧道还没起来（切 Wi-Fi、睡眠唤醒、刚开机）时探测必然被断网开关拦下，守护随即挂起断网开关，每次至少放开几秒；探测地址被封的网络上会一直开着。v0.4.5 把全部失败记为 `Unknown`，保持武装；只有 `200` 或跳转才算认证页，`Watch` 里认证页挂起最长 `-PortalSuspendMaxSeconds`，`SyncOnce` 遇到认证页不挂起断网开关。
+   - v0.4.4 的守护挂起过断网开关后，退出（正常结束、`Ctrl+C`、出错、关窗）或重启都不恢复，也没有提示。v0.4.5 在退出时恢复它自己挂起的断网开关，并靠 `-LogDirectory` 里的记录在下次运行时恢复，见上文“守护退出与断网开关恢复”。
+   - v0.4.4 遇到损坏、不是 JSON 或缺 `expiresAt` 的暂停标记会无限期暂停；v0.4.5 一律按已过期处理并打印警告，不删除该文件。
+   - v0.4.4 的守护循环里任何一次异常都会让守护整个退出；v0.4.5 单次出错记日志后继续，连续 5 次才退出。
+   - v0.4.4 的两个管理脚本放在 `C:\` 下新建的文件夹（`Authenticated Users` 可改）或 OneDrive 桌面（重定向目录）时，`Remove` 与 `Suspend` 也会被目录检查拒绝。v0.4.5 对 `Remove`、`Suspend` 只打印警告并继续；`Install`、`Resume` 仍然拒绝，报错里附上手工关闭规则的命令。
+   - 实跑结果：断网开关已武装、没有隧道时守护不挂起断网开关，损坏的暂停标记按已过期处理，守护正常退出时恢复、进程被结束后由下一次运行恢复，`Remove`/`Suspend` 从别人可改的文件夹运行只打印警告，这几项在 Windows Server 2025 云主机上实跑通过，见上文“在 Windows 云主机上实跑过什么”。
+   - 仍未验证：切 Wi-Fi、睡眠唤醒、刚开机这几种时机（云主机上只有“没有隧道”这一种状态）；真实认证页下的挂起与 `-PortalSuspendMaxSeconds` 到时收回；直接关窗、`Ctrl+C` 时 `PowerShell.Exiting` 处理是否执行（文档按“不一定执行”写，靠下次运行兜底）；连续 5 次检查出错后退出；Windows 10/11 客户端版。
+10. **`-IncludeAllPhysicalAdapters` 遇到没有 IP 接口的物理网卡时 `Install` 失败（未发布的 v0.4.5 修复；云主机实跑时发现，修复后实跑通过）。** 在 GitHub 的 Windows Server 2025 云主机（build 26100.33828） 上，`Get-NetAdapter -Physical` 列出两张处于连接状态的物理网卡：持有 IP 地址的 Hyper-V 网卡，和它背后的 SR-IOV 虚拟功能网卡（Mellanox/Azure 加速网络）。后一张没有 IP 接口，Windows 防火墙拒绝把规则绑到它上面，两个管理脚本的 `Install -IncludeAllPhysicalAdapters` 都报 `The specified interface was not found on the system` 并回退。网卡组合或网桥的成员、绑在 Hyper-V 外部虚拟交换机上的物理网卡也是处于连接状态却没有 IP 接口，按同样的道理处理，但没有在这几种机器上实跑过。v0.4.5 起 `-IncludeAllPhysicalAdapters` 跳过这种网卡并在窗口里提示，它不再算作“没覆盖的活动物理网卡”，`Status` 在 `PhysicalAdaptersWithoutIpInterface`（断网开关在 `Prerequisites` 下面）里列出；用 `-InterfaceAlias` 点名这种网卡会被拒绝并说明原因。没处于连接状态的网卡、读不到 IP 接口列表时的全部网卡，仍按原来的方式处理。被跳过的网卡的流量从持有 IP 地址的那张网卡出去：那张是物理网卡时规则管得到（云主机上实测拦住了）；是 `vEthernet` 这类虚拟网卡时规则管不到，见文首关于虚拟网卡的说明。
+11. **LAN DNS Guard 启用规则后自己的核对通不过（未发布的 v0.4.5 修复；云主机实跑时发现，修复后实跑通过）。** v0.4.4 及更早的 `Manage-WindowsLanDnsGuard.ps1` 要求有效规则的 `EnforcementStatus` 是单独一个 `Full`。在 GitHub 的 Windows Server 2025 云主机（build 26100.33828） 上，Windows 对一条适用于全部三个配置文件、正在生效的规则报告的是一个列表 `ProfileInactive, Enforced`（断网开关的规则也是这样，而它们确实拦住了流量）。结果是：`Resume` 把 4 条规则启用后报 `Verification after resuming the rules failed`（规则留在启用状态），`Status` 的 `MatchedPlan` 一直是 `false`，不带 `-StartSuspended` 的 `Install` 会因为同一项核对失败而回退。v0.4.5 起，列表里有 `Enforced`（或 CIM 类里的名字 `Full`、`1`）且其余只有 `ProfileInactive` 时算生效；出现别的值（例如网卡解析不到）仍算不生效。Windows 10/11 客户端版上报告的是什么，没有验证。

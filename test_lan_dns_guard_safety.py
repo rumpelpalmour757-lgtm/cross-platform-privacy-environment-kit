@@ -27,10 +27,22 @@ function Get-Service {
 function Get-NetAdapter {
     param([switch]$IncludeHidden)
     $list = @([pscustomobject]@{ Name='Wi-Fi'; Status='Up'; HardwareInterface=$true })
+    if ($env:GUARD_ADAPTERS -eq 'no-ip-interface') {
+        # A cloud VM with accelerated networking: the SR-IOV virtual function is up and physical
+        # but has no IP interface. A spare adapter that is switched off has none either.
+        $list += [pscustomobject]@{ Name='Ethernet 5'; Status='Up'; HardwareInterface=$true }
+        $list += [pscustomobject]@{ Name='Ethernet 9'; Status='Disabled'; HardwareInterface=$true }
+    }
     if ($env:GUARD_TUNNEL -eq 'up') {
         $list += [pscustomobject]@{ Name='xray_tun'; Status='Up'; HardwareInterface=$false; InterfaceIndex=77; InterfaceDescription='Wintun Tunnel' }
     }
     $list
+}
+function Get-NetIPInterface {
+    # Lists every IP interface, like the real cmdlet without -InterfaceAlias.
+    param($ErrorAction)
+    if ($env:GUARD_IP_INTERFACES -eq 'unreadable') { throw 'Simulated CIM failure' }
+    foreach ($name in 'Wi-Fi','Loopback Pseudo-Interface 1','xray_tun') { [pscustomobject]@{ InterfaceAlias=$name } }
 }
 function Get-NetRoute {
     param($PolicyStore)
@@ -51,7 +63,7 @@ $script:rules = @{}
 function New-MockRule {
     param($Name,$Protocol,$RemoteAddress)
     [pscustomobject]@{Name=$Name; Group=$Group; Description=$Owner; Direction='Outbound'; Action='Block'
-        Profile='Any'; Enabled='False'; PolicyStoreSourceType='Local'; EnforcementStatus='Full'; Owner=''
+        Profile='Any'; Enabled='False'; PolicyStoreSourceType='Local'; EnforcementStatus='NotApplicable'; Owner=''
         Protocol=$Protocol; RemoteAddress=$RemoteAddress}
 }
 function Get-NetFirewallRule {
@@ -69,8 +81,18 @@ function Get-NetFirewallRule {
     }
     foreach ($rule in $script:rules.Values) {
         $copy = $rule.PSObject.Copy()
-        if ($PolicyStore -eq 'ActiveStore' -and $env:GUARD_CASE -eq 'inactive') {
-            $copy.EnforcementStatus = 'InterfaceResolutionEmpty'
+        if ($PolicyStore -eq 'ActiveStore') {
+            # What Windows Server 2025 (build 26100) reports for an enabled rule for all three
+            # profiles while one network profile is active: a list, "ProfileInactive, Enforced".
+            $copy.EnforcementStatus = switch ($env:GUARD_ENFORCEMENT) {
+                'all-profiles-active' { @('Enforced') }
+                'cim-names'           { 'Full' }
+                'inactive-only'       { @('ProfileInactive') }
+                'interface-missing'   { @('ProfileInactive', 'Enforced', 'InterfaceResolutionEmpty') }
+                'empty'               { @() }
+                default               { @('ProfileInactive', 'Enforced') }
+            }
+            if ($env:GUARD_CASE -eq 'inactive') { $copy.EnforcementStatus = 'InterfaceResolutionEmpty' }
         }
         $copy
     }
@@ -79,6 +101,7 @@ function New-NetFirewallRule {
     param($PolicyStore,$Name,$DisplayName,$Group,$Description,$Direction,$Action,$Enabled,$Profile,
           $InterfaceAlias,$Protocol,$RemotePort,$RemoteAddress)
     if ($Enabled -ne 'False') { throw 'Created an enabled rule directly.' }
+    if (@($InterfaceAlias) -contains 'Ethernet 5') { throw 'The specified interface was not found on the system.' }
     $script:rules[$Name] = New-MockRule $Name $Protocol $RemoteAddress
     "new $Name" | Add-Content (Join-Path $LogDirectory calls)
     if ($env:GUARD_CASE -eq 'partial' -and $script:rules.Count -eq 2) { throw 'failed after creation' }
@@ -135,7 +158,8 @@ if ($env:GUARD_CASE -eq 'foreign-enabled') {
 
 @unittest.skipUnless(SHELL, "PowerShell is required for mocked NetSecurity tests")
 class LanDnsGuardSafetyTests(unittest.TestCase):
-    def invoke(self, action, case="", exclusion="", lock=False, extra_args=(), env_overrides=None):
+    def invoke(self, action, case="", exclusion="", lock=False, extra_args=(), env_overrides=None,
+               aliases=("-InterfaceAlias", "Wi-Fi")):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = root / "guard.ps1"
@@ -162,7 +186,7 @@ if (-not $ready.Wait(10000)) { throw 'Test mutex holder did not start.' }
             self.assertEqual(text.count("\n$plan = $null\n"), 1)
             script.write_text(text.replace("\n$plan = $null\n", "\n" + mock + "\n$plan = $null\n", 1), encoding="utf-8-sig")
             command = [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                       "-File", str(script), "-Action", action, "-LogDirectory", str(root), "-InterfaceAlias", "Wi-Fi",
+                       "-File", str(script), "-Action", action, "-LogDirectory", str(root), *aliases,
                        *extra_args]
             proc_env = dict(os.environ, GUARD_CASE=case, GUARD_EXCLUSION=exclusion, **(env_overrides or {}))
             result = subprocess.run(command, capture_output=True, timeout=25, env=proc_env)
@@ -225,6 +249,80 @@ if (-not $ready.Wait(10000)) { throw 'Test mutex holder did not start.' }
                         self.assertEqual(logs[0][-1]["Data"]["Rollback"], "completed")
                     else:
                         self.assertCountEqual(new, removed)
+
+    def test_up_physical_adapter_without_ip_interface_is_left_out_not_fatal(self):
+        vf = {"GUARD_ADAPTERS": "no-ip-interface"}
+        everything = ("-IncludeAllPhysicalAdapters",)
+
+        code, out, err, mutations, _ = self.invoke("Preview", env_overrides=vf, aliases=everything)
+        self.assertEqual(code, 0, err)
+        # The adapter that is switched off stays in the plan, as before.
+        self.assertEqual(json.loads(out)["InterfaceAliases"], ["Ethernet 9", "Wi-Fi"])
+        self.assertIn("leaves out 1 adapter(s): Ethernet 5", err.decode("utf-8", "replace"))
+        self.assertEqual(mutations, [])
+
+        code, out, err, mutations, _ = self.invoke("Install", "fresh", env_overrides=vf, aliases=("-InterfaceAlias", "Wi-Fi"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["Status"], "installed")
+        self.assertEqual(sum(x.startswith("new ") for x in mutations), 4)
+
+        code, out, err, _, _ = self.invoke("Status", "already", env_overrides=vf)
+        self.assertEqual(code, 0, err)
+        status = json.loads(out)
+        self.assertTrue(status["MatchedPlan"])
+        self.assertTrue(status["AllActivePhysicalCovered"])
+        self.assertEqual(status["PhysicalAdaptersWithoutIpInterface"], ["Ethernet 5"])
+
+        # Naming it is refused before anything is created, with a message that says why.
+        code, _, err, mutations, _ = self.invoke("Install", "fresh", env_overrides=vf,
+                                                 aliases=("-InterfaceAlias", "Ethernet 5"))
+        self.assertEqual(code, 1, err)
+        self.assertIn("The selected adapter cannot be used: Ethernet 5", err.decode("utf-8", "replace"))
+        self.assertEqual(mutations, [])
+
+        # When the IP interfaces cannot be read, nothing is left out on a guess.
+        unreadable = dict(vf, GUARD_IP_INTERFACES="unreadable")
+        code, out, err, _, _ = self.invoke("Preview", env_overrides=unreadable, aliases=everything)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["InterfaceAliases"], ["Ethernet 5", "Ethernet 9", "Wi-Fi"])
+        self.assertNotIn("leaves out", err.decode("utf-8", "replace"))
+
+    def test_enforcement_status_list_reported_by_windows_counts_as_in_force(self):
+        # The default mock reports "ProfileInactive, Enforced", as a real Windows host does; the
+        # other tests in this file run with it. Here: the other shapes that must pass or fail.
+        for reported, in_force in [
+            ("", True),
+            ("all-profiles-active", True),
+            ("cim-names", True),
+            ("inactive-only", False),
+            ("interface-missing", False),
+            ("empty", False),
+        ]:
+            env = {"GUARD_ENFORCEMENT": reported}
+            with self.subTest(reported=reported or "ProfileInactive, Enforced", action="Install"):
+                code, out, err, mutations, _ = self.invoke("Install", "fresh", env_overrides=env)
+                new = [x for x in mutations if x.startswith("new ")]
+                removed = [x for x in mutations if x.startswith("remove ")]
+                if in_force:
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["Status"], "installed")
+                    self.assertEqual((len(new), removed), (4, []))
+                else:
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("Verification after enabling the rules failed", err.decode("utf-8", "replace"))
+                    self.assertEqual((len(new), len(removed)), (4, 4))
+            with self.subTest(reported=reported or "ProfileInactive, Enforced", action="Resume"):
+                code, out, err, mutations, _ = self.invoke("Resume", "suspended", env_overrides=env)
+                if in_force:
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["Status"], "resumed")
+                else:
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("Verification after resuming the rules failed", err.decode("utf-8", "replace"))
+            with self.subTest(reported=reported or "ProfileInactive, Enforced", action="Status"):
+                code, out, err, _, _ = self.invoke("Status", "already", env_overrides=env)
+                self.assertEqual(code, 0 if in_force else 2, err)
+                self.assertEqual(json.loads(out)["MatchedPlan"], in_force)
 
     def test_remove_leaves_foreign_effective_rule_visible(self):
         code, out, err, changes, _ = self.invoke("Remove", "foreign")
@@ -322,6 +420,40 @@ foreach ($right in 131209,131241,1048576,0x20000000,197055) {
                 result = subprocess.run([SHELL, "-NoProfile", "-NonInteractive", "-Command", command],
                                         capture_output=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_remove_and_suspend_only_warn_about_a_redirected_script_folder(self):
+        # A kit unpacked to a OneDrive desktop (a redirected folder) or a new folder under C:\ (which
+        # Authenticated Users may change) must still be able to switch its rules off. Install and
+        # Resume keep refusing and say how to undo by hand.
+        for name in (LAN, "Manage-WindowsKillSwitch.ps1"):
+            source = (ROOT / name).read_text(encoding="utf-8")
+            function = source.split("function Assert-SafeElevatedScriptPath {", 1)[1].split("\n}", 1)[0]
+            for action in ("Remove", "Suspend", "Install", "Resume"):
+                with self.subTest(script=name, action=action), tempfile.TemporaryDirectory() as tmp:
+                    harness = Path(tmp) / "harness.ps1"
+                    harness.write_text(
+                        f"$Action = '{action}'\n$Group = 'CPPEK-Test-v1'\n$Owner = 'Test owner'\n"
+                        "function Assert-UnlinkedLocalDirectory { param($Path, $Label) throw \"$Label must be a real directory without redirected parents.\" }\n"
+                        "function Assert-SafeElevatedScriptPath {" + function + "\n}\n"
+                        "try { Assert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend')); 'passed' }\n"
+                        "catch { [Console]::Error.WriteLine(\"REFUSED: $($_.Exception.Message)\"); exit 3 }\n",
+                        encoding="utf-8-sig",
+                    )
+                    result = subprocess.run(
+                        [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                        capture_output=True, timeout=25,
+                    )
+                    err = result.stderr.decode("utf-8", "replace")
+                    if action in ("Remove", "Suspend"):
+                        self.assertEqual(result.returncode, 0, err)
+                        self.assertIn(b"passed", result.stdout)
+                        self.assertIn("WARNING: Script directory must be a real directory", err)
+                        self.assertIn(f"WARNING: {action} continues anyway", err)
+                    else:
+                        self.assertEqual(result.returncode, 3, err)
+                        self.assertIn("REFUSED: Script directory must be a real directory", err)
+                        self.assertIn("Disable-NetFirewallRule -PolicyStore PersistentStore -Name", err)
+                        self.assertIn("CPPEK-Test-v1", err)
 
 
 if __name__ == "__main__":

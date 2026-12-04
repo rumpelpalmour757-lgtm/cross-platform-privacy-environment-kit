@@ -255,7 +255,7 @@
           <button type="button" class="btn btn-sm btn-primary" id="copyWatchCmdBtn">复制自适应守护命令</button>
         </div>
         <div class="callout callout-ok" style="margin-bottom:14px;">
-          <strong>避免自锁与 WLAN 4003 重置：</strong>单机运行静态 53 端口阻断时，一旦代理退出、切 Wi-Fi 或连酒店认证页，系统会立刻失联并可能触发 Windows WLAN AutoConfig 4003 驱动重置。使用守护进程在无隧道或认证页期间自动挂起规则（并在退出时自动释放），可兼顾防旁路与任意 Wi-Fi 漫游。
+          <strong>避免自锁与 WLAN 4003 重置：</strong>单机运行静态 53 端口阻断时，一旦代理退出、切 Wi-Fi 或连酒店认证页，系统会立刻失联并可能触发 Windows WLAN AutoConfig 4003 驱动重置。使用守护进程在无隧道或认证页期间自动挂起规则（并在退出时自动释放），设计上兼顾防旁路与任意 Wi-Fi 漫游（Windows 真机未验证）。
         </div>
         <pre class="code-block" id="watchCmdOutput"></pre>
       </div>

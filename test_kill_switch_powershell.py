@@ -115,7 +115,7 @@ foreach ($path in $scripts) {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SourcePort", result.stderr)
 
-    def _run_mocked_kill_switch(self, args, extra_setup="", env_overrides=None):
+    def _run_mocked_kill_switch(self, args, extra_setup="", env_overrides=None, setup=None, after=None):
         import tempfile
 
         mocks = r"""
@@ -144,8 +144,16 @@ function Get-NetRoute {
     }
 }
 function Get-NetIPInterface {
-    param($InterfaceAlias, $AddressFamily)
-    @([pscustomobject]@{ InterfaceAlias = $InterfaceAlias; Dhcp = 'Enabled' })
+    # Without -InterfaceAlias it lists every IP interface, like the real cmdlet.
+    param($InterfaceAlias, $AddressFamily, $ErrorAction)
+    if ($InterfaceAlias) {
+        @([pscustomobject]@{ InterfaceAlias = $InterfaceAlias; Dhcp = 'Enabled' })
+    } else {
+        if ($env:KS_IP_INTERFACES -eq 'unreadable') { throw 'Simulated CIM failure' }
+        foreach ($name in 'Wi-Fi', 'Loopback Pseudo-Interface 1', 'xray_tun') {
+            [pscustomobject]@{ InterfaceAlias = $name; Dhcp = 'Enabled' }
+        }
+    }
 }
 function Get-NetFirewallProfile {
     param($PolicyStore)
@@ -182,6 +190,10 @@ function New-NetFirewallRule {
     if ($Enabled -ne 'False') {
         throw 'Expected staged rule to be created disabled first.'
     }
+    if (@($InterfaceAlias) -contains 'Ethernet 5') {
+        # What Windows Firewall answers for an adapter without an IP interface (seen on a hosted runner).
+        throw 'The specified interface was not found on the system.'
+    }
     $script:rules[$Name] = New-MockKsRule $Name $Group $Description 'False' $InterfaceAlias $Protocol $RemoteAddress $RemotePort $LocalPort
 }
 function Enable-NetFirewallRule {
@@ -207,6 +219,8 @@ function Get-NetFirewallServiceFilter { process { [pscustomobject]@{ Service = '
 """ + "\n" + extra_setup
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            if setup is not None:
+                setup(root)
             source = (SCRIPTS / "Manage-WindowsKillSwitch.ps1").read_text(encoding="utf-8")
             patched = source.replace("Import-Module NetSecurity -ErrorAction Stop", mocks, 1)
             patched = patched.replace('"Global\\$Group"', f'"Global\\KsFixture-{root.name}"', 1)
@@ -218,6 +232,7 @@ function Get-NetFirewallServiceFilter { process { [pscustomobject]@{ Service = '
                 [str(self.powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd],
                 cwd=root, env=proc_env, capture_output=True, text=True, encoding="utf-8", timeout=25, check=False,
             )
+            self.after_result = after(root) if after is not None else None
             return proc
 
     def test_mocked_install_uses_split_ipv6_prefixes_and_rejects_slash_zero(self):
@@ -315,6 +330,27 @@ $script:rules["$Group-CustomEdited"] = New-MockKsRule "$Group-CustomEdited" $Gro
         self.assertEqual(already_armed.returncode, 0, already_armed.stderr)
         self.assertEqual(json.loads(already_armed.stdout)["Status"], "already-armed")
 
+    def test_mocked_suspend_and_resume_clear_the_watcher_suspension_record(self):
+        # A deliberate Suspend or Resume supersedes the watcher's record, so a later watcher run
+        # cannot undo it.
+        record = "CPPEK-TunnelGuard-KillSwitchSuspended.json"
+        for action, enabled in (("Suspend", "True"), ("Resume", "False")):
+            with self.subTest(action=action):
+                setup_rules = (
+                    "$script:rules[\"$Group-IPv6\"] = New-MockKsRule \"$Group-IPv6\" $Group $Owner "
+                    f"'{enabled}' @('Wi-Fi') 'Any' @('::/1', '8000::/1') $null $null\n"
+                )
+                proc = self._run_mocked_kill_switch(
+                    f"-Action {action}",
+                    extra_setup=setup_rules,
+                    env_overrides={"KS_TUNNEL": "up"},
+                    setup=lambda root: (root / record).write_text('{"owner":"CPPEK-TunnelGuard-v1"}', encoding="utf-8"),
+                    after=lambda root: (root / record).exists(),
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(self.after_result)
+                self.assertIn("suspension record", proc.stderr)
+
     def test_mocked_remove_and_suspend_succeed_when_log_directory_fails(self):
         broken_log_setup = r"""
 function Assert-UnlinkedLocalDirectory { param($Path, $Label) throw 'Simulated redirected log directory' }
@@ -340,6 +376,72 @@ $script:rules["$Group-IPv6"] = New-MockKsRule "$Group-IPv6" $Group $Owner 'True'
             extra_setup=broken_log_setup,
         )
         self.assertNotEqual(inst.returncode, 0)
+
+    # A cloud VM with accelerated networking lists two physical adapters that are up: the Hyper-V
+    # adapter that holds the IP addresses, and the SR-IOV virtual function behind it, which has no
+    # IP interface. A spare adapter that is switched off has none either, but it is not up.
+    ADAPTER_WITHOUT_IP_INTERFACE = r"""
+function Get-NetAdapter {
+    param([switch]$IncludeHidden, [switch]$Physical)
+    @(
+        [pscustomobject]@{ Name = 'Wi-Fi'; InterfaceIndex = 12; Status = 'Up'; HardwareInterface = $true; InterfaceDescription = 'Intel Wi-Fi' }
+        [pscustomobject]@{ Name = 'Ethernet 5'; InterfaceIndex = 10; Status = 'Up'; HardwareInterface = $true; InterfaceDescription = 'Mellanox ConnectX-4 Lx Virtual Ethernet Adapter' }
+        [pscustomobject]@{ Name = 'Ethernet 9'; InterfaceIndex = 19; Status = 'Disabled'; HardwareInterface = $true; InterfaceDescription = 'Spare adapter, switched off' }
+    )
+}
+"""
+    INSTALL_ALL = (
+        "-Action Install -IncludeAllPhysicalAdapters -UpstreamAddress '8.8.8.8' "
+        "-UpstreamPort 443 -UpstreamProtocol 'TCP' -DhcpServer @('192.168.1.1')"
+    )
+
+    def test_mocked_install_skips_an_up_physical_adapter_without_ip_interface(self):
+        proc = self._run_mocked_kill_switch(self.INSTALL_ALL, extra_setup=self.ADAPTER_WITHOUT_IP_INTERFACE)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["Status"], "installed")
+        policy = payload["Policy"]
+        self.assertTrue(policy["ConfigurationMatched"])
+        self.assertEqual(len(policy["ActiveRules"]), 15)
+        prerequisites = policy["Prerequisites"]
+        # The adapter that is switched off is still bound, as before; only the up one without an
+        # IP interface is left out, and it does not count as an uncovered adapter.
+        self.assertEqual([item["Name"] for item in prerequisites["PhysicalAdapters"]], ["Wi-Fi", "Ethernet 9"])
+        self.assertEqual(prerequisites["PhysicalAdaptersWithoutIpInterface"], ["Ethernet 5"])
+        self.assertTrue(prerequisites["AllActivePhysicalCovered"])
+        self.assertEqual(prerequisites["OtherActivePhysicalAdapters"], [])
+        self.assertIn("NOTE: -IncludeAllPhysicalAdapters leaves out 1 adapter(s): Ethernet 5", proc.stderr)
+
+    def test_mocked_install_refuses_a_named_adapter_without_ip_interface(self):
+        proc = self._run_mocked_kill_switch(
+            "-Action Install -InterfaceAlias @('Wi-Fi', 'Ethernet 5') -UpstreamAddress '8.8.8.8' "
+            "-UpstreamPort 443 -UpstreamProtocol 'TCP' -DhcpServer @('192.168.1.1')",
+            extra_setup=self.ADAPTER_WITHOUT_IP_INTERFACE,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("The selected adapter cannot be used: Ethernet 5", proc.stderr)
+        self.assertIn("Rollback: not-required", proc.stderr)
+
+    def test_mocked_install_names_only_the_usable_adapter_and_status_matches(self):
+        proc = self._run_mocked_kill_switch(
+            "-Action Install -InterfaceAlias 'Wi-Fi' -UpstreamAddress '8.8.8.8' "
+            "-UpstreamPort 443 -UpstreamProtocol 'TCP' -DhcpServer @('192.168.1.1')",
+            extra_setup=self.ADAPTER_WITHOUT_IP_INTERFACE,
+        )
+        # The adapter without an IP interface is not an uncovered active adapter.
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["Policy"]["Prerequisites"]["AllActivePhysicalCovered"])
+
+    def test_mocked_install_keeps_every_adapter_when_ip_interfaces_cannot_be_read(self):
+        # Nothing is left out on a guess: the firewall then rejects the adapter, as before the change.
+        proc = self._run_mocked_kill_switch(
+            self.INSTALL_ALL, extra_setup=self.ADAPTER_WITHOUT_IP_INTERFACE,
+            env_overrides={"KS_IP_INTERFACES": "unreadable"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("The specified interface was not found on the system.", proc.stderr)
+        self.assertIn("Rollback: completed", proc.stderr)
+        self.assertNotIn("leaves out", proc.stderr)
 
 
 if __name__ == "__main__":

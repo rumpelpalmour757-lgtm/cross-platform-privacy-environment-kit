@@ -1,0 +1,60 @@
+# 在 GitHub 的 Windows 云主机上，对真实的 Windows 防火墙实跑断网开关、LAN DNS Guard 和守护脚本。
+# tests.yml 里的 PowerShell 用例用的是桩命令，不碰 runner 的防火墙；这个工作流才真的建规则、断网、再撤掉。
+# 两个任务各用一台新的云主机：一个用 Windows PowerShell 5.1（shell: powershell）跑，一个用 PowerShell 7（shell: pwsh）跑。
+# 断网开关武装期间 runner 自己也连不上 GitHub，所以整段放在同一个 step 里尽快做完；
+# tools/ci/windows-live.ps1 的 finally 一定会执行 Remove，再按规则组名直接删一遍，另有一个看门狗进程在脚本卡住时删规则。
+# 云主机没有隧道、没有 Wi-Fi，也不是 Windows 11 客户端版：切 Wi-Fi、睡眠唤醒、认证页、隧道在时的行为这里验证不了，
+# 每次运行的 Summary 里“Not verified on this runner”一节会列出来。
+# 这个工作流不在 release.yml 的发布门槛里。
+name: Windows 真机防火墙实跑
+on:
+  pull_request:
+    paths:
+      - '**.ps1'
+      - '.github/workflows/windows-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    name: 实跑，${{ matrix.shell }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # 会断网的操作全在这一个 step 里：脚本自己用 try/finally 撤掉规则并核对连通已恢复。
+      # shell 不能写成表达式，所以两种 PowerShell 各写一个 step，每个任务只跑其中一个。
+      - name: 对真实防火墙实跑（Windows PowerShell 5.1，会短暂断网）
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        timeout-minutes: 12
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+          & .\tools\ci\windows-live.ps1 -HostName powershell
+          exit $LASTEXITCODE
+
+      - name: 对真实防火墙实跑（PowerShell 7，会短暂断网）
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+          & .\tools\ci\windows-live.ps1 -HostName pwsh
+          exit $LASTEXITCODE
+
+      # 兜底：上一步被超时掐掉、finally 没跑完时，按规则组名直接删。
+      - name: 兜底清理防火墙规则
+        if: always()
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          $left = @(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { $_.Group -like 'CPPEK-*' -or $_.Name -like 'CPPEK-*' })
+          "rules left by the previous step: $($left.Count)"
+          $left | ForEach-Object { Remove-NetFirewallRule -PolicyStore PersistentStore -Name $_.Name }
