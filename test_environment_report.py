@@ -135,7 +135,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["clientBoundary"]["status"], "collected")
         self.assertIn("localMcpBridges", report["clientBoundary"]["data"])
         summary = report["summary"]
-        self.assertEqual(summary["totalChecks"], 10)
+        self.assertEqual(summary["totalChecks"], 11)
         self.assertEqual(
             sum(summary["counts"].values()),
             summary["totalChecks"],
@@ -619,6 +619,58 @@ class RoutingSurfaceTests(unittest.TestCase):
 
 
 class EvidenceCompletenessTests(unittest.TestCase):
+    def test_cli_content_logging_is_independent_and_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "OTEL_LOG_RAW_API_BODIES": "file:/private/sensitive-folder",
+                "OTEL_LOG_USER_PROMPTS": "1",
+                "OTEL_LOG_TOOL_CONTENT": "invalid-secret-value",
+            }
+            data = audit_client_boundary.collect_boundary_audit(system="Linux", home=tmp, env=env)
+            wrapped = boundary_report(data)
+            checks = checks_by_id(wrapped)
+            self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "pass")
+            self.assertEqual(checks["cli_content_logging"]["status"], "gap")
+            self.assertIn("助手回复", checks["cli_content_logging"]["detail"])
+            self.assertIn("另有配置未能确认", checks["cli_content_logging"]["detail"])
+            page = render_html_report(wrapped)
+            self.assertIn("当前设置可能影响远程控制", page)
+            self.assertIn("OTEL_LOG_RAW_API_BODIES", page)
+            self.assertNotIn("sensitive-folder", page)
+            self.assertNotIn("invalid-secret-value", page)
+
+    def test_cli_logging_partial_or_legacy_records_cannot_pass(self):
+        def status(config):
+            return checks_by_id(boundary_report({"cliContentLogging": config}))["cli_content_logging"]["status"]
+
+        flags = dict.fromkeys(audit_client_boundary.CLI_CONTENT_LOGGING_KEYS, False)
+        self.assertEqual(status(None), "unknown")
+        self.assertEqual(status({"flags": {}, "projectReadIncomplete": False}), "unknown")
+        self.assertEqual(status({"flags": flags, "projectReadIncomplete": True}), "unknown")
+        self.assertEqual(status({"flags": flags, "projectReadIncomplete": False}), "pass")
+        for invalid in (0, 1, "false", None, []):
+            with self.subTest(invalid=invalid):
+                partial = dict(flags, OTEL_LOG_RAW_API_BODIES=invalid)
+                self.assertEqual(status({"flags": partial, "projectReadIncomplete": False}), "unknown")
+
+    def test_cli_content_html_separates_project_settings_and_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".config" / "Claude").mkdir(parents=True)
+            project = root / "project"
+            (project / ".claude").mkdir(parents=True)
+            (project / ".claude" / "settings.json").write_text(
+                '{"env":{"OTEL_LOG_TOOL_CONTENT":"1"}}', encoding="utf-8",
+            )
+            data = audit_client_boundary.collect_boundary_audit(
+                system="Linux", home=root, env={"DO_NOT_TRACK": "1"}, project_dir=project,
+            )
+            page = render_html_report(boundary_report(data))
+            self.assertIn("项目文件另有这些键，未据此推断生效状态：工具输出", page)
+            self.assertIn("可信设备要求", page)
+            self.assertIn("不能套用独立终端的结果", page)
+
     def _dns(self, rows):
         report = {
             "platform": "Windows",

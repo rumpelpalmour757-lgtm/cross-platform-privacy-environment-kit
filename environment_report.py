@@ -39,6 +39,7 @@ CHECK_LABELS_ZH = {
     "firewall_and_fail_closed": "防火墙默认出站与断线兜底",
     "host_client_boundary": "宿主机原生客户端边界",
     "cli_anti_telemetry_switches": "CLI 隐私和后台请求配置",
+    "cli_content_logging": "CLI 内容日志配置",
     "local_mcp_host_bridges": "本地 MCP 与宿主机桥接工具",
     "claude_local_data_audit": "本地 Claude 数据脱敏盘点",
     "exit_ip_reputation": "出口 IP 历史信誉与代理库标记",
@@ -597,6 +598,44 @@ def _evaluate_firewall_check(platform_name, network_data):
 
 CLI_FOOTPRINTS = ("claudeCliConfigDirPresent", "claudeCliStateFilePresent")
 DESKTOP_FOOTPRINTS = ("claudeDesktopDataPresent", "claudeDesktopMsixPresent")
+LOG_LABELS = {
+    "OTEL_LOG_SYSTEM_PROMPTS": "系统提示（仅静态线索）",
+    "OTEL_LOG_USER_PROMPTS": "用户输入",
+    "OTEL_LOG_ASSISTANT_RESPONSES": "助手回复",
+    "OTEL_LOG_TOOL_CONTENT": "工具输出",
+    "OTEL_LOG_MANAGED_SETTINGS": "脱敏后的管理设置",
+    "OTEL_LOG_TOOL_DETAILS": "工具参数与细节",
+    "OTEL_LOG_RAW_API_BODIES": "完整请求和响应",
+}
+
+
+def _content_logging_check(boundary):
+    """Inspect content configuration independently of the vendor telemetry opt-out."""
+    config = (boundary or {}).get("cliContentLogging")
+    config = config if isinstance(config, dict) else {}
+    flags = config.get("flags")
+    flags = flags if isinstance(flags, dict) else {}
+    keys = audit_client_boundary.CLI_CONTENT_LOGGING_KEYS
+    enabled = [LOG_LABELS[key] for key in keys if flags.get(key) is True]
+    incomplete = (
+        any(type(flags.get(key)) is not bool for key in keys)
+        or config.get("projectReadIncomplete") is not False
+        or _is_unread_state((boundary or {}).get("cliSettingsReadState"))
+    )
+    if enabled:
+        status = "gap"
+        detail = "请核对这些日志选项是否符合预期：" + "、".join(enabled) + "。"
+        if incomplete:
+            detail += "另有配置未能确认。"
+    elif incomplete:
+        status = "unknown"
+        detail = "缺少完整的日志配置记录。请检查设置文件能否读取，或用新版工具重新体检。"
+    else:
+        status = "pass"
+        detail = "终端环境和用户设置中未发现开启的内容日志选项。"
+    detail += "仅核对配置，未读取日志或验证实际传输。"
+    return _make_check("cli_content_logging", "client_boundary", "CLI content logging",
+                       status, "static_config", detail)
 
 
 def _footprint_state(footprints, keys):
@@ -810,6 +849,8 @@ def build_tri_state_summary(report):
                     "No local Claude Desktop or CLI MCP server bridges configured." + project_note,
                 ))
 
+    checks.append(_content_logging_check(boundary_data))
+
     if local_payload is not None:
         file_count = int(local_payload.get("files") or 0)
         byte_count = int(local_payload.get("bytes") or 0)
@@ -956,6 +997,31 @@ def _network_hint(platform_name, check_id, status):
     return ""
 
 
+def _content_logging_html(boundary):
+    config = boundary.get("cliContentLogging")
+    if not isinstance(config, dict) or not isinstance(config.get("flags"), dict):
+        return '<p class="muted">这份记录没有内容日志检查数据。</p>'
+    flags = config["flags"]
+    rows = []
+    for key in audit_client_boundary.CLI_CONTENT_LOGGING_KEYS:
+        value = flags.get(key)
+        label = "需复核" if value is True else ("未见开启" if value is False else "未确定")
+        style = "gap" if value is True else ("pass" if value is False else "unknown")
+        rows.append(
+            f'<li><span class="pill pill-{style}">{label}</span> {LOG_LABELS[key]}'
+            f'<div class="code-sub">{key}</div></li>'
+        )
+    note = "检查普通终端与用户设置。回复开关未设置时，按用户输入开关判断。"
+    project = config.get("projectKeys")
+    if isinstance(project, list):
+        observed = [LOG_LABELS[k] for k in audit_client_boundary.CLI_CONTENT_LOGGING_KEYS if k in project]
+        if observed:
+            note += " 项目文件另有这些键，未据此推断生效状态：" + "、".join(observed) + "。"
+    if config.get("projectReadIncomplete") is True:
+        note += " 项目设置未能完整读取。"
+    return '<ul class="log-options">' + "".join(rows) + '</ul><p class="muted">' + note + '</p>'
+
+
 def render_html_report(report):
     summary = report.get("summary")
     if not isinstance(summary, dict):
@@ -1024,6 +1090,15 @@ def render_html_report(report):
         if boundary.get("cliPrivacyProjectComparison"):
             flags_html += '<div class="muted">项目设置载入与否会改变结果；本次未验证工作区信任。两种情况见 JSON。</div>'
 
+    notes = list(notes)
+    if any(anti_flags.get(key + "_enabled") is True for key in (
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "DISABLE_GROWTHBOOK",
+    )):
+        notes.append("当前设置可能影响远程控制。请核对客户端版本和功能开关，体检未启动远程会话。")
+    elif isinstance(controls, dict) and controls.get("telemetryOptOut") is True:
+        notes.append("仅退出遥测时，远程控制能否使用还取决于版本和组织的可信设备要求。")
+    if _footprint_state(footprints, DESKTOP_FOOTPRINTS) is True:
+        notes.append("桌面应用启动的内置终端可能使用不同的环境，不能套用独立终端的结果。")
     notes_html = "".join(f"<li>{_escape(note)}</li>" for note in notes) or "<li>无额外提示。</li>"
     pretty_json = _escape(json.dumps(report, indent=2, ensure_ascii=False))
 
@@ -1176,6 +1251,8 @@ def render_html_report(report):
     .kv {{ font-size: 13.5px; }}
     .kv div {{ padding: 4px 0; border-bottom: 1px dashed var(--border); }}
     .kv strong {{ display: inline-block; min-width: 148px; }}
+    .log-options {{ list-style: none; padding: 0; }}
+    .log-options li {{ margin: 6px 0; }}
     .callout {{
       background: #FBF6EA;
       border: 1px solid #E3D3AD;
@@ -1275,6 +1352,8 @@ def render_html_report(report):
           <div><strong>原生 Desktop 足迹</strong> {_escape(desktop_flag)}</div>
           <div><strong>本地 CLI 足迹</strong> {_escape(cli_flag)}</div>
           <div><strong>本地 MCP 桥接数量</strong> {_escape(mcp_summary)}</div>
+          <h3>内容日志 · OpenTelemetry</h3>
+          {_content_logging_html(boundary)}
         </div>
         <div>
           <div style="font-size:13.5px; font-weight:600; margin-bottom:6px;">CLI 隐私和后台请求配置</div>
