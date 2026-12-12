@@ -1171,6 +1171,8 @@ def render_html_report(report):
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 14px;
     }}
+    .grid-2 > * {{ min-width: 0; overflow-wrap: anywhere; }}
+    .grid-2 .pill {{ max-width: 100%; white-space: normal; }}
     .kv {{ font-size: 13.5px; }}
     .kv div {{ padding: 4px 0; border-bottom: 1px dashed var(--border); }}
     .kv strong {{ display: inline-block; min-width: 148px; }}
@@ -1210,7 +1212,6 @@ def render_html_report(report):
       td:nth-child(2), td:nth-child(3) {{ display: inline-block; }}
       .pill {{ max-width: 100%; white-space: normal; overflow-wrap: anywhere; }}
       .card, .hero {{ padding: 14px; overflow-wrap: anywhere; }}
-      .grid-2 > * {{ min-width: 0; }}
     }}
     @media print {{
       body {{ background: #fff; padding: 0; }}
