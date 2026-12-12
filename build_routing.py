@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate or check a narrowly scoped v2rayN routing-rule import file."""
+"""Generate or check v2rayN routing rules, or audit domain-list coverage offline."""
 
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -63,6 +64,85 @@ CLAUDE_ECOSYSTEM_DOMAINS = [
 ANTHROPIC_IPV4_CIDRS = [
     "160.79.104.0/21",
 ]
+
+
+# Public service hostnames for offline comparison only. No browsing history or rule changes.
+AUDIT_DOMAIN_GROUPS = {
+    "eligibility": ("goodstack.io", "help.goodstack.org"),
+    "shared": ("datadoghq-browser-agent.com", "hexagon-analytics.com", "segment.com", "statsigapi.net"),
+    "first_party": ("assets.claude.com", "maps.claudeusercontent.com", "pages.claudeusercontent.com"),
+    "resources": ("mapsresources-pa.googleapis.com", "places.googleapis.com", "playwright.download.prss.microsoft.com"),
+    "integrations": (
+        "mcp.box.com", "mcp.dropbox.com", "mcp.figma.com", "mcp.notion.com", "mcp.slack.com",
+        "mcp.linear.app", "mcp.atlassian.com", "mcp.asana.com", "mcp.strava.com",
+        "services.functionhealth.com", "bedrock-mantle.us-east-1.api.aws", "resource.services.ai.azure.com",
+    ),
+}
+MAX_DOMAIN_FILE_BYTES = 1024 * 1024
+DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _read_domain_entries(path):
+    try:
+        path = local_path(path)
+        check_ancestors(path.parent)
+        info = checked_stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DOMAIN_FILE_BYTES:
+            raise ValueError
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError
+            data = stream.read(MAX_DOMAIN_FILE_BYTES + 1)
+        if len(data) > MAX_DOMAIN_FILE_BYTES:
+            raise ValueError
+        return data.decode("utf-8-sig").splitlines()
+    except (OSError, RuntimeError, SnapshotError, ValueError):
+        # Filesystem and decoder errors can include private paths or bytes.
+        raise ValueError("Use a regular local UTF-8 domain list up to 1 MiB without links.") from None
+
+
+def audit_domains(entries=None):
+    """Compare fixed public hostnames to a static list. Never emit the supplied rules."""
+    domains, keywords = set(), set()
+    for line_no, line in enumerate(CLAUDE_ECOSYSTEM_DOMAINS if entries is None else entries, 1):
+        line = line.strip().lower()
+        if not line or line.startswith("#"):
+            continue
+        kind, _, value = line.partition(":")
+        if kind == "domain":
+            value = value.removesuffix(".")
+            if len(value) <= 253 and all(DOMAIN_LABEL.fullmatch(label) for label in value.split(".")):
+                domains.add(value)
+                continue
+        elif kind == "keyword" and re.fullmatch(r"[a-z0-9._-]{1,253}", value):
+            keywords.add(value)
+            continue
+        raise ValueError(f"Expected domain:hostname or keyword:text at line {line_no}.")
+    if not domains and not keywords:
+        raise ValueError("The domain list has no entries.")
+
+    counts = dict.fromkeys(("exact", "parent", "keyword", "unlisted"), 0)
+    hosts = []
+    for group, names in AUDIT_DOMAIN_GROUPS.items():
+        for name in names:
+            if name in domains:
+                match = "exact"
+            elif any(name.endswith("." + suffix) for suffix in domains):
+                match = "parent"
+            elif any(key in name for key in keywords):
+                match = "keyword"
+            else:
+                match = "unlisted"
+            counts[match] += 1
+            hosts.append({"host": name, "group": group, "match": match})
+    return {
+        "snapshotDate": "2026-12-13",
+        "source": "bundled" if entries is None else "custom",
+        "trafficVerified": False,
+        "counts": counts,
+        "hosts": hosts,
+    }
 
 
 def ecosystem_prefix():
@@ -136,6 +216,12 @@ def main(argv=None):
         "print-doh-domains",
         help=f"Print the {domain_count} Claude ecosystem domains for remote DoH pinning.",
     )
+    audit = actions.add_parser(
+        "audit-domains", help="Compare the five-client snapshot to a domain list offline (JSON).",
+        description="Check static list membership only. Unlisted hosts do not imply traffic or a DNS leak.",
+    )
+    audit.add_argument("--domains-file", type=Path,
+                       help="Local UTF-8 file with one domain: or keyword: per line (default: bundled list).")
     for action in (generate, validate):
         mode_group = action.add_mutually_exclusive_group()
         mode_group.add_argument(
@@ -158,6 +244,9 @@ def main(argv=None):
         if args.action == "print-doh-domains":
             for item in CLAUDE_ECOSYSTEM_DOMAINS:
                 print(item)
+        elif args.action == "audit-domains":
+            entries = _read_domain_entries(args.domains_file) if args.domains_file is not None else None
+            print(json.dumps(audit_domains(entries), indent=2))
         elif args.action == "generate":
             raw_out = local_path(args.output)
             if os.path.lexists(raw_out):

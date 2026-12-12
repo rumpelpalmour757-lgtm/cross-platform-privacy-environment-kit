@@ -25,6 +25,17 @@ CLI_ANTI_TELEMETRY_KEYS = (
     "DISABLE_GROWTHBOOK",
 )
 
+# Inspect content logging separately from the first-party telemetry opt-outs.
+CLI_CONTENT_LOGGING_KEYS = (
+    "OTEL_LOG_SYSTEM_PROMPTS",  # Static observation only, no documented runtime semantics.
+    "OTEL_LOG_USER_PROMPTS",
+    "OTEL_LOG_ASSISTANT_RESPONSES",
+    "OTEL_LOG_TOOL_CONTENT",
+    "OTEL_LOG_MANAGED_SETTINGS",
+    "OTEL_LOG_TOOL_DETAILS",
+    "OTEL_LOG_RAW_API_BODIES",
+)
+
 
 # https://code.claude.com/docs/en/env-vars distinguishes presence from boolean switches.
 PRESENCE_FLAGS = {
@@ -217,6 +228,35 @@ def _any_switch(*states):
     if True in states:
         return True
     return None if None in states else False
+
+
+def _audit_content_logging(layers, env):
+    """Inspect shell and user settings for an ordinary terminal launch, without reading logs."""
+    raw = {key: _observed_setting(layers[:1], key, env) for key in CLI_CONTENT_LOGGING_KEYS}
+    # https://code.claude.com/docs/en/env-vars documents the fallback and two body modes.
+    if raw["OTEL_LOG_ASSISTANT_RESPONSES"] is MISSING:
+        raw["OTEL_LOG_ASSISTANT_RESPONSES"] = raw["OTEL_LOG_USER_PROMPTS"]
+    flags = {key: _switch_state(key, value) for key, value in raw.items()}
+    body_mode = raw["OTEL_LOG_RAW_API_BODIES"]
+    if isinstance(body_mode, str) and body_mode.startswith("file:"):
+        # Check for a nonempty directory component without touching the filesystem.
+        flags["OTEL_LOG_RAW_API_BODIES"] = True if body_mode[5:].strip() else None
+    elif flags["OTEL_LOG_RAW_API_BODIES"] and body_mode != "1":
+        flags["OTEL_LOG_RAW_API_BODIES"] = None
+
+    # Project settings have special restrictions, including some off-only exceptions.
+    # Inventory names separately without inferring the effective runtime value.
+    project_keys = set()
+    incomplete = False
+    for data, state in layers[1:]:
+        if state == "absent":
+            continue
+        entries = data.get("env", {}) if isinstance(data, dict) else None
+        if state != "read" or not isinstance(entries, dict):
+            incomplete = True
+            continue
+        project_keys.update(key for key in CLI_CONTENT_LOGGING_KEYS if key in entries)
+    return {"flags": flags, "projectKeys": sorted(project_keys), "projectReadIncomplete": incomplete}
 
 
 def _audit_privacy_controls(layers, env):
@@ -419,6 +459,7 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         "cliAntiTelemetryFlags": {f"{key}_enabled": state for key, state in switches.items()},
         "cliAntiTelemetryUndetermined": [key for key, state in switches.items() if state is None],
         "cliPrivacyControls": controls,
+        "cliContentLogging": _audit_content_logging(layers, env_map),
         "cliWhitespacePresenceFlags": whitespace_presence,
         "cliPrivacyProjectComparison": project_comparison,
         "cliSettingsSources": {scope: state for scope, (_, state) in settings_layers.items()},

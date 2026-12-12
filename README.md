@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
+本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
 
 下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
 
@@ -60,6 +60,23 @@ python3 environment_report.py --html-out ./env-health.html
 ```
 
 用浏览器打开体检单，查看哪些项目已有证据、哪些存在缺口。标为 `unknown` 的项目表示工具未取得足够证据。分享报告前，请检查其中的时区、UTC 偏移和区域语言。
+
+**这次源码更新（尚未打进上方的发布包）**：Windows 体检只把明确显示 `Connected` 的网卡算作已连接。网卡状态缺失、无法判断默认路由时，体检单显示“未知”。如果系统没有明确记录加密 DNS（DoH）是否允许退回普通 DNS，也不能判为通过。报告会在相关项目下给出只读排查命令。体检只检查配置，无法证明流量实际走了哪条路。
+
+如果你保存过完整的 JSON 体检单，可以离线按新规则复核。导入前先检查文件内容，生成的网页也会包含导入的 JSON。个人体检单可能含有时区、区域语言等本机信息，公开分享时只摘录需要的结论。下面的命令只读取旧文件，另存一份网页，不采集当前电脑的信息。
+
+```powershell
+py -3 .\environment_report.py --from-json .\env-health.json --html-out .\env-health-rechecked.html --quiet
+```
+
+当文件包含网络、客户端边界和本地数据三部分原始记录时，工具会重新计算摘要。只剩摘要的文件保留原结果。旧版采集时已经丢失的细节无法补回，想知道当前状态请重新运行上面的体检命令。
+
+### 五端隐私复核（2026-12-13，源码版）
+
+解压源码后，双击 [docs/index.html](docs/index.html)，打开「五端检查与报告」。可以分别核对苹果手机和平板、Mac、Android、Windows、网页和命令行工具（CLI）。[五端隐私检查与外联记录（公开脱敏版）](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)把商店披露、安装包声明和历史联网实测分开列出。已发布的 `v0.4.5` 压缩包不含这次更新。
+
+- **内容日志**　体检单会单独检查终端环境和用户设置中的 7 个 `OTEL_LOG_*` 选项。`cliContentLogging` 只记录状态和已知键名，不读取日志正文，不输出日志路径。`OTEL_LOG_SYSTEM_PROMPTS` 只在静态样本中发现，实际作用待核实。项目里出现的键名单列，不能据此推断程序实际记录了什么。可对照官方[环境变量](https://code.claude.com/docs/en/env-vars)、[设置范围](https://code.claude.com/docs/en/settings-reference)和[监控说明](https://code.claude.com/docs/en/monitoring-usage)。
+- **域名对照**　运行 `python3 build_routing.py audit-domains`（Windows 可用 `py -3` 替换 `python3`）。24 个样本中有 4 个直接匹配内置清单，3 个由上级域名覆盖，17 个未列入。这些主机名是服务商通用地址，不代表个人访问记录。未列入不代表发生了访问或泄漏。也可以加 `--domains-file claude-doh-domains.txt` 指定本地 UTF-8 文本，每行一条 `domain:` 或 `keyword:` 规则，最大 1 MiB。检查过程不联网、不写入配置。
 
 ### 按平台选择入口
 
@@ -85,9 +102,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Inspect-WindowsFirewal
 py -3 .\audit_client_boundary.py
 ```
 
-`environment_report.py` 已内置合并 `audit_client_boundary.py`，输出三态安全摘要（**已通过 / 存在缺口 / 未知盲区 `unknown`**）与可离线双击浏览/打印存 PDF 的 HTML 体检单；自动遮盖个人用户名、自定义网卡名与本地 MCP 命令，并核查 CLI 5 项防后台外联开关与本地 MCP 桥接数量（加 `--project-dir <项目目录>` 时把该项目的 `.mcp.json` 也算进去；配置文件读不了时记为 `unknown`，不当作 0）。指定项目时也核对其 `.claude/settings.json` 和 `.claude/settings.local.json`。离线结果反映读到的配置，不能验证运行中的 CLI 是否信任该项目，或是否受管理员策略覆盖。关于桌面端，统一体检只报告本机是否装了 Desktop；MSIX 自动写入的防火墙放行规则要看 `Inspect-WindowsFirewall.ps1` 输出的 `MsixClaudeOutboundAllowCount`。Windows 的系统 DNS 一项要每一行列了解析器的网卡记录都设成严格的系统 DoH 自动升级才算通过，TUN 网卡、虚拟网卡、没连上的网卡和 IPv6 记录（例如系统默认的 `fec0:0:0:ffff::1` 这类占位解析器）都算在内，有一行不满足就记 `unknown`；说明里按“地址族 #接口编号”列出这些行，可以用 `Get-DnsClientServerAddress` 对照。
+`environment_report.py` 会调用 `audit_client_boundary.py`，在可离线阅读和打印的 HTML 体检单中标出「已通过」「存在缺口」「未知」。报告会遮盖个人用户名、自定义网卡名和本地 MCP 命令。除了内容日志，还会核对 5 个后台请求开关和本地 MCP 桥接数量。加 `--project-dir <项目目录>` 时也检查项目里的 `.mcp.json`、`.claude/settings.json` 和 `.claude/settings.local.json`。读取失败时标为未知。离线体检无法确认运行中的 CLI 是否信任该项目，或管理员策略是否生效。
 
-> **CLI 防后台外联开关的取舍**：设置 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`（或 `DISABLE_GROWTHBOOK`）会一并关闭远程功能开关评估，依赖特性门控的功能（如 Channels、`/rc` 远程控制等，参见 `anthropics/claude-code#36460`）会静默不可用；该变量还会把自动更新、错误上报与 `/feedback` 打包关掉，需自行跟进版本升级；恢复默认须从配置/环境中删除变量键而非改成 `0` 或 `false`。这几项只控制客户端运营遥测，不涉及账户级模型训练设置，详见 [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)。
+桌面端的体检结果只反映本机是否留下了客户端相关文件。要看 Windows 已启用的出站放行规则，运行 [Inspect-WindowsFirewall.ps1](Inspect-WindowsFirewall.ps1)。`MsixClaudeOutboundAllowCount` 用规则名和分组提供线索。`OutboundAllowProgramChecks` 按程序文件名分别统计 `ClaudeExe` 和 `CoworkSvcExe`。如果结果为空，或 `Unavailable` 大于零，就有规则没读全。匹配文件名无法证明安装来源和实际流量。
+
+Windows 的系统 DNS 只有在所有列出解析器的网卡记录都严格启用系统 DoH 自动升级时才算通过。检查范围包括 TUN、虚拟网卡、未连接的网卡和 IPv6 占位解析器。无法确认时会标为 `unknown`，并按「地址族 #接口编号」列出待核对项，可用 `Get-DnsClientServerAddress` 对照。
+
+> **远程控制要单独确认。** 只设置 `DISABLE_TELEMETRY` 或 `DO_NOT_TRACK` 后，远程控制仍可能可用，取决于客户端版本和组织的受信任设备要求。`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 还会影响自动更新等功能。请按[官方说明](https://code.claude.com/docs/en/remote-control)核对，账号的模型训练偏好另见 [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)。
 
 > 体检单里没有用户名和路径，但带着宿主机的时区、UTC 偏移和区域语言，转发或公开前请留意。此修订的源码和分发 ZIP 都包含 `.gitignore`，默认忽略根目录下的 `.html`、`env-health*.html`、`env-health*.json`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
 
@@ -231,7 +252,7 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
       2. <b>路由工作台</b>：与 <code>build_routing.py</code> 同源的 5 套预设（分流 + 生态置顶、全公网 + 生态置顶、标准国内直连分流、标准全公网代理、外网优先分流），实时预览、复制或下载路由 JSON 与 30 项加密 DNS 清单。<br>
       3. <b>Windows 防火墙规划器</b>：与 <code>build_kill_switch.py</code> 同源的规则表与 IPv4 补集区间计算、DHCP 漏填预警、断网开关与 LAN DNS 旁路防护命令生成（卸载命令单独一块）与副作用提示。<br>
       4. <b>跨端隐私自检清单</b>：参考 <code>PRIVACY-CHECKLIST.md</code> 整理（条目与文档不一一对应），可勾选并自动保存在本地浏览器 <code>localStorage</code>，支持一键导出 Markdown / JSON 验收记录。<br>
-      5. <b>干净版报告浏览器</b>：可视化对照 CLI 冷启动归零实测、MSIX 防火墙规则的离线静态拆检、三态体检与工程权衡卡片、「网页登录卡在哪一步？」分步排查、五端边界矩阵与六大常见误区卡片；右下角随时可展开「哈基米贴士」。
+      5. <b>五端检查与报告</b>　按平台查看权限和日志核对项，筛选 24 个样本域名，另可查阅旧版 CLI 冷启动记录和 Windows 安装包声明。
     </td>
   </tr>
 </table>
@@ -248,9 +269,9 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 完整原创报告见 **[docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)**，与操作清单 [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)、[PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) 互相对应。报告采用干净原创结构，覆盖六大核心内容：
 
 1. **研究方法与能力边界**：严格区分「本机独立实测验证」与「社区公开研究背景」，拒绝夸大网络工具的边界。
-2. **五端客户端网络边界矩阵**：逐端梳理独立隔离浏览器、官方 CLI、官方 Windows MSIX Desktop、独立科研桌面端与 Android 原生 App 能管什么、管不了什么。
+2. **五端隐私检查**　苹果端分开列出 iOS 和 macOS，另有 Android、Windows、网页和 CLI。每项都标出样本范围和需要在本机确认的内容。
 3. **四层无侵入本机实测（已彻底脱敏）**：包括 CLI `2.1.330` 未登录冷启动从 **3 次外联 + 549 KB（241 条事件）** 降为 **0** 的对照验证；Desktop `6.28899.6` MSIX 安装包的离线静态拆检（清单里声明了两条出站 `Allow` 规则，与断网兜底的冲突是按清单和防火墙求值规则推断的，没有在已安装的环境里观测）；以及 39 个目标的分流与 DoH 对账（这 39 个目标的逐条清单没有随仓库发布，仓库里能复核的是现行 30 项生态条目和几个网段）。
-4. **工程盲区与 Cage 个案**。报告第 4 节区分了出口信誉、本地 MCP 桥接和桌面渲染的观察范围。第 4.2 节核对了两次客机网关事件，并按验证框加载失败、手动完成后循环、返回站点后出现限制提示三个阶段给出记录方法。
+4. **本机检查的局限**　报告第 4 节说明如何分别核对桌面图形报错、网络中断和网页登录提示，以及公开反馈时应省略哪些信息。
 5. **工具包落地映射与操作副作用**：把每条实证直接落到本仓库的对应脚本与参数，并如实写明每一项副作用。
 6. **干净的外部参考索引**：不夹带任何第三方原文，主要背景来源的公开链接收录在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；正文里另有少量就地引用的官方文档链接。
 

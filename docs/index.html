@@ -30,7 +30,7 @@
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-routing" data-tab="routing">路由工作台</button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-firewall" data-tab="firewall">断网与 DNS 规划器</button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-checklist" data-tab="checklist">跨端自检清单</button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-report" data-tab="report">干净版实测报告</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-report" data-tab="report">五端检查与报告</button>
       </div>
     </nav>
   </header>
@@ -47,7 +47,7 @@
         <div class="hero-cta">
           <button type="button" class="btn btn-primary" data-jump="routing">打开路由 JSON 生成器</button>
           <button type="button" class="btn btn-navy" data-jump="firewall">规划 Windows 断网开关</button>
-          <button type="button" class="btn" data-jump="report">查看干净原创实测报告</button>
+          <button type="button" class="btn" data-jump="report">查看五端与域名对照</button>
           <a class="btn" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">阅读完整 Markdown 报告</a>
         </div>
         <div class="grid-4">
@@ -296,10 +296,41 @@
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>干净原创报告精要：跨端边界与独立四层实测</h2>
-            <p>已彻底移除全部第三方原文镜像与微信文章，保留脱敏后的本机独立四层实测数据与可复核出处索引。</p>
+            <h2>五端隐私检查</h2>
+            <p>2026-12-13 样本。苹果端拆成两行，方便分别查看手机和电脑。以下版本仅供对照，网页不会读取你的设备。</p>
           </div>
-          <a class="btn btn-sm btn-primary" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">打开完整 Markdown 报告</a>
+          <button type="button" class="btn btn-sm btn-primary" data-jump="checklist">打开自检清单</button>
+        </div>
+        <div class="table-wrap">
+          <table id="boundaryTable">
+            <thead><tr><th>客户端</th><th>样本</th><th>证据来源</th><th>建议核对</th></tr></thead>
+            <tbody id="boundaryTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>24 个域名与随包清单的对照</h2>
+            <p>这 24 个服务商主机名只用来对照内置的 30 条规则，不代表个人访问记录。未单列的域名仍可能命中其他规则，不能据此推断流量去向。连接器和云服务按实际使用情况核对。</p>
+          </div>
+        </div>
+        <div class="chip-row" id="auditFilters" role="group" aria-label="按匹配方式筛选"></div>
+        <div id="auditResults" aria-live="polite"></div>
+        <details class="triage-step">
+          <summary>如何对照自己的域名清单？</summary>
+          <p>在工具包目录运行 <code>python3 build_routing.py audit-domains --domains-file my-domains.txt</code>。Windows 可将 <code>python3</code> 换成 <code>py -3</code>。使用 UTF-8 纯文本，每行一条 <code>domain:</code> 或 <code>keyword:</code> 规则。只在本机比对，无需上传文件。</p>
+        </details>
+      </div>
+
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>历史对照 · 2026-11-23</h2>
+            <p>旧版冷启动测试和安装包分析分别保留，12 月的静态检查没有重做这组联网实验。</p>
+          </div>
+          <a class="btn btn-sm btn-primary" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">查看公开脱敏报告</a>
         </div>
 
         <div class="grid-2">
@@ -314,9 +345,9 @@
                 </div>
                 <div class="bar-track"><div class="bar-fill-danger" style="width:100%;"></div></div>
                 <div style="display:flex; justify-content:space-between; font-size:13px; margin-top:8px;">
-                  <span>开启 5 项开关后 · 外部连接</span><strong style="color:var(--ok);">0 次（完全归零）</strong>
+                  <span>开启 5 项开关后 · 外部连接</span><strong style="color:var(--ok);">0 次（当次观测）</strong>
                 </div>
-                <div class="bar-track"><div class="bar-fill-ok" style="width:2%;"></div></div>
+                <div class="bar-track"><div class="bar-fill-ok" style="width:0%;"></div></div>
               </div>
               <div class="metric-row">
                 <div style="display:flex; justify-content:space-between; font-size:13px;">
@@ -326,27 +357,27 @@
                 <div style="display:flex; justify-content:space-between; font-size:13px; margin-top:8px;">
                   <span>开启 5 项开关后 · 本地遥测落盘</span><strong style="color:var(--ok);">0 B（0 条事件）</strong>
                 </div>
-                <div class="bar-track"><div class="bar-fill-ok" style="width:2%;"></div></div>
+                <div class="bar-track"><div class="bar-fill-ok" style="width:0%;"></div></div>
               </div>
             </div>
           </div>
 
           <!-- 实测可视化 2: Windows 防火墙优先级冲突 -->
           <div class="card" style="box-shadow:none; margin:0;">
-            <h3 style="margin:0 0 8px; font-size:16.5px;">静态拆检：Windows 防火墙规则求值优先级与 MSIX 穿透</h3>
-            <p style="margin:0 0 12px; font-size:13px; color:var(--muted);">离线拆检官方 Windows Desktop MSIX（<code>6.28899.6</code>）清单发现其声明了两条全配置 TCP 出站允许规则。下面的穿透结论是按清单和防火墙求值规则推断的，没有在已安装的环境里观测。</p>
+            <h3 style="margin:0 0 8px; font-size:16.5px;">Windows 出站规则与 MSIX 声明</h3>
+            <p style="margin:0 0 12px; font-size:13px; color:var(--muted);">离线拆检官方 Windows Desktop MSIX（<code>6.28899.6</code>）清单发现其声明了两条全配置 TCP 出站允许规则。12 月样本仍有这两条声明。是否已安装、当前是否生效，需另查本机。</p>
             <div style="display:grid; gap:9px;">
               <div class="callout callout-ok">
-                <strong>最高优先级 · 显式 Block 规则</strong><br>
-                <code>Manage-WindowsKillSwitch.ps1</code> 写入的物理网卡显式阻断规则，可压制所有显式 Allow 规则。
-              </div>
-              <div class="callout callout-danger">
-                <strong>中等优先级 · MSIX 自动写入的显式 Allow（穿透风险）</strong><br>
-                <code>AppxManifest.xml</code> 为 <code>Claude.exe</code> 与 <code>cowork-svc.exe</code> 声明放行全网卡 TCP；按推断，断 TUN 时可能直接穿透默认出站阻止。
+                <strong>第一步 · 核查程序</strong><br>
+                运行 <code>Inspect-WindowsFirewall.ps1</code>，在 <code>OutboundAllowProgramChecks</code> 里查看 <code>ClaudeExe</code> 与 <code>CoworkSvcExe</code> 的计数。
               </div>
               <div class="callout">
-                <strong>最低优先级 · DefaultOutboundAction = Block</strong><br>
-                仅靠全局默认阻止无法拦住显式 Allow；需借助 <code>Inspect-WindowsFirewall.ps1</code> 定期核查 <code>MsixClaudeOutboundAllowCount</code>。
+                <strong>第二步 · 确认检查范围</strong><br>
+                若结果为空，或 <code>Unavailable</code> 大于零，说明检查不完整。<code>MsixClaudeOutboundAllowCount</code> 只按规则名称等文字匹配。
+              </div>
+              <div class="callout">
+                <strong>第三步 · 复核实际适用条件</strong><br>
+                同名程序也可能来自其他安装方式。结合网络配置和适用范围判断，单凭计数不能确认真实连接。
               </div>
             </div>
           </div>
@@ -391,7 +422,7 @@
         </details>
         <details class="triage-step">
           <summary>手动完成后，验证框又出现</summary>
-          <p>保持同一网络出口，用受支持的普通浏览器和 Cage 在同一页面各手动测试一次。分别记录结果、时间，以及页面显示的错误码和 Ray ID。如果只有 Cage 能重复出现这个现象，再查扩展、脚本加载和连接稳定性。无痕窗口可用于排查扩展或缓存干扰。</p>
+          <p>检查浏览器是否受支持、扩展是否影响页面、连接是否稳定。完整错误记录留在本机，公开分享时只描述出现问题的步骤。</p>
         </details>
         <details class="triage-step">
           <summary>验证已通过，返回 Claude 后才看到限制提示</summary>
@@ -399,30 +430,6 @@
         </details>
         <p>Cloudflare 官方文档 · <a href="https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/" target="_blank" rel="noopener">验证框错误码</a> · <a href="https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/" target="_blank" rel="noopener">验证循环排查</a></p>
       </section>
-
-      <!-- 五端边界对照表 -->
-      <div class="card section">
-        <div class="section-head">
-          <div>
-            <h2>五端客户端边界对照矩阵</h2>
-            <p>看清“代理能管的”与“原生 App 本地枚举管不到的”，合理分配各端职责。</p>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table id="boundaryTable">
-            <thead>
-              <tr>
-                <th>入口类型</th>
-                <th>冷启动外联</th>
-                <th>宿主时区 / 语言</th>
-                <th>本地硬件 / 网卡枚举</th>
-                <th>推荐定位</th>
-              </tr>
-            </thead>
-            <tbody id="boundaryTableBody"></tbody>
-          </table>
-        </div>
-      </div>
 
       <!-- 六大常见认知误区 -->
       <div class="card section">

@@ -800,6 +800,45 @@ th {
   white-space: nowrap;
 }
 
+#boundaryTable td, #panel-report code, .audit-group { overflow-wrap: anywhere; }
+#boundaryTable td:first-child { width: 18%; }
+#boundaryTable td:nth-child(3) { width: 24%; }
+#auditResults {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.audit-group {
+  border-top: 2px solid var(--accent-light);
+  padding-top: 10px;
+  font-size: 14px;
+  min-width: 0;
+}
+.audit-group ul { list-style: none; padding: 0; margin: 6px 0; }
+.audit-group li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-soft);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.audit-group code { font-size: 12px; min-width: 0; }
+.audit-group .badge { flex-shrink: 0; }
+@media (max-width: 740px) {
+  #boundaryTable, #boundaryTable tbody, #boundaryTable tr, #boundaryTable td { display: block; }
+  #boundaryTable td { width: auto !important; border: 0; padding: 2px 0; }
+  #boundaryTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #boundaryTable tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  #boundaryTable td:nth-child(2), #boundaryTable td:nth-child(3) {
+    color: var(--muted);
+    font-size: 12.5px;
+    display: inline;
+  }
+  #boundaryTable td:nth-child(3)::before { content: " · "; }
+}
+
 /* 实测对比柱状条 */
 .metric-compare {
   display: grid;

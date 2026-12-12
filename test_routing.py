@@ -10,6 +10,7 @@ from build_routing import (
     ANTHROPIC_IPV4_CIDRS,
     ANTHROPIC_IPV6_BLOCK,
     CLAUDE_ECOSYSTEM_DOMAINS,
+    audit_domains,
     build_rules,
     main,
     unique_json_object,
@@ -18,6 +19,69 @@ from build_routing import (
 
 
 ROOT = Path(__file__).resolve().parent
+
+
+class DomainAuditTests(unittest.TestCase):
+    def test_snapshot_counts_and_existing_rules_unchanged(self):
+        before = list(CLAUDE_ECOSYSTEM_DOMAINS)
+        output = StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(main(["audit-domains"]), 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["snapshotDate"], "2026-12-13")
+        self.assertEqual(report["source"], "bundled")
+        self.assertIs(report["trafficVerified"], False)
+        self.assertEqual(report["counts"], {"exact": 4, "parent": 3, "keyword": 0, "unlisted": 17})
+        rows = {row["host"]: row for row in report["hosts"]}
+        self.assertEqual(len(rows), 24)
+        self.assertEqual(rows["segment.com"]["match"], "exact")
+        self.assertEqual(rows["maps.claudeusercontent.com"]["match"], "parent")
+        self.assertEqual(rows["help.goodstack.org"]["match"], "unlisted")
+        self.assertEqual(sum(row["group"] == "integrations" for row in rows.values()), 12)
+        self.assertEqual(before, CLAUDE_ECOSYSTEM_DOMAINS)
+
+    def test_label_boundary_and_precedence_are_independent_of_entry_order(self):
+        entries = ["keyword:map", "domain:laude.com", "domain:claudeusercontent.com",
+                   "domain:maps.claudeusercontent.com", "keyword:pages"]
+        report = audit_domains(entries)
+        self.assertEqual(report, audit_domains(reversed(entries)))
+        matches = {row["host"]: row["match"] for row in report["hosts"]}
+        self.assertEqual(matches["assets.claude.com"], "unlisted")
+        self.assertEqual(matches["maps.claudeusercontent.com"], "exact")
+        self.assertEqual(matches["pages.claudeusercontent.com"], "parent")
+        self.assertEqual(matches["mapsresources-pa.googleapis.com"], "keyword")
+
+    def test_custom_list_is_read_only_and_not_disclosed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "personal-rules.txt"
+            payload = b"\xef\xbb\xbf# example\r\n\r\ndomain:CLAUDE.COM.\r\ndomain:internal.invalid\r\nkeyword:private-tag"
+            path.write_bytes(payload)
+            output = StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                self.assertEqual(main(["audit-domains", "--domains-file", str(path)]), 0)
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            for private in (path.name, "internal.invalid", "private-tag"):
+                self.assertNotIn(private, output.getvalue())
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["source"], "custom")
+            self.assertEqual(report["counts"], {"exact": 0, "parent": 1, "keyword": 0, "unlisted": 23})
+
+    def test_invalid_lists_stop_without_echoing_the_file_or_its_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "personal-rules.txt"
+            for data in (None, b"# empty", b"\xff", b"domain:", b"keyword:", b"domain:private..invalid",
+                         b"domain:valid.invalid\nhttps://private.invalid", b"keyword:private item"):
+                with self.subTest(data=data):
+                    if data is not None:
+                        path.write_bytes(data)
+                    errors = StringIO()
+                    with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+                        main(["audit-domains", "--domains-file", str(path)])
+                    self.assertEqual(raised.exception.code, 1)
+                    self.assertIn("Error:", errors.getvalue())
+                    self.assertNotIn("personal-rules", errors.getvalue())
+                    self.assertNotIn("private", errors.getvalue())
 
 
 class RoutingTests(unittest.TestCase):

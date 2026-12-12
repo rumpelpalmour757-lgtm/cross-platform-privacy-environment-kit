@@ -135,7 +135,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["clientBoundary"]["status"], "collected")
         self.assertIn("localMcpBridges", report["clientBoundary"]["data"])
         summary = report["summary"]
-        self.assertEqual(summary["totalChecks"], 10)
+        self.assertEqual(summary["totalChecks"], 11)
         self.assertEqual(
             sum(summary["counts"].values()),
             summary["totalChecks"],
@@ -341,6 +341,51 @@ class ReportTests(unittest.TestCase):
             html_text = out_html.read_text(encoding="utf-8")
             self.assertIn("跨平台网络隐私与本机边界体检报告", html_text)
             self.assertIn("exit_ip_reputation", html_text)
+
+    def test_saved_observations_replace_stale_pass_without_network_collection(self):
+        report = {
+            "platform": "Windows",
+            "network": {"status": "collected", "data": {
+                "Routing": {"ActiveStore": "observed", "Candidates": [
+                    {"DestinationPrefix": "0.0.0.0/0", "AddressFamily": "IPv4", "InterfaceState": None},
+                ]},
+                "Dns": {"AdapterResolvers": "observed", "Interfaces": [
+                    {"ResolverCount": 1, "AutoUpgradeCount": 1, "AutoUpgradeWithFallback": None},
+                ]},
+            }},
+            "clientBoundary": {"status": "unavailable"},
+            "claudeLocalData": {"status": "unavailable"},
+            "summary": {"counts": {"pass": 2}, "checks": [
+                {"id": "routing_and_ipv6_surface", "status": "pass"},
+                {"id": "system_dns_observations", "status": "pass"},
+            ]},
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch("environment_report.build_report") as collect:
+            source = Path(tmp) / "old.json"
+            saved = Path(tmp) / "rechecked.json"
+            page = Path(tmp) / "rechecked.html"
+            source.write_text(json.dumps(report), encoding="utf-8")
+            code = main(["--from-json", str(source), "--json-out", str(saved), "--html-out", str(page), "--quiet"])
+            self.assertEqual(code, 2)  # Two collectors were unavailable in the saved snapshot.
+            collect.assert_not_called()
+            self.assertEqual(json.loads(source.read_text(encoding="utf-8")), report)
+            summary = json.loads(saved.read_text(encoding="utf-8"))["summary"]
+            self.assertIn("routing_and_ipv6_surface", summary["blindSpots"])
+            self.assertIn("system_dns_observations", summary["blindSpots"])
+            html = page.read_text(encoding="utf-8")
+            self.assertIn("建议排查", html)
+            self.assertIn("Get-NetIPInterface", html)
+            self.assertIn("Get-DnsClientDohServerAddress", html)
+
+    def test_network_hints_are_specific_to_windows_and_nonpassing_checks(self):
+        self.assertNotIn("Get-NetIPInterface", render_html_report({"platform": "Linux"}))
+        sample = {"platform": "Windows", "summary": {"checks": [
+            {"id": "routing_and_ipv6_surface", "status": "pass"},
+            {"id": "system_dns_observations", "status": "pass"},
+        ]}}
+        self.assertNotIn("建议排查", render_html_report(sample))
+        sample["summary"]["checks"][0]["status"] = "gap"
+        self.assertIn("Get-NetRoute", render_html_report(sample))
 
     def test_cli_refuses_symlink_html_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -551,8 +596,81 @@ class RoutingSurfaceTests(unittest.TestCase):
         self.assertEqual(check["status"], "pass")
         self.assertIn("was not determined", check["detail"])
 
+    def test_windows_routes_require_evidence_of_connection(self):
+        v4 = {"AddressFamily": "IPv4", "DestinationPrefix": "0.0.0.0/1", "InterfaceState": "Connected"}
+        v6 = {"AddressFamily": "IPv6", "DestinationPrefix": "8000::/1", "InterfaceState": "Connected"}
+
+        def status(rows, interfaces="observed"):
+            routing = {"ActiveStore": "observed", "Interfaces": interfaces, "Candidates": rows}
+            return routing_check({"Routing": routing}, "Windows")["status"]
+
+        for state in (None, 1, True, "", "Unknown"):
+            with self.subTest(state=state):
+                self.assertEqual(status([dict(v4, InterfaceState=state)]), "unknown")
+                self.assertEqual(status([v4, dict(v6, InterfaceState=state)]), "unknown")
+        self.assertEqual(status([v4], "unavailable"), "unknown")
+        self.assertEqual(status([v4, None]), "unknown")
+        self.assertEqual(status([v4, {"DestinationPrefix": "::/0"}]), "unknown")
+        self.assertEqual(status([dict(v4, DestinationPrefix="192.0.2.0/24")]), "unknown")
+        self.assertEqual(status([dict(v4, InterfaceState=None), v6]), "gap")
+        self.assertEqual(status([v4, dict(v6, InterfaceState="Disconnected")]), "pass")
+        self.assertEqual(status([dict(v4, InterfaceState="Disconnected")]), "gap")
+        self.assertEqual(status([]), "gap")
+
 
 class EvidenceCompletenessTests(unittest.TestCase):
+    def test_cli_content_logging_is_independent_and_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "OTEL_LOG_RAW_API_BODIES": "file:/private/sensitive-folder",
+                "OTEL_LOG_USER_PROMPTS": "1",
+                "OTEL_LOG_TOOL_CONTENT": "invalid-secret-value",
+            }
+            data = audit_client_boundary.collect_boundary_audit(system="Linux", home=tmp, env=env)
+            wrapped = boundary_report(data)
+            checks = checks_by_id(wrapped)
+            self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "pass")
+            self.assertEqual(checks["cli_content_logging"]["status"], "gap")
+            self.assertIn("助手回复", checks["cli_content_logging"]["detail"])
+            self.assertIn("另有配置未能确认", checks["cli_content_logging"]["detail"])
+            page = render_html_report(wrapped)
+            self.assertIn("当前设置可能影响远程控制", page)
+            self.assertIn("OTEL_LOG_RAW_API_BODIES", page)
+            self.assertNotIn("sensitive-folder", page)
+            self.assertNotIn("invalid-secret-value", page)
+
+    def test_cli_logging_partial_or_legacy_records_cannot_pass(self):
+        def status(config):
+            return checks_by_id(boundary_report({"cliContentLogging": config}))["cli_content_logging"]["status"]
+
+        flags = dict.fromkeys(audit_client_boundary.CLI_CONTENT_LOGGING_KEYS, False)
+        self.assertEqual(status(None), "unknown")
+        self.assertEqual(status({"flags": {}, "projectReadIncomplete": False}), "unknown")
+        self.assertEqual(status({"flags": flags, "projectReadIncomplete": True}), "unknown")
+        self.assertEqual(status({"flags": flags, "projectReadIncomplete": False}), "pass")
+        for invalid in (0, 1, "false", None, []):
+            with self.subTest(invalid=invalid):
+                partial = dict(flags, OTEL_LOG_RAW_API_BODIES=invalid)
+                self.assertEqual(status({"flags": partial, "projectReadIncomplete": False}), "unknown")
+
+    def test_cli_content_html_separates_project_settings_and_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".config" / "Claude").mkdir(parents=True)
+            project = root / "project"
+            (project / ".claude").mkdir(parents=True)
+            (project / ".claude" / "settings.json").write_text(
+                '{"env":{"OTEL_LOG_TOOL_CONTENT":"1"}}', encoding="utf-8",
+            )
+            data = audit_client_boundary.collect_boundary_audit(
+                system="Linux", home=root, env={"DO_NOT_TRACK": "1"}, project_dir=project,
+            )
+            page = render_html_report(boundary_report(data))
+            self.assertIn("项目文件另有这些键，未据此推断生效状态：工具输出", page)
+            self.assertIn("可信设备要求", page)
+            self.assertIn("不能套用独立终端的结果", page)
+
     def _dns(self, rows):
         report = {
             "platform": "Windows",
@@ -595,6 +713,20 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertNotIn("Wi-Fi", check["detail"])
         many = [dict(rows[2], InterfaceIndex=index) for index in range(10)]
         self.assertIn("IPv4 #7 and 2 more", self._dns(many)["detail"])
+
+    def test_windows_dns_requires_explicit_zero_for_fallback_and_empty_rows(self):
+        row = {"ResolverCount": 1, "AutoUpgradeCount": 1}
+        strict = dict(row, AutoUpgradeWithFallback=0)
+        self.assertEqual(self._dns([row])["status"], "unknown")
+        for invalid in (None, False, 0.0, -1, "0"):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self._dns([dict(row, AutoUpgradeWithFallback=invalid)])["status"], "unknown")
+                self.assertEqual(self._dns([strict, {"ResolverCount": invalid}])["status"], "unknown")
+        self.assertEqual(self._dns([strict, None])["status"], "unknown")
+        self.assertEqual(self._dns([dict(strict, RegisteredDohCount=0)])["status"], "unknown")
+        dns = {"AdapterResolvers": "observed", "SystemRegistrations": "unavailable", "Interfaces": [strict]}
+        report = {"platform": "Windows", "network": {"status": "collected", "data": {"Dns": dns}}}
+        self.assertEqual(checks_by_id(report)["system_dns_observations"]["status"], "unknown")
 
     def _mcp(self, **bridges):
         return checks_by_id(boundary_report({"localMcpBridges": bridges}))["local_mcp_host_bridges"]

@@ -145,6 +145,115 @@ class ClientBoundaryAuditTests(unittest.TestCase):
         kwargs.setdefault("env", {})
         return boundary.collect_boundary_audit(system="Linux", home=home, **kwargs)
 
+    def test_content_logging_checks_only_the_seven_flags_and_redacts_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = self._audit(root)
+            report = self._audit(root, env={
+                "OTEL_LOG_SYSTEM_PROMPTS": "1",
+                "OTEL_LOG_USER_PROMPTS": "TRUE",
+                "OTEL_LOG_ASSISTANT_RESPONSES": "off",
+                "OTEL_LOG_TOOL_CONTENT": "0",
+                "OTEL_LOG_MANAGED_SETTINGS": "private-prompt",
+                "OTEL_LOG_TOOL_DETAILS": "1",
+                "OTEL_LOG_RAW_API_BODIES": "file:/private-directory",
+                "OTEL_LOG_UNRECOGNIZED": "private-payload",
+                "OTEL_EXPORTER_OTLP_ENDPOINT": "https://private-collector.example.invalid",
+            })
+        expected = {
+            "OTEL_LOG_SYSTEM_PROMPTS": True, "OTEL_LOG_USER_PROMPTS": True,
+            "OTEL_LOG_ASSISTANT_RESPONSES": False, "OTEL_LOG_TOOL_CONTENT": False,
+            "OTEL_LOG_MANAGED_SETTINGS": None, "OTEL_LOG_TOOL_DETAILS": True,
+            "OTEL_LOG_RAW_API_BODIES": True,
+        }
+        self.assertEqual(baseline["cliContentLogging"], {
+            "flags": dict.fromkeys(expected, False), "projectKeys": [], "projectReadIncomplete": False,
+        })
+        self.assertEqual(report["cliContentLogging"], {
+            "flags": expected, "projectKeys": [], "projectReadIncomplete": False,
+        })
+        self.assertEqual(report["cliPrivacyControls"], baseline["cliPrivacyControls"])
+        self.assertEqual(report["cliAntiTelemetryFlags"], baseline["cliAntiTelemetryFlags"])
+        for private in ("private-", "OTEL_LOG_UNRECOGNIZED", "OTEL_EXPORTER_OTLP_ENDPOINT"):
+            self.assertNotIn(private, json.dumps(report))
+
+    def test_content_logging_uses_terminal_and_user_settings_and_lists_project_keys_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "private-user-settings"
+            project = root / "private-project"
+            config.mkdir()
+            (project / ".claude").mkdir(parents=True)
+            user, tool, details = "OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_TOOL_DETAILS"
+            (config / "settings.json").write_text(json.dumps({"env": {
+                user: "true", tool: "off", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }}), encoding="utf-8")
+            (project / ".claude" / "settings.json").write_text(
+                json.dumps({"env": {user: "off", tool: "1", "OTEL_LOG_UNKNOWN": "1"}}), encoding="utf-8",
+            )
+            (project / ".claude" / "settings.local.json").write_text(
+                json.dumps({"env": {tool: "", details: "1", "OTEL_LOG_RAW_API_BODIES": "file:private-path"}}),
+                encoding="utf-8",
+            )
+            options = {"env": {user: "0", tool: "1"}, "config_dir": config}
+            base = self._audit(root, **options)
+            report = self._audit(root, project_dir=project, **options)
+        self.assertTrue(base["cliPrivacyControls"]["telemetryOptOut"])
+        self.assertIs(base["cliContentLogging"]["flags"][user], True)
+        self.assertIs(base["cliContentLogging"]["flags"][tool], False)
+        logging = report["cliContentLogging"]
+        self.assertEqual(logging["projectKeys"], sorted([user, tool, details, "OTEL_LOG_RAW_API_BODIES"]))
+        self.assertFalse(logging["projectReadIncomplete"])
+        self.assertEqual(logging["flags"], base["cliContentLogging"]["flags"])
+        self.assertIs(logging["flags"][details], False)
+        self.assertIs(logging["flags"]["OTEL_LOG_RAW_API_BODIES"], False)
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_assistant_response_logging_inherits_prompt_setting_only_when_missing(self):
+        prompts, responses = "OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for env, expected in (
+                ({prompts: "1"}, True), ({prompts: "unknown"}, None), ({prompts: "1", responses: "0"}, False),
+                ({prompts: "0", responses: "1"}, True), ({prompts: "1", responses: "invalid"}, None),
+            ):
+                with self.subTest(env=env):
+                    flags = self._audit(root, env=env)["cliContentLogging"]["flags"]
+                    self.assertIs(flags[responses], expected)
+            (root / ".claude").mkdir()
+            (root / ".claude" / "settings.json").write_text(
+                json.dumps({"env": {responses: "0"}}), encoding="utf-8",
+            )
+            flags = self._audit(root, env={prompts: "1", responses: "1"})["cliContentLogging"]["flags"]
+            self.assertIs(flags[responses], False)
+
+    def test_api_body_modes_do_not_read_or_reveal_log_directories(self):
+        key = "OTEL_LOG_RAW_API_BODIES"
+        with tempfile.TemporaryDirectory() as tmp:
+            for value, expected in (
+                ("1", True), ("0", False), ("file:private-dir", True), (r"file:C:\private-dir", True),
+                ("file:", None), ("file:   ", None), ("true", None), ("private-value", None),
+            ):
+                with self.subTest(value=value):
+                    report = self._audit(Path(tmp), env={key: value})
+                    self.assertIs(report["cliContentLogging"]["flags"][key], expected)
+                    self.assertNotIn("private-", json.dumps(report))
+
+    def test_content_logging_unreadable_and_malformed_settings_are_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".claude").mkdir()
+            path = root / ".claude" / "settings.json"
+            key = "OTEL_LOG_MANAGED_SETTINGS"
+            for raw in ('{invalid', '{"env":[]}', '{"env":{"OTEL_LOG_MANAGED_SETTINGS":{"private-value":true}}}'):
+                with self.subTest(raw=raw):
+                    path.write_text(raw, encoding="utf-8")
+                    report = self._audit(root, env={key: "1"})
+                    self.assertIsNone(report["cliContentLogging"]["flags"][key])
+                    self.assertEqual(report["cliContentLogging"]["projectKeys"], [])
+                    self.assertFalse(report["cliContentLogging"]["projectReadIncomplete"])
+                    self.assertNotIn("private-value", json.dumps(report))
+
     def test_counts_per_project_entries_in_cli_state_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -301,6 +410,7 @@ class ClientBoundaryAuditTests(unittest.TestCase):
                     report = self._audit(root)
                 self.assertEqual(report["cliSettingsReadState"], expected)
                 self.assertEqual(report["localMcpBridges"]["claudeCliMcpUnreadableConfigCount"], 1)
+                self.assertTrue(all(state is None for state in report["cliContentLogging"]["flags"].values()))
 
     def test_switch_values_follow_each_variables_documented_semantics(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -424,6 +534,8 @@ class ClientBoundaryAuditTests(unittest.TestCase):
             report = self._audit(root, project_dir=project)
             self.assertEqual(report["cliSettingsSources"]["projectLocal"], "invalid_json")
             self.assertTrue(all(state is None for state in report["cliPrivacyControls"].values()))
+            self.assertTrue(all(state is False for state in report["cliContentLogging"]["flags"].values()))
+            self.assertTrue(report["cliContentLogging"]["projectReadIncomplete"])
             self.assertIsNone(report["environmentVariableFlags"]["ANTHROPIC_BASE_URL_set"])
             self.assertTrue(any("could not be read" in note for note in report["boundaryNotes"]))
             # A readable higher file overrides an unread lower one for only the keys it defines.

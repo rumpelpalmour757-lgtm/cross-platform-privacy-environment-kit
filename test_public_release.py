@@ -199,6 +199,21 @@ def _gate_run(run_id, event, started, status="completed", conclusion="success", 
 
 
 class PublicReleaseTests(unittest.TestCase):
+    def test_public_review_omits_private_sources_and_identifiers(self):
+        # Do not echo a matched value into public CI logs.
+        patterns = {
+            "private source link": r"(?:drive|docs)\.google\.com/|(?:oai-)?library-file:|file-inline-libfile_",
+            "email address": r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
+            "local user directory": r"(?:/(?:home|Users)/|[A-Z]:\\+Users\\+)[a-z0-9_.-]+[/\\]",
+            "unique identifier": r"\b(?:[0-9a-f]{32,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b",
+        }
+        for rel in ("docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md", "docs/app.js", "docs/index.html",
+                    "PRIVACY-CHECKLIST.md", "CLAUDE-PROXY-OPTIMIZATION-GUIDE.md", "mobile/README.md"):
+            content = (REPO / rel).read_text(encoding="utf-8")
+            for kind, pattern in patterns.items():
+                if re.search(pattern, content, re.IGNORECASE):
+                    self.fail(f"{rel}: review potential {kind} before publication")
+
     def test_mit_license_and_notices_present(self):
         license_text = (REPO / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("MIT License", license_text)
@@ -395,7 +410,8 @@ const ks = app.computeKillSwitchPlan({
   dhcpRaw: "192.168.1.1",
   usesDhcp: true
 });
-console.log(JSON.stringify({ routing, ksRanges: ks.ipv4BlockedRanges, ksDhcpWarn: ks.dhcpMissingWarning }));
+console.log(JSON.stringify({ routing, domains: app.auditBundledDomains(),
+                             ksRanges: ks.ipv4BlockedRanges, ksDhcpWarn: ks.dhcpMissingWarning }));
 """
         proc = subprocess.run(
             [node, "-e", script, str(REPO / "docs" / "app.js")],
@@ -405,6 +421,7 @@ console.log(JSON.stringify({ routing, ksRanges: ks.ipv4BlockedRanges, ksDhcpWarn
             check=True,
         )
         data = json.loads(proc.stdout)
+        self.assertEqual(data["domains"], build_routing.audit_domains()["hosts"])
         expected_cases = {
             "base_split": build_routing.build_rules(False, False, claude_ecosystem=False),
             "base_global": build_routing.build_rules(False, True, claude_ecosystem=False),

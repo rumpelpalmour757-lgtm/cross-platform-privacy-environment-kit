@@ -347,11 +347,12 @@
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Inspect-WindowsFirewall.ps1",
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Watch-WindowsTunnelGuard.ps1 -Action Evaluate",
         "",
-        "# 2. 校验随包路由模板",
+        "# 2. 对照 24 个样本域名，再校验随包路由模板",
+        "py -3 .\\build_routing.py audit-domains",
         "py -3 .\\build_routing.py validate .\\routing-claude-ecosystem.json --claude-ecosystem",
         "py -3 .\\build_routing.py validate .\\routing-claude-global.json --global-proxy --claude-ecosystem"
       ].join("\n"),
-      note: "如果使用官方 Windows 桌面端 MSIX，请务必核查 Inspect-WindowsFirewall.ps1 输出中的 MsixClaudeOutboundAllowCount，避免安装清单自动放行穿透断网兜底。"
+      note: "用 OutboundAllowProgramChecks 核对程序名。MsixClaudeOutboundAllowCount 仅按规则名称提供线索。"
     },
     {
       id: "unix",
@@ -362,6 +363,7 @@
       commands: [
         "# 1. 一键导出三态体检单与可打印 HTML（含边界与 MCP 盘点）",
         "python3 environment_report.py --html-out ./env-health.html",
+        "python3 build_routing.py audit-domains",
         "",
         "# 2. 盘点并备份 Claude 本地数据（备份前检查 settings / .mcp.json 里的明文密钥）",
         "# 目标目录要先建好，而且只有自己能访问",
@@ -425,7 +427,7 @@
       num: 1,
       title: "只读体检与客户端边界识别",
       scripts: ["environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "inspect_unix_network.py"],
-      solves: "一键输出三态摘要（已通过 / 存在缺口 / 未知盲区）与可打印离线 HTML 体检单，覆盖路由与 IPv6 暴露面、防火墙状态、宿主机时区/语言、CLI 5 项防外联开关、本地 MCP 桥接数量，并报告是否装了桌面端；MSIX 放行规则的数量要看 Inspect-WindowsFirewall.ps1。",
+      solves: "体检单列出路由与 DNS、防火墙、桌面端文件痕迹、CLI 隐私设置、7 项内容日志选项和本地 MCP 桥接数量。Windows 程序出站规则另看 Inspect-WindowsFirewall.ps1。仅凭文件名无法确认程序来源。",
       tradeoff: "所有输出自动脱敏个人路径、网卡名与 MCP 命令；出口 IP 历史信誉、运行态 GPU/TPM 与平台政策显式标为 unknown，不能替代受控断线演练。"
     },
     {
@@ -500,8 +502,12 @@
     { id: "win-dns-guard", cat: "Windows 网络与防火墙", priority: "高", title: "分流模式下已核对物理网卡路由器 53 端口防旁路与防自锁", desc: "运行 Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters 与 Watch-WindowsTunnelGuard.ps1 -Action Evaluate；无 TUN 或连接酒店认证页 Wi-Fi 时使用 -Action Suspend 或 Watch 自适应挂起。" },
     { id: "win-any-wifi-dns", cat: "Windows 网络与防火墙", priority: "高", title: "切 Wi-Fi 与认证页保留 NCSI 探测、直连改用 IP-DoH 并关闭并发 DNS 风暴", desc: "确认 Inspect-WindowsFirewall.ps1 的 CaptivePortalDetectionLikelyEnabled 为 true 且无频繁 WLAN AutoConfig 4003 重置；客户端直连 DNS 可改用 TCP/443 IP 直连 DoH（如 223.5.5.5 / 1.12.12.12）+ UDP 兜底，启用 ServeStale 并关闭 ParallelQuery 并发双发。" },
     { id: "win-killswitch-dhcp", cat: "Windows 网络与防火墙", priority: "高", title: "启用断网开关且使用 DHCP 时已填写 -DhcpServer", desc: "防止 DHCP 续租被阻断导致租约到期突然断网（v0.3.8 起 Install 会自动拦截漏填）。" },
-    { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已复核防火墙放行项与 MSIX 自动放行规则", desc: "运行 Inspect-WindowsFirewall.ps1 确认 MsixClaudeOutboundAllowCount 为 0，无多余第三方全地址出站放行。" },
+    { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已复核防火墙放行项与 MSIX 自动放行规则", desc: "用 Inspect-WindowsFirewall.ps1 核对 OutboundAllowProgramChecks 和规则适用范围。读不到应用筛选器时先保留未知。" },
     { id: "win-ipv6-idle", cat: "Windows 网络与防火墙", priority: "中", title: "已检查所有物理网卡（含断开的以太网）的 IPv6 绑定", desc: "避免日后插上有线网线或连接新热点时经物理网卡走原生 IPv6 绕行。" },
+    { id: "cli-content-audit", cat: "浏览器与客户端边界", priority: "高", title: "已核对终端的内容日志设置", desc: "查看 cliContentLogging，核对用户输入、助手回复、工具输出和原始请求的记录范围。项目声明和用户设置分开看。" },
+    { id: "desktop-consent", cat: "浏览器与客户端边界", priority: "中", title: "已核对 macOS 桌面端授权与启动方式", desc: "复核文件、麦克风、自动化权限。桌面端与独立终端的启动环境可能不同。" },
+    { id: "app-consent", cat: "移动端 Android & iOS", priority: "中", title: "已在手机或平板核对实际应用权限", desc: "检查定位、相机和麦克风，使用 Android 时还要确认日历和健康数据授权。商店声明不能代替本机检查。" },
+    { id: "web-integrations", cat: "浏览器与客户端边界", priority: "中", title: "已核对网站权限与第三方连接器", desc: "只核对确实使用的集成。域名对照结果不能证明服务已获授权或发生访问。" },
     { id: "cli-flags", cat: "浏览器与客户端边界", priority: "高", title: "已核对独立 CLI 环境的后台连接配置", desc: "运行 audit_client_boundary.py，检查遥测、错误上报、更新和功能标志等项目。不要把文件读取失败或取决于项目信任的结果勾为通过。" },
     { id: "host-boundary", cat: "浏览器与客户端边界", priority: "高", title: "明确区分隔离浏览器与宿主机原生客户端边界", desc: "不把宿主机原生桌面端与隔离浏览器混用；Web 高敏会话固定在独立隔离浏览器内完成。" },
     { id: "local-mcp-bridges", cat: "浏览器与客户端边界", priority: "高", title: "已核查本地 MCP 与宿主机桥接插件（localMcpBridges）", desc: "运行 environment_report.py --html-out 或 audit_client_boundary.py 查看本地 Desktop/CLI 的 MCP 配置数量，确认没有无意间把读取宿主机时钟或本地文件的桥接工具带入隔离会话。" },
@@ -517,64 +523,83 @@
     { id: "account-privacy", cat: "备份与应急验证", priority: "中", title: "已核对账户隐私训练开关并了解服务地区政策边界", desc: "按个人偏好检查账户隐私选项；明确网络工程不替代官方地区政策与服务条款。" }
   ];
 
+  // Only compare the published sample with the bundled list. No requests or rule changes.
+  const AUDIT_DOMAIN_GROUPS = {
+    eligibility: ["goodstack.io", "help.goodstack.org"],
+    shared: ["datadoghq-browser-agent.com", "hexagon-analytics.com", "segment.com", "statsigapi.net"],
+    first_party: ["assets.claude.com", "maps.claudeusercontent.com", "pages.claudeusercontent.com"],
+    resources: ["mapsresources-pa.googleapis.com", "places.googleapis.com", "playwright.download.prss.microsoft.com"],
+    integrations: ["mcp.box.com", "mcp.dropbox.com", "mcp.figma.com", "mcp.notion.com", "mcp.slack.com", "mcp.linear.app", "mcp.atlassian.com", "mcp.asana.com", "mcp.strava.com", "services.functionhealth.com", "bedrock-mantle.us-east-1.api.aws", "resource.services.ai.azure.com"],
+  };
+  const AUDIT_GROUP_LABELS = {
+    eligibility: "资格服务", shared: "公共组件", first_party: "自有资源",
+    resources: "地图与软件资源", integrations: "按需集成"
+  };
+  const MATCH_LABELS = { exact: "直接匹配", parent: "上级域覆盖", keyword: "关键词匹配", unlisted: "未单列" };
+
+  function auditBundledDomains() {
+    const domains = new Set(CLAUDE_ECOSYSTEM_DOMAINS.filter(r => r.startsWith("domain:")).map(r => r.slice(7)));
+    const keywords = CLAUDE_ECOSYSTEM_DOMAINS.filter(r => r.startsWith("keyword:")).map(r => r.slice(8));
+    const hosts = [];
+    for (const [group, names] of Object.entries(AUDIT_DOMAIN_GROUPS)) {
+      for (const host of names) {
+        let match = "unlisted";
+        if (domains.has(host)) match = "exact";
+        else if ([...domains].some(domain => host.endsWith("." + domain))) match = "parent";
+        else if (keywords.some(word => host.includes(word))) match = "keyword";
+        hosts.push({host, group, match});
+      }
+    }
+    return hosts;
+  }
+
   const BOUNDARY_ROWS = [
     {
-      client: "隔离浏览器（Web）",
-      cold: "打开页面即加载前端与风控脚本",
-      locale: "可在独立配置内保持一致",
-      hw: "受浏览器沙盒约束；切忌局部魔改指纹",
-      role: "高敏感 Web 会话的首选隔离入口"
+      client: "Apple · iOS / iPadOS", sample: "1.261209.19", evidence: "商店隐私声明",
+      review: "核对定位、相机和麦克风权限。商店列出粗略位置，实际授权以设备为准。"
     },
     {
-      client: "独立 CLI 终端",
-      cold: "默认 3 次外联 + 549 KB；开 5 项开关归零",
-      locale: "HTTP 头与遥测无时区/语言；仅注纯 ASCII 日期",
-      hw: "随机 64 位软件 ID（无默认主板序列号）",
-      role: "加固 5 项开关后的独立开发终端"
+      client: "Apple · macOS", sample: "19.9903.1", evidence: "桌面包权限说明",
+      review: "查看麦克风、摄像头、文件和自动化授权。应用声明权限不代表用户已经同意。"
     },
     {
-      client: "Windows 桌面端（MSIX）",
-      cold: "早于登录即触发更新与 Sentry；个人 1P 关不掉核心遥测",
-      locale: "直接上报宿主机真实时区与语言",
-      hw: "持久化 ant-did + TPM 随机密钥 + MSIX 防火墙放行冲突",
-      role: "非必需保持不装；若装须清理防火墙 Allow 规则"
+      client: "Android", sample: "1.261210.19", evidence: "商店披露，另有旧版 1.260817.0 安装包",
+      review: "检查位置、日历和健康数据的实际授权。旧包的备份范围不能直接套到新版。"
     },
     {
-      client: "Android 原生 App",
-      cold: "启动即初始化 SDK 与网络探测",
-      locale: "读取系统时区、语言与 SIM 运营商代码",
-      hw: "应用层可直读 ANDROID_ID 与物理网卡公网 IPv6",
-      role: "网络层可补强，但不可等同于桌面隔离环境"
+      client: "Windows", sample: "19.9903.1", evidence: "MSIX 安装清单",
+      review: "核对 Claude.exe 和 cowork-svc.exe 的出站规则。规则名、应用筛选器和真实流量要分别确认。"
     },
     {
-      client: "iOS 原生 / 浏览器",
-      cold: "受系统沙盒与代理规则约束",
-      locale: "遵循系统语言与区域设置",
-      hw: "无公开跨应用硬件硬码或物理网卡越权枚举",
-      role: "配合 IPv6 接管与加密 DNS 作移动辅助端"
+      client: "Web", sample: "2026-12-13", evidence: "公开资源和桌面内置网页",
+      review: "核对站点权限和已授权的第三方连接。内置网页中的域名不能证明浏览器访问过。"
+    },
+    {
+      client: "独立终端 · CLI", sample: "2.1.346", evidence: "静态配置项",
+      review: "查看体检单的内容日志项和远程控制提示。下方 2.1.330 的历史实测只适用于当时的样本。"
     }
   ];
 
   const MYTHS = [
     {
-      q: "误区 1：PC 端会读取主板 / 硬盘序列号做永久硬件封禁？",
-      verdict: "实证否决",
-      a: "Desktop 与 CLI 源码与实测均不默认采集物理硬件序列号（桌面端使用随机持久化 UUID 与 TPM/Secure Enclave 随机密钥对，CLI 仅在手动同时开启特定 OTel 变量时才读取系统机器 ID）。真正能在应用层读取系统硬码并枚举物理网卡公网 IPv6 的是 Android 原生 App。"
+      q: "误区 1：安装包里有系统信息相关字段，就能确定账号受限原因？",
+      verdict: "证据不足",
+      a: "静态字段只能说明样本中出现过相关代码。要判断是否读取、是否传输、服务端如何使用，需要分别核实。"
     },
     {
-      q: "误区 2：只把 ANTHROPIC_BASE_URL 指向自建中转，CLI 就不会连官方？",
-      verdict: "实证否决",
-      a: "CLI 的第一方判定函数完全不检查 ANTHROPIC_BASE_URL。实测在不配防外联开关时，哪怕未登录也会发起 3 次 api.anthropic.com:443 外联，并由 GrowthBook 定时上报 apiBaseUrlHost。必须补齐全部 5 项防后台外联开关方可归零。"
+      q: "误区 2：改了 API 地址就能确定所有请求的去向？",
+      verdict: "范围不同",
+      a: "一次业务请求的去向不能代表更新、连接器或日志的去向。按应用和用途分别检查，分享体检单前不要附上带密钥的地址。"
     },
     {
-      q: "误区 3：设了 DISABLE_TELEMETRY=1 就彻底静默、什么都不发？",
-      verdict: "实证纠偏",
-      a: "CLI 环境变量对桌面端完全无效；在 CLI 内部，推理请求体携带的 metadata.user_id 属于业务载荷而非遥测通道，无法通过遥测变量移除；此外还需叠加 DISABLE_GROWTHBOOK=1 等 5 项变量才可彻底阻断后台外联。"
+      q: "误区 3：退出使用统计后，内容日志也会一起关闭？",
+      verdict: "分开检查",
+      a: "请另外查看 OpenTelemetry 内容日志。只配置退出使用统计，也不能断言远程控制不可用，还需核对客户端版本和组织的可信设备要求。"
     },
     {
-      q: "误区 4：同一台电脑装了 Desktop 和 CLI 就会自动跨进程互扫？",
-      verdict: "实证纠偏",
-      a: "独立终端运行的 CLI 与未联动的桌面端在代码层没有自动跨进程互扫桥接；真正产生硬关联的是在桌面端内部直接拉起 CLI/Cowork 会话（且桌面端会清空内置 CLI 的外部中转环境变量），或两端共享同一出口与时间窗。"
+      q: "误区 4：独立终端的设置能直接代表桌面应用启动的终端？",
+      verdict: "启动方式不同",
+      a: "桌面应用可以单独设置启动环境。请在实际使用的入口核对有效设置，避免把普通终端的体检结果当成桌面应用的连接记录。"
     },
     {
       q: "误区 5：单页指纹检测网站跑出低分就代表链路完全干净？",
@@ -582,9 +607,9 @@
       a: "单页工具看到的是当前浏览器能呈现的特征。要确认 DNS 或出口路径，需另看相应的网络记录。页面能识别简中字体，本身不足以判断账号受限的原因。"
     },
     {
-      q: "误区 6：套一层虚拟机把网络锁死零泄露，运行环境就一定更干净？",
-      verdict: "工程权衡",
-      a: "Cage 案例里的 26 条 WebGL 错误都出现在最后一次 Desktop 启动之后。报告缺少账号首次受限时间和可复核的网页验证失败记录。即使图形错误发生在先，要判断因果关系，也需要同一故障的独立证据。维护者可以先查有网关关闭和恢复记录的两次客机断网。"
+      q: "误区 6：虚拟机网络检查通过，就能排除其他故障？",
+      verdict: "分开核对",
+      a: "虚拟机能否联网、图形功能是否正常、账号是否可用，需要分别核对。先检查网关和本机图形状态，再按网页提示确认登录结果。公开反馈时仅保留故障类别和相对顺序。"
     }
   ];
 
@@ -593,8 +618,8 @@
     "装 Windows 断网开关前先看一眼是不是 DHCP 网卡！家用 Wi-Fi 和手机热点一定要填 -DhcpServer，不然租约一到期就会断网喵。",
     "装了 LAN DNS Guard 以后，如果哪天关掉代理想裸连，记得先跑 -Action Remove，不然指向路由器的 DNS 查询全都会被挡住！",
     "网页卡在验证时，先记下看到的原文和时间。报告页可以按「验证框空白」「反复验证」「通过后收到提示」查看排查办法。",
-    "CLI 终端千万别只改一个 ANTHROPIC_BASE_URL 就收工——补齐 5 项防后台外联开关，实测冷启动外联直接从 3 次 / 549 KB 归零！",
-    "如果这台 Windows 上装过官方桌面端 MSIX，记得跑 Inspect-WindowsFirewall.ps1 查一眼 MsixClaudeOutboundAllowCount，防它穿透断网兜底。",
+    "看看体检单里的内容日志，尤其是提问、回复、工具输出和请求正文。只查静态配置，无法判断它们有没有发出。",
+    "用 Inspect-WindowsFirewall.ps1 看 OutboundAllowProgramChecks。Unavailable 大于零时，有些规则还没核实。",
     "改完手机 v2rayNG 的 DNS 或路由规则后，光点保存不算生效！一定要回到主页点一次「停止」再「启动」重新加载核心喵。",
     "千万别为了躲 WLAN AutoConfig 4003 把 Windows 的 EnableActiveProbing 关掉！那样酒店/机场 Wi-Fi 弹不出认证页。v0.4.4 起用 Watch-WindowsTunnelGuard.ps1 的 15 秒切网宽限期 + 自动挂起/恢复，设计上兼顾认证页和防旁路（还没在 Windows 真机上验证过）喵！",
     "v0.4.1 可以直接跑 environment_report.py --html-out ./env-health.html 出一份可打印 PDF 的三态体检单！记住 unknown 代表“本地没测到”，千万别当成通过喵。",
@@ -607,7 +632,7 @@
     routing: "在路由工作台里选好模式，生成的 JSON 跟 build_routing.py 一字不差！如果配合断网开关，记得选「全公网 + 生态置顶」并把 domainStrategy 设为 AsIs。",
     firewall: "规划防火墙规则时别漏填 DHCP 服务器 IPv4 哦！这里只负责本地算区间和生成命令，绝不会偷偷改你的系统防火墙。",
     checklist: "自检清单会自动记住你的勾选进度（纯存在你本机浏览器）。全检完可以一键导出 Markdown 当作验收归档！",
-    report: "这份报告已经把原来的第三方镜像和微信原文彻底清干净了，全是脱敏后的原创实测与可查出处链接，放心公开分享！"
+    report: "先看五端检查，再按用途核对域名。静态清单只能告诉你哪些名字能匹配。"
   };
 
   /* ==================== 状态管理 ==================== */
@@ -1187,16 +1212,50 @@
   }
 
   /* ==================== 渲染 Tab 5: 报告视图 ==================== */
+  function renderDomainReview() {
+    const filters = document.getElementById("auditFilters");
+    const list = document.getElementById("auditResults");
+    if (!filters || !list) return;
+    const hosts = auditBundledDomains();
+    const labels = { all: "全部", ...MATCH_LABELS };
+    const select = (filter) => {
+      filters.querySelectorAll("button").forEach((button) => {
+        const active = button.dataset.filter === filter;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      list.innerHTML = Object.entries(AUDIT_GROUP_LABELS).map(([group, title]) => {
+        const rows = hosts.filter(h => h.group === group && (filter === "all" || filter === h.match));
+        if (!rows.length) return "";
+        return `<div class="audit-group"><strong>${title}</strong><ul>${rows.map(h =>
+          `<li><code>${escapeHtml(h.host)}</code><span class="badge">${MATCH_LABELS[h.match]}</span></li>`
+        ).join("")}</ul></div>`;
+      }).join("");
+    };
+    for (const [key, label] of Object.entries(labels)) {
+      const count = hosts.filter(h => key === "all" || h.match === key).length;
+      if (!count) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "chip";
+      button.dataset.filter = key;
+      button.textContent = label + " " + count;
+      button.addEventListener("click", () => select(key));
+      filters.appendChild(button);
+    }
+    select("all");
+  }
+
   function renderReportView() {
+    renderDomainReview();
     const tbody = document.getElementById("boundaryTableBody");
     if (tbody) {
       tbody.innerHTML = BOUNDARY_ROWS.map((r) => `
         <tr>
           <td><strong>${escapeHtml(r.client)}</strong></td>
-          <td>${escapeHtml(r.cold)}</td>
-          <td>${escapeHtml(r.locale)}</td>
-          <td>${escapeHtml(r.hw)}</td>
-          <td>${escapeHtml(r.role)}</td>
+          <td>${escapeHtml(r.sample)}</td>
+          <td>${escapeHtml(r.evidence)}</td>
+          <td>${escapeHtml(r.review)}</td>
         </tr>
       `).join("");
     }
@@ -1348,6 +1407,7 @@
     module.exports = {
       KIT_VERSION,
       buildRoutingRules,
+      auditBundledDomains,
       computeKillSwitchPlan,
       buildPlannerCommands,
       loadChecklistState,

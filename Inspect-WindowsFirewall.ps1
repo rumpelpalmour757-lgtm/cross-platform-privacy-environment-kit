@@ -34,7 +34,7 @@ $warnings = New-Object 'System.Collections.Generic.List[string]'
 $tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
 
 function Invoke-LocalFirewallProbe {
-    param([string]$Label, [scriptblock]$Body)
+    param([string]$Label, [scriptblock]$Body, [switch]$AsCollection)
 
     try {
         & $Body
@@ -43,10 +43,13 @@ function Invoke-LocalFirewallProbe {
         if (-not $warnings.Contains($message)) {
             $warnings.Add($message)
         }
+        # In Windows PowerShell 5.1 a command with no output can serialize as {}.
+        # Return an explicit null for failed scalar probes, but no row for lists.
+        if (-not $AsCollection) { return $null }
     }
 }
 
-$profiles = @(Invoke-LocalFirewallProbe 'ActiveStore firewall profiles' {
+$profiles = @(Invoke-LocalFirewallProbe -AsCollection 'ActiveStore firewall profiles' {
     Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop |
         Sort-Object -Property Name |
         ForEach-Object {
@@ -73,7 +76,7 @@ $services = @(
     }
 )
 
-$networkCategories = @(Invoke-LocalFirewallProbe 'Network connection categories' {
+$networkCategories = @(Invoke-LocalFirewallProbe -AsCollection 'Network connection categories' {
     try {
         Get-NetConnectionProfile -ErrorAction Stop |
             Group-Object -Property NetworkCategory -NoElement |
@@ -89,13 +92,38 @@ $networkCategories = @(Invoke-LocalFirewallProbe 'Network connection categories'
     }
 })
 
-$outboundRules = Invoke-LocalFirewallProbe 'ActiveStore outbound rules' {
+function Add-AllowProgramCheck {
+    param($Rule, $Checks)
+
+    try {
+        $filters = @($Rule | Get-NetFirewallApplicationFilter -ErrorAction Stop -WarningAction SilentlyContinue)
+        $incomplete = $filters.Count -eq 0
+        $files = foreach ($filter in $filters) {
+            $program = $filter.PSObject.Properties['Program']
+            if ($null -eq $program -or $program.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($program.Value)) {
+                $incomplete = $true
+                continue
+            }
+            $path = $program.Value.Trim() -replace '^"([^"]+)"$', '$1'
+            ($path -split '[\\/]')[-1]
+        }
+        # Count rules, not filter objects. Never resolve a path or return it to the caller.
+        if ($files -contains 'Claude.exe') { $Checks.ClaudeExe += 1 }
+        if ($files -contains 'cowork-svc.exe') { $Checks.CoworkSvcExe += 1 }
+        if ($incomplete) { $Checks.Unavailable += 1 }
+    } catch {
+        $Checks.Unavailable += 1
+    }
+}
+
+function Get-EnabledOutboundRuleSummary {
     $counts = [ordered]@{ Allow = 0; Block = 0; Other = 0 }
     $allowBreakdown = [ordered]@{ BuiltInOrMicrosoft = 0; OtherThirdPartyOrCustom = 0 }
     $port53BlockCount = 0
     $msixClaudeAllowCount = 0
+    $programChecks = [pscustomobject]@{ ClaudeExe = 0; CoworkSvcExe = 0; Unavailable = 0 }
     try {
-        Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop |
+        Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -ErrorAction Stop |
             Where-Object { [string]$_.Direction -eq 'Outbound' -and [string]$_.Enabled -eq 'True' } |
             ForEach-Object {
                 $rule = $_
@@ -111,6 +139,7 @@ $outboundRules = Invoke-LocalFirewallProbe 'ActiveStore outbound rules' {
                         if ($nameText -match '(?i)\b(?:Claude|Cowork)') {
                             $msixClaudeAllowCount += 1
                         }
+                        Add-AllowProgramCheck $rule $programChecks
                     }
                     'Block' {
                         $counts.Block += 1
@@ -128,7 +157,7 @@ $outboundRules = Invoke-LocalFirewallProbe 'ActiveStore outbound rules' {
             }
     } catch {
         if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound -or
-            $_.FullyQualifiedErrorId -notin @('CmdletizationQuery_NotFound,Get-NetFirewallRule')) {
+            $_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*,Get-NetFirewallRule') {
             throw
         }
     }
@@ -137,11 +166,19 @@ $outboundRules = Invoke-LocalFirewallProbe 'ActiveStore outbound rules' {
         AllowBreakdown          = [pscustomobject]$allowBreakdown
         Port53OutboundBlockCount = $port53BlockCount
         MsixClaudeAllowCount    = $msixClaudeAllowCount
+        ProgramChecks           = $programChecks
     }
 }
 
-if ($null -ne $outboundRules -and $outboundRules.MsixClaudeAllowCount -gt 0) {
-    $warnings.Add('Detected enabled Outbound Allow firewall rules matching Claude/Cowork (e.g. MSIX package rules); explicit Allow overrides DefaultOutboundAction=Block when TUN disconnects.')
+$outboundRules = Invoke-LocalFirewallProbe 'ActiveStore outbound rules' { Get-EnabledOutboundRuleSummary }
+if ($null -ne $outboundRules) {
+    if ($outboundRules.MsixClaudeAllowCount -gt 0 -or $outboundRules.ProgramChecks.ClaudeExe -gt 0 -or
+        $outboundRules.ProgramChecks.CoworkSvcExe -gt 0) {
+        $warnings.Add('Review enabled outbound Allow rules matching Claude/Cowork by name or executable. Check their conditions and any explicit Block rules locally.')
+    }
+    if ($outboundRules.ProgramChecks.Unavailable -gt 0) {
+        $warnings.Add('Some outbound Allow application filters could not be read. Program counts are lower bounds.')
+    }
 }
 
 $activeTunnelCount = Invoke-LocalFirewallProbe 'Active tunnel adapters' {
@@ -257,6 +294,7 @@ if ($null -ne $wlan4003 -and $wlan4003.Status -eq 'observed' -and $wlan4003.Last
     EnabledOutboundAllowBreakdown   = if ($null -ne $outboundRules) { $outboundRules.AllowBreakdown } else { $null }
     LanDnsPort53OutboundBlockCount  = if ($null -ne $outboundRules) { $outboundRules.Port53OutboundBlockCount } else { $null }
     MsixClaudeOutboundAllowCount    = if ($null -ne $outboundRules) { $outboundRules.MsixClaudeAllowCount } else { $null }
+    OutboundAllowProgramChecks      = if ($null -ne $outboundRules) { $outboundRules.ProgramChecks } else { $null }
     ActiveTunnelAdapterCount        = $activeTunnelCount
     ManagedGuardRules               = $managedGuardRules
     NcsiActiveProbing               = $ncsiState
@@ -266,6 +304,8 @@ if ($null -ne $wlan4003 -and $wlan4003.Status -eq 'observed' -and $wlan4003.Last
         'Counts cover enabled outbound rules in ActiveStore across all profiles. Individual rules can have additional conditions.'
         'An unset or NotConfigured action is not a verified allow or block result.'
         'Allow breakdown classifies rules heuristically by name/group without exposing paths or rule names; review third-party allow rules locally.'
+        'MsixClaudeOutboundAllowCount uses names and groups only. OutboundAllowProgramChecks counts enabled outbound Allow rules with an exact Claude.exe or cowork-svc.exe filename, at most once per program per rule.'
+        'Unavailable counts rules with incomplete application filters. Neither names nor executable matches establish MSIX origin or actual traffic.'
         'This inventory sends no traffic and cannot verify whether tunnel failure blocks subsequent connections.'
     )
 } | ConvertTo-Json -Depth 5
