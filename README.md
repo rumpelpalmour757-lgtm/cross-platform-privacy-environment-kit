@@ -15,7 +15,7 @@
   &nbsp;·&nbsp;
   <a href="#快速开始"><b>快速开始</b></a>
   &nbsp;·&nbsp;
-  <a href="#干净版跨端实测综合报告"><b>综合报告</b></a>
+  <a href="#五端隐私检查与历史记录"><b>综合报告</b></a>
   &nbsp;·&nbsp;
   <a href="#验证到哪一步"><b>验证边界</b></a>
   &nbsp;·&nbsp;
@@ -63,7 +63,9 @@ python3 environment_report.py --html-out env-health.html --share-out privacy-sum
 
 默认离线。`env-health.html` 是个人体检单，含时间、时区、区域语言、详细状态和嵌入的原始 JSON。要分享，点「一键脱敏分享 · 只导出检查结论」，或直接发送 `privacy-summary.html`。两个入口用同一份固定清单生成独立网页，只列 15 个检查名称、三种状态和合计数，不含原始字段、账户、备注、网络标识、时间或设备资料。请勿把打印的完整体检单当成分享版。
 
-只想生成结论时，保留 `--share-out privacy-summary.html` 即可。此选项也会关闭终端的原始 JSON 输出。要复核以前保存的体检单，可用 `python3 environment_report.py --from-json env-health.json --share-out privacy-summary.html`。Windows 上将 `python3` 换成 `py -3`。输入、个人报告和分享版应使用不同路径。导入时只离线重算，缺少原始证据的旧“通过”会改为“待核实”。
+只想生成结论时，保留 `--share-out privacy-summary.html` 即可。此选项也会关闭终端的原始 JSON 输出。要离线复核旧记录，可用 `python3 environment_report.py --from-json env-health.json --share-out privacy-summary.html`。Windows 上将 `python3` 换成 `py -3`。导入后，自用版和分享版都会标明“历史记录复核”。原始时间、版本和导入的附加字段只留在自用报告里。只有旧结论、缺少原始证据的项目会标为“待核实”。输入、个人报告和分享版应使用不同路径。
+
+**本机遥测目录**　体检会单独统计用户配置目录下 `telemetry` 第一层的普通文件数和字节数。不会读正文或输出文件名。空目录、目录缺失与读不到会分开显示。遇到链接、子目录、条目超过 4,096 个或不支持的存储位置时，不给出部分数量。统计仅供自查，不计入工作文件总数，不改变备份范围，也不会进入分享版。文件大小不能用来判断上传量。
 
 ### 选择联网实测或手动演练
 
@@ -190,6 +192,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 
 它只向一个网址发一次 HTTPS `HEAD` 请求，看连没连上，不报告出口 IP；默认探测地址是 `https://example.com/`，会真的向这个站点发请求，可以用 `-ProbeUrl` 换成自己的站点。未检测到活动 TUN 隧道路由时，`-Stage normal` 会默认拒绝发包，防止误用真实 IP 直连测试站点；TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`。`tun-down`、`client-down` 等断线阶段怎么做、结果怎么读，见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 的「断线演练」一节。
 
+新版脚本在预期断开时遇到连接失败或超时，且未观察到 TCP 连接，会返回 `inconclusive`（待核实），退出码从 0 改为 2。自动化脚本请同时读取 `Verdict`。观察到意外连通也会返回 2。
+
 </details>
 
 <details>
@@ -270,21 +274,21 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 
 </details>
 
-## 干净版跨端实测综合报告
+## 五端隐私检查与历史记录
 
-实测报告按客户端记录了观测条件。CLI 冷启动有本机对照记录，Windows Desktop 的防火墙结论来自安装包清单的静态分析。[查看完整报告](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)
+**11 月旧版记录已按 11 月 29 日的复核结果修订。** 默认冷启动时，客户端向本地代理发起 3 次连接尝试，代理全部拒绝。549,992 字节是本地失败缓存，无法据此确认上传量。12 月 13 日的新版检查没有重复该实验。[查看公开脱敏报告](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)
 
 <details>
 <summary>报告章节与证据来源</summary>
 
-完整原创报告见 **[docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)**，与操作清单 [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)、[PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) 互相对应。报告采用干净原创结构，覆盖六大核心内容：
+对照 [日常检查清单](PRIVACY-CHECKLIST.md) 和 [排查指南](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md) 阅读时，建议先看样本版本和观测方法。
 
-1. **研究方法与能力边界**：严格区分「本机独立实测验证」与「社区公开研究背景」，拒绝夸大网络工具的边界。
+1. **判断依据**　分开记录代码声明、代理连接尝试、本机接收与远端接收。
 2. **五端隐私检查**　苹果端分开列出 iOS 和 macOS，另有 Android、Windows、网页和 CLI。每项都标出样本范围和需要在本机确认的内容。
-3. **四层无侵入本机实测（已彻底脱敏）**：包括 CLI `2.1.330` 未登录冷启动从 **3 次外联 + 549 KB（241 条事件）** 降为 **0** 的对照验证；Desktop `6.28899.6` MSIX 安装包的离线静态拆检（清单里声明了两条出站 `Allow` 规则，与断网兜底的冲突是按清单和防火墙求值规则推断的，没有在已安装的环境里观测）；以及 39 个目标的分流与 DoH 对账（这 39 个目标的逐条清单没有随仓库发布，仓库里能复核的是现行 30 项生态条目和几个网段）。
+3. **历史记录复核**　CLI `2.1.330` 调整五项设置后，当次未见连接尝试，缓存文件也没有列出。无法证明其他场景都不会联网。Desktop `6.28899.6` 只查了安装包。39 个历史目标是旧配置的匹配样本。
 4. **本机检查的局限**　报告第 4 节说明如何分别核对桌面图形报错、网络中断和网页登录提示，以及公开反馈时应省略哪些信息。
-5. **工具包落地映射与操作副作用**：把每条实证直接落到本仓库的对应脚本与参数，并如实写明每一项副作用。
-6. **干净的外部参考索引**：不夹带任何第三方原文，主要背景来源的公开链接收录在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；正文里另有少量就地引用的官方文档链接。
+5. **工具使用限制**　列出各脚本能测什么，以及修改配置前要考虑的影响。
+6. **参考资料**　更多公开资料见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 </details>
 
@@ -296,7 +300,7 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 | 路径 / 文件 | 说明 |
 | :--- | :--- |
 | [docs/index.html](docs/index.html) · `docs/styles.css` · `docs/app.js` | 零外部依赖的离线交互式展示与配置工作台 UI（GitHub Pages 入口） |
-| [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) | 干净原创的跨端客户端边界、四层本机实测与网络防泄漏综合报告 |
+| [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md) | 五端隐私检查、历史记录复核及网络体检说明 |
 | [架构总览图](docs/images/architecture-cover.svg) | 项目徽标 `logo.svg`、架构总览图 `architecture-cover.svg` 与哈基米徽章 `hajimi-mascot.svg` |
 | [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md) · [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md) | 代理与分流落地优化指南、全平台日常/排错核对清单 |
 | [build_routing.py](build_routing.py) · [claude-doh-domains.txt](claude-doh-domains.txt) · `routing-*.json` | 30 项生态条目置顶的路由生成器、DoH 域名清单与 3 套开箱即用路由模板 |
@@ -323,7 +327,7 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 
 - **跨平台离线单元测试**：全套 `test_*.py`（项数以运行结果为准），覆盖统一三态体检与可打印 HTML 渲染/转义、本地 MCP 桥接脱敏盘点、路由生成与校验、Windows 断网开关与 LAN DNS Guard（含 `Suspend`/`Resume`、`-StartSuspended`、`-RequireActiveTunnel` 与日志故障解锁）、[Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1) 任意 Wi-Fi / 认证页状态机与 TTL 暂停标记、配置快照安全边界（含 Windows OneDrive 同步目录拦截与 `--exclude-sessions`）、Android/iOS 规则静态校验、自动同步脚本在临时仓库里的同步、还原与隐私闸门、MIT 与零镜像回归检查、GitHub Actions 提交哈希固定检查、全仓 Markdown 相对链接与发布包断链检查，以及通过 Node.js 对 `docs/app.js` 与 Python `build_routing.py` / `build_kill_switch.py` 的一致性交叉对账（平台专属用例按运行环境显式跳过）。CI 在 `ubuntu-latest`（Python 3.10、3.13 及 `tools/ci/sitecustomize.py` Windows 模拟）与 `windows-latest`（Python 3.13）上运行，并通过 `archive` 任务把 `git archive` 生成的发布包解到带空格和中文的目录后在双系统各跑一遍全套；发布工作流打包前要求目标提交上的测试全绿。`v0.4.4` 另已在简体中文 Windows 11（Python 3.12、Node.js、Windows PowerShell）实机上跑通全套离线测试。
 - **PowerShell 语法与桩逻辑核验**：所有 `.ps1` 脚本经解析与逻辑核查，确认 DHCP 漏填拦截、PowerShell 5.1 严格模式空数组分支、目录 ACL 写权限位掩码、IPv6 `@('::/1', '8000::/1')` 拆分、LAN DNS Guard 分阶段回退、`Suspend`/`Resume` 恢复、日志不可写强制解锁、`Watch-WindowsTunnelGuard.ps1` 宽限期与 Captive Portal 退避、以及两份管理脚本卸载残留规则退出码 `2` 分支已通过 Windows PowerShell 桩测试与 `Preview` 对账；仍保留的限制见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 末尾的「已知问题与版本修复记录」。
-- **本机四层无侵入实测与可视化核验**：在隔离临时目录下完成 CLI `2.1.330` 冷启动归零对照、MSIX 安装包离线静态拆检与 39 目标路由分流对账；`v0.4.1` 时用无头浏览器实拍核验了 `docs/index.html` 明暗主题与矢量图的渲染排版，后续版本对页面文案与规则表的修订通过单测与本地链接检查核对，未在真实浏览器中逐版重拍。
+- **历史记录和页面核对**　11 月的 CLI 冷启动、回环接收、安装清单和路由匹配只反映当时的样本。页面中的历史记录与当前设备的检查结果分开显示。
 - **公开前隐私与历史核查**：公开前重建单提交干净历史，确认仓库工作区与 Git 历史中均无本机用户名路径、个人代理节点链接、第三方原文镜像或微信转发原文。
 
 ### 没做的

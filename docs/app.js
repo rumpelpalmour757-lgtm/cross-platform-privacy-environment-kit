@@ -512,7 +512,7 @@
     { id: "win-dns-guard", cat: "Windows 网络与防火墙", priority: "高", title: "分流模式下已核对物理网卡路由器 53 端口防旁路与防自锁", desc: "运行 Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters 与 Watch-WindowsTunnelGuard.ps1 -Action Evaluate；无 TUN 或连接酒店认证页 Wi-Fi 时使用 -Action Suspend 或 Watch 自适应挂起。" },
     { id: "win-any-wifi-dns", cat: "Windows 网络与防火墙", priority: "高", title: "切 Wi-Fi 与认证页保留 NCSI 探测、直连改用 IP-DoH 并关闭并发 DNS 风暴", desc: "确认 Inspect-WindowsFirewall.ps1 的 CaptivePortalDetectionLikelyEnabled 为 true 且无频繁 WLAN AutoConfig 4003 重置；客户端直连 DNS 可改用 TCP/443 IP 直连 DoH（如 223.5.5.5 / 1.12.12.12）+ UDP 兜底，启用 ServeStale 并关闭 ParallelQuery 并发双发。" },
     { id: "win-killswitch-dhcp", cat: "Windows 网络与防火墙", priority: "高", title: "启用断网开关且使用 DHCP 时已填写 -DhcpServer", desc: "防止 DHCP 续租被阻断导致租约到期突然断网（v0.3.8 起 Install 会自动拦截漏填）。" },
-    { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已复核防火墙放行项与 MSIX 自动放行规则", desc: "用 Inspect-WindowsFirewall.ps1 核对 OutboundAllowProgramChecks 和规则适用范围。读不到应用筛选器时先保留未知。" },
+    { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已核对 MSIX 安装声明与本机出站规则", desc: "用 Inspect-WindowsFirewall.ps1 查看 OutboundAllowProgramChecks 和规则适用范围。读取不全时标为待核实。规则匹配不能证明程序已联网。" },
     { id: "win-ipv6-idle", cat: "Windows 网络与防火墙", priority: "中", title: "已检查所有物理网卡（含断开的以太网）的 IPv6 绑定", desc: "避免日后插上有线网线或连接新热点时经物理网卡走原生 IPv6 绕行。" },
     { id: "cli-content-audit", cat: "浏览器与客户端边界", priority: "高", title: "已核对终端的内容日志设置", desc: "查看 cliContentLogging，核对用户输入、助手回复、工具输出和原始请求的记录范围。项目声明和用户设置分开看。" },
     { id: "desktop-consent", cat: "浏览器与客户端边界", priority: "中", title: "已核对 macOS 桌面端授权与启动方式", desc: "复核文件、麦克风、自动化权限。桌面端与独立终端的启动环境可能不同。" },
@@ -586,7 +586,7 @@
     },
     {
       client: "独立终端 · CLI", sample: "2.1.346", evidence: "静态配置项",
-      review: "查看体检单的内容日志项和远程控制提示。下方 2.1.330 的历史实测只适用于当时的样本。"
+      review: "核对内容日志设置和远程控制提示。旧版 2.1.330 的记录只反映当时的连接尝试，无法推断新版行为。"
     }
   ];
 

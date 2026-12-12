@@ -212,9 +212,12 @@ def evaluate(raw):
             dns = ("pass", "系统解析返回了公网地址。结果可能来自缓存，未验证 DNS 是否加密或经过隧道。")
         else:
             dns = ("unknown", "未取得可测试的公网地址。可能是解析失败、本地映射或网络限制。")
-        ipv6 = (("pass", "本次 IPv6 连接通过 TLS 证书校验。仅说明可达，不能确认是否经过隧道。")
-                if baseline["ipv6"] == "tls" else
-                ("unknown", "未完成 IPv6 连接。不能据此认定 IPv6 被阻止或不存在泄漏。"))
+        if baseline["ipv6"] == "no_address":
+            ipv6 = ("unknown", "未取得可测的 IPv6 地址，未发起 IPv6 连接。")
+        elif baseline["ipv6"] == "tls":
+            ipv6 = ("pass", "IPv6 连接通过 TLS 证书校验。仅说明当时可达，不能确认是否经过隧道。")
+        else:
+            ipv6 = ("unknown", "未完成 IPv6 连接。不能据此认定 IPv6 被阻止或不存在泄漏。")
     return {"live_dns": dns, "live_ipv6": ipv6,
             "live_disconnect": _disconnect_result(raw.get("disconnect")),
             "live_wifi": _wifi_result(raw.get("wifi"))}
@@ -242,7 +245,8 @@ def _stages(raw):
 
 def measured(raw, check):
     phase = {"live_wifi": "wifi", "live_disconnect": "disconnect"}.get(check, "baseline")
-    return any(key == phase for key, _, _ in _stages(raw))
+    return any(key == phase and (check != "live_ipv6" or row["ipv6"] != "no_address")
+               for key, _, row in _stages(raw))
 
 
 def stage_labels(raw):

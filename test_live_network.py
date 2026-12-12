@@ -86,6 +86,14 @@ class LiveNetworkTests(unittest.TestCase):
         self.read.assert_not_called()
         self.assert_redacted(result)
 
+    def test_no_usable_ipv6_address_means_no_ipv6_probe(self):
+        self.run.return_value = lookup(V4)
+        data = live.collect()
+        self.assertTrue(live.measured(data, "live_dns"))
+        self.assertFalse(live.measured(data, "live_ipv6"))
+        self.assertIn("未发起 IPv6 连接", live.evaluate(data)["live_ipv6"][1])
+        self.create_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+
     def test_malformed_failed_or_nonpublic_lookups_never_open_a_socket(self):
         invalid = [None, 1, {}, "localhost", "0.0.0.0", "127.0.0.1", "10.2.3.4", "169.254.1.1",
                    "100.64.0.1", "224.0.0.1", "::", "::1", "fc00::1", "fe80::1%3", "ff02::1",

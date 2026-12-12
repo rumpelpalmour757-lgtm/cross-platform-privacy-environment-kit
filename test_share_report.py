@@ -97,7 +97,7 @@ class ShareReportTests(unittest.TestCase):
         source = {"summary": {"checks": [{"id": key, "status": "pass"} for key in CHECK_LABELS_ZH]}}
         self.assertEqual(render_share_html(source), render_share_html({}))
         self.assertIn("无法证明没有泄漏", render_share_html(source))
-        self.assertIn("本次解析得到公网地址", render_share_html(source))
+        self.assertIn("当时解析得到公网地址", render_share_html(source))
 
 
 if __name__ == "__main__":

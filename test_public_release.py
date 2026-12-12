@@ -199,6 +199,16 @@ def _gate_run(run_id, event, started, status="completed", conclusion="success", 
 
 
 class PublicReleaseTests(unittest.TestCase):
+    def test_historical_samples_are_separated_from_december_checks(self):
+        for name in ("README.md", "docs/index.html", "docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"):
+            with self.subTest(name=name):
+                text = (REPO / name).read_text(encoding="utf-8")
+                self.assertIn("2.1.330", text)
+                self.assertIn("549,992 字节", text)
+                self.assertIn("连接尝试", text)
+                self.assertIn("本地", text)
+                self.assertNotRegex(text, r"3 次外联|冷启动归零|549 KB|0 B（0 条事件）")
+
     def test_public_review_omits_private_sources_and_identifiers(self):
         # Do not echo a matched value into public CI logs.
         patterns = {

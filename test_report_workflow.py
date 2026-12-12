@@ -89,6 +89,59 @@ class ReportWorkflowTests(unittest.TestCase):
                 self.assertEqual(checks(json.loads(self.out.read_text(encoding="utf-8")))["live_wifi"], "unknown")
                 self.assertNotIn(PRIVATE, self.share.read_text(encoding="utf-8"))
 
+    def test_history_follows_the_input_mode_even_if_a_saved_report_claims_to_be_current(self):
+        data = evidence()
+        stamp = "2001-02-03T04:05:06Z"
+        data.update(evidenceOrigin="current_run", generatedAtUtc=stamp,
+                    liveNetwork={"schema": 1, "baseline": {"ipv4": "tls", "ipv6": "no_address"}})
+        self.source.write_text(json.dumps(data), encoding="utf-8")
+        with patch.object(er, "build_report", side_effect=AssertionError("offline")):
+            self.assertEqual(self.invoke("--from-json", self.source, "--share-out", self.share,
+                                         "--html-out", self.full, "--json-out", self.out), 0)
+        replay = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(replay["evidenceOrigin"], "saved_report")
+        self.assertEqual(replay["generatedAtUtc"], stamp)
+        layers = {row["id"]: row["evidenceTier"] for row in replay["summary"]["checks"]}
+        self.assertEqual(layers["live_dns"], "saved_probe")
+        self.assertEqual(layers["live_ipv6"], "not_measured")
+        self.assertEqual(replay["summary"]["evidenceTiers"]["live_probe"], 0)
+        page, shared = (f.read_text(encoding="utf-8") for f in (self.full, self.share))
+        self.assertIn("历史联网记录", page)
+        self.assertIn(stamp, page)
+        self.assertNotIn(stamp, shared)
+        self.assertIn("历史记录复核", shared)
+        self.assertNotIn("evidenceOrigin", shared)
+        self.assertEqual(shared, download(page))
+
+    def test_local_directory_totals_cannot_change_or_leak_into_conclusions(self):
+        data = evidence()
+        clean = er.render_share_html(data)
+        cache = data["claudeLocalData"]["data"]
+        for item, expected in (
+            ({"status": "observed", "files": 2, "bytes": 987654}, "987,654 字节"),
+            ({"status": "observed", "files": 0, "bytes": 0}, "0 个普通文件"),
+            ({"status": "absent"}, "未找到该目录"),
+            ({"status": "unavailable"}, "待核实"),
+            ({"status": "observed", "files": False, "bytes": 0}, "待核实"),
+            ({"status": "observed", "files": 0, "bytes": 13}, "待核实"),
+            ({"status": "observed", "files": 4097, "bytes": 13}, "待核实"),
+            ({"status": "observed", "files": 1, "bytes": PRIVATE}, "待核实"),
+        ):
+            with self.subTest(item=item):
+                cache["telemetryDirectory"] = item
+                self.assertIn(expected, er._telemetry_note(data))
+                page = er.render_html_report(data)
+                self.assertIn("文件大小不能换算成上传量", page)
+                self.assertEqual(download(page), clean)
+                self.assertEqual(er.render_share_html(data), clean)
+
+    def test_ambiguous_saved_fields_are_rejected_before_writing(self):
+        self.source.write_text('{"liveNetwork":{"baseline":{"ipv6":"timeout","ipv6":"tls"}}}', encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.invoke("--from-json", self.source, "--share-out", self.share)
+        self.assertFalse(self.share.exists())
+        self.assertIn("duplicate field", self.stderr.getvalue())
+
     def test_current_project_override_never_receives_green_in_any_output(self):
         settings = self.root / "project" / ".claude"
         settings.mkdir(parents=True)
@@ -137,7 +190,10 @@ class ReportWorkflowTests(unittest.TestCase):
         self.assertIn("Wi-Fi 切换前", page)
         self.assertIn("Wi-Fi 切换后", page)
         self.assertNotIn("example.com", download(page))
-        self.assertEqual(download(page), self.share.read_text(encoding="utf-8"))
+        saved, current = download(page), self.share.read_text(encoding="utf-8")
+        self.assertIn("历史记录复核", saved)
+        self.assertNotIn("历史记录复核", current)
+        self.assertEqual(saved.split("<h1>")[1], current.split("<h1>")[1])
 
     @unittest.skipUnless(shutil.which("node"), "Node not installed")
     def test_command_builder_calls_current_cli_and_defaults_to_offline(self):

@@ -1,28 +1,32 @@
 # 浏览器、邮箱和 Claude 账号隐私检查
 
-这份清单适用于日常使用自己的设备和账号。先记下客户端版本和核对日期。商店隐私说明、安装包声明、系统授权和实测流量请分开记录。下表中的程序文件名统计、内容日志检查和域名对照为 2026-12-13 源码新增，旧版发布包中没有。
+在自己的设备上检查时，先记下客户端版本。下面的样本来自 2026-12-13 的核对。商店披露、安装包声明、系统授权和实际流量要分开看。新版检查需要使用当前源码。
+
+**只发检查结论时**，在个人体检单里点「一键脱敏分享 · 只导出检查结论」，或运行 `py -3 environment_report.py --share-out privacy-summary.html`。只发生成的 `privacy-summary.html`，里面只有检查名称、状态和统计。完整 HTML 内嵌原始 JSON，打印完整报告也可能保留时间、时区和区域语言。两者都留在本机。
+
+配置来源不全、项目开关是否生效不明、旧报告只剩结论时，相关项标为「待核实」。联网实测需要主动选择，见[实测指南](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)。
 
 | 检查项 | 怎么核对 | 结果的范围 |
 | --- | --- | --- |
 | 网页定位 | 在 Chrome 或 Edge 的站点资料里检查「位置」，平时按需求选询问或阻止 | 控制浏览器定位权限。服务仍可能将连接 IP 用于粗略的地区判断。[Chrome 站点权限](https://support.google.com/chrome/answer/114662) · [Claude 位置说明](https://privacy.claude.com/en/articles/11186740-does-claude-use-my-location) |
 | 网页访问局域网和本机服务 | 查看站点的本地网络和本机设备访问权限。对不需要访问打印机、路由器或开发服务的网站可以关掉 | 适用于浏览器内的本地连接。原生应用的网卡枚举由操作系统治理。[Chrome 本地网络访问](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access) |
 | 浏览器数据同步 | 检查浏览器或配置文件的同步开关、同步项目和可访问该配置的人 | 以实际设置为准。部分浏览器的团队同步会将选定数据存到云端。[AdsPower 数据同步](https://help.adspower.com/docs/global_settings) |
-| 邮件远程图片 | 核对邮件客户端的加载与跟踪保护选项 | 邮件远程资源和点击登录链接是不同的连接。[Proton 跟踪保护](https://proton.me/support/email-tracker-protection) |
-| 路由器 DNS 旁路防护 | Windows 分流模式运行 `Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters` 确认 `GuardState` 与规则现状 | 防止程序绕过系统 DNS 直查路由器 53 端口；不影响路由器后台管理、DHCP、局域网共享与 TUN 网卡。副作用：静态开启后一旦关掉代理/TUN 会锁死路由器/内网 DNS；请配合 `Watch-WindowsTunnelGuard.ps1` 或 `-Action Suspend` / `-Action Remove` |
-| 任意 Wi-Fi 与防自锁状态 | 运行 `Watch-WindowsTunnelGuard.ps1 -Action Evaluate` 与 `Inspect-WindowsFirewall.ps1` 核查 `ActiveTunnelAdapterCount`、`CaptivePortalDetectionLikelyEnabled` 与 `WlanAutoConfig4003` | 保留系统原生 NCSI 探测（不设 `EnableActiveProbing = 0`）以便弹出酒店/校园认证页；切 Wi-Fi 与无隧道时通过守护 15s 宽限期挂起阻断；代理客户端直连建议用 IP 字面 DoH（`223.5.5.5` / `1.12.12.12` TCP/443 + UDP 兜底）、开启 `ServeStale` 并关闭 `ParallelQuery` 并发双发 |
-| 断网开关 DHCP 例外 | 网卡用 DHCP 时，`Manage-WindowsKillSwitch.ps1` 已带 `-DhcpServer` | 不带时续租被拦、可能突然断网；v0.3.8 起 `Install` 会拒绝安装 |
-| 宿主机与网页 | 运行 `py -3 .\environment_report.py --html-out .\env-health.html`，查看本机环境和客户端记录 | 桌面端内置网页资源不能代表线上登录后的会话。本机设置无法证明客户端发送了这些内容。导出前检查时区和区域语言 |
+| 邮件远程图片 | 核对邮件客户端的图片加载和跟踪保护选项。[Proton 跟踪保护](https://proton.me/support/email-tracker-protection) | 邮件截图无法确认图片来自远端，也无法说明打开邮件时是否发出了请求 |
+| 路由器 DNS 旁路防护 | Windows 分流模式运行 `Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters`，核对 `GuardState` 和适用网卡 | 规则状态只说明当前配置。阻止物理网卡访问局域网 53 端口可能影响公司内网解析和酒店登录页，先阅读[影响与恢复步骤](WINDOWS-KILL-SWITCH.md) |
+| Wi-Fi 切换与隧道断开 | 需要实测时，按[演练说明](README.md#选择联网实测或手动演练)分别选择 `--drill wifi` 或 `--drill disconnect` | 切网前后都能连接，无法说明切换过程中一直在线。仅凭断开时的连接超时，也不能认定防火墙已经拦截 |
+| 断网开关 DHCP 例外 | 网卡用 DHCP 时，`Manage-WindowsKillSwitch.ps1` 已带 `-DhcpServer` | 缺少例外可能影响续租。v0.3.8 起 `Install` 会拒绝安装 |
+| 宿主机与网页 | 运行 `py -3 environment_report.py --html-out env-health.html --quiet`，另查浏览器的站点授权 | 桌面端内置网页资源无法代表登录后的网页会话。本机有配置或缓存，也无法据此确认服务端收到了内容 |
 | macOS 桌面权限 | 在“隐私与安全性”里检查麦克风、摄像头、文件与自动化授权 | `19.9903.1` 只查看了包内权限声明，没有实测访问或传输 |
-| CLI 隐私开关 | 运行 `py -3 .\audit_client_boundary.py`，查看 `cliPrivacyControls` 与 `cliAntiTelemetryFlags` | 11 月的未登录冷启动对照来自 `2.1.330`，`2.1.346` 只做了静态检查。单独设置 `DISABLE_TELEMETRY` 或 `DO_NOT_TRACK`，远程控制仍可能可用，取决于版本和组织的受信任设备要求。[官方远程控制说明](https://code.claude.com/docs/en/remote-control) |
-| CLI 内容日志 | 在同一输出中查看 `cliContentLogging.flags`。使用 `--project-dir` 后，另查 `projectKeys` 和 `projectReadIncomplete` | 7 项 `OTEL_LOG_*` 的状态仅依据当前终端和用户设置。项目只列键名和读取情况。工具不读取实际日志，也不能确认内容已被记录或上传 |
-| 域名清单 | 运行 `py -3 .\build_routing.py audit-domains`，离线对照 24 个主机名与现有 30 条规则 | 默认清单直接匹配 4 个，父域覆盖 3 个，未列入 17 个。命令不改路由，不测真实流量 |
-| 本地 MCP 与宿主机桥接自查 | 运行 `py -3 .\environment_report.py --html-out .\env-health.html` 或 `py -3 .\audit_client_boundary.py` 核对 `localMcpBridges` | 本地 MCP 服务运行在宿主机语境下（只读统计配置数量，不输出名称与命令），可能把宿主机系统时钟、时区或本地文件元信息桥接入会话；需要严格隔离时应逐项复核已启用的桥接插件 |
-| 出口 IP 历史信誉盲区 | 核对 `environment_report.py` 三态摘要中的 `exit_ip_reputation`（固定标为 `unknown`） | 离线本机脚本不查询外部 IP 信誉/代理池库（如 Spur、IPQS、MaxMind），也无法核实共享出口是否存在前任「坏邻居」记录；不要把“本地零泄露通过”等同于“出口信誉干净” |
+| CLI 隐私开关 | 运行 `py -3 audit_client_boundary.py` 查看 `cliPrivacyControls` 和 `cliAntiTelemetryFlags`。远程控制另按[官方说明](https://code.claude.com/docs/en/remote-control)核对版本和组织要求 | 11 月的 `2.1.330` 冷启动记录里，代理拒绝了连接尝试。缓存大小只反映本地文件，不能用作上传量。`2.1.346` 只检查了静态配置 |
+| CLI 内容日志 | 查看 `cliContentLogging.flags` 与 `cliContentLoggingUndetermined`，使用 `--project-dir` 时另查 `projectKeys` 和 `projectReadIncomplete` | 原始开关只反映当前终端和用户设置。项目里出现的键名不能确认已经生效。工具不读取日志正文，也不验证实际传输 |
+| 域名清单 | 运行 `py -3 build_routing.py audit-domains`，离线对照 24 个主机名与现有 30 条规则 | 默认清单直接匹配 4 个，父域覆盖 3 个，未列入 17 个。命令不改路由，不测真实流量 |
+| 本地工具与插件 | 在个人体检单里看 `localMcpBridges`，再到客户端核对插件和授权 | 数量只反映读到的配置，不能说明具体工具已经运行、读取过哪些文件或发送过什么内容 |
+| 出口 IP 历史信誉 | 检查项 `exit_ip_reputation` 固定显示「待核实」 | 工具不查询外部信誉库。网络连通性无法解释账号状态 |
 | 虚拟机里的桌面客户端 | 若 Desktop 显示异常，核对同次启动的 WebGL 报错。出现 `no_tpm` 时核对客机是否提供 TPM。若整台客机短暂断网，另查网关关闭和恢复的时间 | WebGL 和 TPM 日志描述当时的本地功能。这些记录单独不足以解释网页验证失败或账号处置 |
 | 手机权限和备份 | 核对定位精度、日历权限、健康服务授权、应用数据备份和可恢复备份的账号。见[手机端检查](mobile/README.md) | iOS 商店列出粗略位置，Android 商店列出大致和精确位置。披露无法证明已访问，旧 Android 拆包结果也不能代表新版 |
 | Android VPN 状态 | 分别记录 Wi-Fi、蜂窝网络与唤醒后的连接状态 | 系统权限、应用分身和工作资料需要分别检查，不能只看 VPN 图标 |
 | Windows 桌面出站规则 | 运行 `Inspect-WindowsFirewall.ps1`，查看 `OutboundAllowProgramChecks` 中的 `ClaudeExe`、`CoworkSvcExe` 和 `Unavailable` | 前两项按程序文件名精确匹配已启用的出站允许规则。若对象为 `null` 或 `Unavailable` 大于零，核查不完整。旧字段 `MsixClaudeOutboundAllowCount` 只按名称和分组提供线索。`19.9903.1` 安装清单的两条 TCP 声明无法证明实际放行或通信 |
-| 闲置物理网卡 IPv6 绑定 | Windows 检查所有物理网卡（含当前断开的以太网）的 IPv6 绑定状态 | 避免日后切换有线网线或热点时从物理网卡直接走原生 IPv6 绕行 |
+| IPv6 连通性 | 更换网卡或网络后可重新运行 `--live`。查看本机 IPv6 路由和该次连接结果 | 网卡启用 IPv6 不代表正在使用它。连通只说明本次能到达测试站点，无法确认其他程序的路径 |
 | 模型改进隐私选项 | 按实际偏好从账户隐私界面查看或调整 | Anthropic 说明关闭模型训练选项后，新的聊天和编码会话不会用于后续训练。[模型改进选项](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings) |
 | 登录状态和错误 | 用已安装的官方客户端查看状态。CLI 可运行 `claude auth status --text`，对外汇报只记录是否登录和错误类别 | 不转发邮箱、令牌、验证码或完整配置。[CLI 参考](https://code.claude.com/docs/en/cli-reference) |
 | 官方申诉或退款 | 分别使用 Anthropic 申诉、Apple 或购买渠道的退款页面，说明真实情况 | 账号处置与付款渠道分别调查，需等待正式回复。[Claude 申诉](https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals) · [Apple 退款](https://support.apple.com/en-us/118223) |
@@ -41,4 +45,4 @@
 
 公开反馈前遮去邮箱、账号标识、令牌及带参数的链接。完整 Ray ID 留给官方支持。字体、无痕窗口、出口 IP 历史信誉或另一次 Desktop 的报错，单独都不足以认定账号受限的原因。详见[公开综合报告](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)。
 
-更多基于逆向研究报告的代理层优化与边界说明，见 [CLAUDE-PROXY-OPTIMIZATION-GUIDE.md](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)。
+代理规则、联网实测和断线演练见[跨端代理环境指南](CLAUDE-PROXY-OPTIMIZATION-GUIDE.md)。

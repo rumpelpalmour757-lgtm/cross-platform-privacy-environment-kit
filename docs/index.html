@@ -361,65 +361,41 @@
         </details>
       </div>
 
-      <div class="card section">
+      <section id="historicalReview" class="card section" aria-labelledby="historicalReviewTitle">
         <div class="section-head">
           <div>
-            <h2>历史对照 · 2026-11-23</h2>
-            <p>旧版冷启动测试和安装包分析分别保留，12 月的静态检查没有重做这组联网实验。</p>
+            <h2 id="historicalReviewTitle">历史对照 · 2026-11-23</h2>
+            <p>2026-11-29 复核了旧版测试记录。12 月的新版检查没有重做这组实验。查看自己电脑的文件数量和大小，请打开自用体检单中的「本机遥测目录」。</p>
           </div>
           <a class="btn btn-sm btn-primary" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">查看公开脱敏报告</a>
         </div>
 
         <div class="grid-2">
-          <!-- 实测可视化 1: CLI 冷启动归零 -->
-          <div class="card" style="box-shadow:none; margin:0;">
-            <h3 style="margin:0 0 8px; font-size:16.5px;">实测 1：CLI 未登录冷启动归零对照（<code>2.1.330</code>）</h3>
-            <p style="margin:0 0 12px; font-size:13px; color:var(--muted);">完全清空临时目录且不登录状态下运行单次探针，对比默认环境与开启 5 项防后台外联开关后的实际外发与落盘。</p>
-            <div class="metric-compare">
-              <div class="metric-row">
-                <div style="display:flex; justify-content:space-between; font-size:13px;">
-                  <span>默认未登录冷启动 · 外部连接</span><strong>3 次 <code>api.anthropic.com:443</code></strong>
-                </div>
-                <div class="bar-track"><div class="bar-fill-danger" style="width:100%;"></div></div>
-                <div style="display:flex; justify-content:space-between; font-size:13px; margin-top:8px;">
-                  <span>开启 5 项开关后 · 外部连接</span><strong style="color:var(--ok);">0 次（当次观测）</strong>
-                </div>
-                <div class="bar-track"><div class="bar-fill-ok" style="width:0%;"></div></div>
-              </div>
-              <div class="metric-row">
-                <div style="display:flex; justify-content:space-between; font-size:13px;">
-                  <span>默认未登录冷启动 · 本地遥测落盘</span><strong>549 KB（241 条事件）</strong>
-                </div>
-                <div class="bar-track"><div class="bar-fill-danger" style="width:100%;"></div></div>
-                <div style="display:flex; justify-content:space-between; font-size:13px; margin-top:8px;">
-                  <span>开启 5 项开关后 · 本地遥测落盘</span><strong style="color:var(--ok);">0 B（0 条事件）</strong>
-                </div>
-                <div class="bar-track"><div class="bar-fill-ok" style="width:0%;"></div></div>
-              </div>
-            </div>
-          </div>
+          <section class="review-panel">
+            <h3>未登录冷启动 · CLI <code>2.1.330</code></h3>
+            <p>本地测试代理记录了客户端发来的 <code>CONNECT</code> 请求，每次请求只代表一次连接尝试。</p>
+            <dl>
+              <dt>默认设置</dt>
+              <dd><strong>3 次尝试</strong>均被本地测试代理拒绝。失败缓存占 <strong>549,992 字节</strong>，本地汇总为 <strong>241 条事件</strong>。这些数字不能证明数据已上传。</dd>
+              <dt>同时调整 5 项设置后</dt>
+              <dd>当次观察到 <strong>0 次尝试</strong>。记录中未列出缓存文件，无法确定其大小或事件数。其他场景是否会发起连接仍待核实。</dd>
+            </dl>
+            <p class="review-note"><strong>另一次本机回环测试</strong>只确认本机测试端点收到了请求，无法证明远端服务收到数据。</p>
+          </section>
 
-          <!-- 实测可视化 2: Windows 防火墙优先级冲突 -->
-          <div class="card" style="box-shadow:none; margin:0;">
-            <h3 style="margin:0 0 8px; font-size:16.5px;">Windows 出站规则与 MSIX 声明</h3>
-            <p style="margin:0 0 12px; font-size:13px; color:var(--muted);">离线拆检官方 Windows Desktop MSIX（<code>6.28899.6</code>）清单发现其声明了两条全配置 TCP 出站允许规则。12 月样本仍有这两条声明。是否已安装、当前是否生效，需另查本机。</p>
-            <div style="display:grid; gap:9px;">
-              <div class="callout callout-ok">
-                <strong>第一步 · 核查程序</strong><br>
-                运行 <code>Inspect-WindowsFirewall.ps1</code>，在 <code>OutboundAllowProgramChecks</code> 里查看 <code>ClaudeExe</code> 与 <code>CoworkSvcExe</code> 的计数。
-              </div>
-              <div class="callout">
-                <strong>第二步 · 确认检查范围</strong><br>
-                若结果为空，或 <code>Unavailable</code> 大于零，说明检查不完整。<code>MsixClaudeOutboundAllowCount</code> 只按规则名称等文字匹配。
-              </div>
-              <div class="callout">
-                <strong>第三步 · 复核实际适用条件</strong><br>
-                同名程序也可能来自其他安装方式。结合网络配置和适用范围判断，单凭计数不能确认真实连接。
-              </div>
-            </div>
-          </div>
+          <section class="review-panel">
+            <h3>Windows 出站规则与 MSIX 声明</h3>
+            <p>11 月离线查看了 <code>6.28899.6</code> 的安装清单，未安装或运行客户端。该版本和 12 月的 <code>19.9903.1</code> 均声明了两条 TCP 出站允许规则。</p>
+            <dl>
+              <dt>检查本机规则</dt>
+              <dd>运行 <code>Inspect-WindowsFirewall.ps1</code>，在 <code>OutboundAllowProgramChecks</code> 中查看 <code>ClaudeExe</code> 和 <code>CoworkSvcExe</code> 的匹配数。</dd>
+              <dt>确认检查范围</dt>
+              <dd>结果为空或 <code>Unavailable</code> 大于零时，检查不完整。<code>MsixClaudeOutboundAllowCount</code> 仅按规则名称与分组提供线索。</dd>
+            </dl>
+            <p class="review-note"><strong>实际连接需另查</strong>。安装清单和规则匹配都不能证明程序已联网。还要核对生效条件及连接记录。</p>
+          </section>
         </div>
-      </div>
+      </section>
 
       <!-- 三态核验模型与工程边界权衡（v0.4.1） -->
       <div class="card section">
@@ -472,7 +448,7 @@
         <div class="section-head">
           <div>
             <h2>六大常见认知误区 · 点击展开实证纠偏</h2>
-            <p>基于离线静态核验与本机回环实测，剔除社区流传的夸大或失实说法。</p>
+            <p>区分安装包声明、本机观测和远端接收。不同证据能回答的问题不同。</p>
           </div>
         </div>
         <div id="mythContainer"></div>

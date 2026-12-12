@@ -56,6 +56,9 @@ def _conclusions(report):
 def render_share_html(report: dict) -> str:
     """Render only conclusions. Never embed, serialize or link to the source report."""
     statuses = _conclusions(report)
+    # Never echo a user-supplied source string, date, hostname or file path.
+    history = (" · 历史记录复核，未在当前设备复测"
+               if isinstance(report, dict) and report.get("evidenceOrigin") == "saved_report" else "")
     counts = {state: sum(value == state for value in statuses.values()) for state in _STATUS_LABELS}
     totals = "".join(
         f'<li class="{state}"><strong>{counts[state]}</strong>{label}</li>'
@@ -110,10 +113,10 @@ td span {{ display: inline-block; font-size: .875rem; padding: .18rem .55rem; bo
 </head>
 <body>
 <main>
-<small>脱敏分享版</small>
+<small>脱敏分享版{history}</small>
 <h1>网络环境检查结论</h1>
 <p>仅列出检查项和结论。配置项仅说明静态检查结果。未检查或证据不足的项目标为“待核实”。</p>
-<p>域名解析通过只表示本次解析得到公网地址，IPv6 连通性通过只表示本次连接成功。两项都无法证明没有泄漏。</p>
+<p>域名解析通过只表示当时解析得到公网地址，IPv6 连通性通过只表示当时连接成功。两项都无法证明没有泄漏。</p>
 <ul aria-label="结论统计">{totals}</ul>
 <table aria-label="各项检查结论">
 <thead><tr><th scope="col">检查项</th><th scope="col">结论</th></tr></thead>

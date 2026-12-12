@@ -15,7 +15,8 @@ import tempfile
 
 import audit_client_boundary
 import live_network
-from share_report import CHECK_LABELS_ZH, render_share_html, share_button
+from claude_local_data import MAX_TELEMETRY_FILES
+from share_report import CHECK_LABELS_ZH, render_share_html as _share_from_summary, share_button
 from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
@@ -31,6 +32,7 @@ STATUS_META = {
 TIER_META = {
     "observed_local": "本机观测",
     "live_probe": "联网实测",
+    "saved_probe": "历史测试记录",
     "not_measured": "未实测",
     "static_config": "静态配置",
     "external_blind_spot": "外部盲区",
@@ -41,6 +43,16 @@ DEFAULT_PREFIXES = {
     "IPv6": ("::/0", "::/1", "8000::/1"),
 }
 MAX_REPORT_JSON_BYTES = 16 * 1024 * 1024
+
+
+def _unique_fields(pairs):
+    """Do not let a second field silently replace conflicting saved evidence."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field in saved JSON")
+        result[key] = value
+    return result
 
 
 def _decode_json_bytes(raw):
@@ -783,10 +795,11 @@ def build_tri_state_summary(report):
     checks.append(_evaluate_firewall_check(platform_name, network_data))
 
     live = report.get("liveNetwork")
+    probe_tier = "saved_probe" if report.get("evidenceOrigin") == "saved_report" else "live_probe"
     for key, (status, detail) in live_network.evaluate(live).items():
         checks.append(_make_check(
             key, "live_network", CHECK_LABELS_ZH[key], status,
-            "live_probe" if live_network.measured(live, key) else "not_measured", detail,
+            probe_tier if live_network.measured(live, key) else "not_measured", detail,
         ))
 
     if boundary_data is None:
@@ -933,7 +946,7 @@ def build_tri_state_summary(report):
                 "Redacted local Claude data inventory",
                 "pass",
                 "static_config",
-                f"Inventory collected ({file_count} file(s), {byte_count} bytes); file contents were not read.",
+                f"已盘点 {file_count} 个工作文件，共 {byte_count} 字节。未读取正文。单独统计的遥测目录不计入工作文件。",
             ))
     else:
         reason = local_data.get("reason") or local_data.get("status") or "missing"
@@ -961,8 +974,7 @@ def build_tri_state_summary(report):
         "Runtime GPU/TPM health and platform Terms/regional policy",
         "unknown",
         "external_blind_spot",
-        "Network-layer zero-leak checks do not inspect runtime GPU/WebGL blocklists, hardware TPM attestation, "
-        "virtualized desktop stability, or platform Terms of Service and regional eligibility.",
+        "网络观测无法确定图形或设备注册功能是否可用，也无法判断平台服务资格或账号处置原因。",
     ))
 
     counts = {"pass": 0, "gap": 0, "unknown": 0}
@@ -984,6 +996,7 @@ def build_tri_state_summary(report):
 def build_report(system, config_dir=None, project_dir=None, evidence_directory=None):
     report = {
         "schemaVersion": 2,
+        "evidenceOrigin": "current_run",
         "kitVersion": KIT_VERSION,
         "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platform": system,
@@ -1082,24 +1095,48 @@ def _content_logging_html(boundary):
     return '<ul class="log-options">' + "".join(rows) + '</ul><p class="muted">' + note + '</p>'
 
 
-def _live_html(live):
+def _telemetry_note(report):
+    """Only display validated, first-level totals in the personal report."""
+    local = report.get("claudeLocalData")
+    payload = local.get("data") if isinstance(local, dict) and local.get("status") == "collected" else None
+    item = payload.get("telemetryDirectory") if isinstance(payload, dict) else None
+    if not isinstance(item, dict):
+        return "待核实，未提供目录记录。"
+    state = item.get("status")
+    if state == "absent" and set(item) == {"status"}:
+        return "检查时未找到该目录。"
+    if state == "observed" and set(item) == {"status", "files", "bytes"}:
+        count, size = item["files"], item["bytes"]
+        if _count_known(count) and count <= MAX_TELEMETRY_FILES and _count_known(size) and (count or size == 0):
+            return f"第一层共 {count:,} 个普通文件，合计 {size:,} 字节。"
+    return "待核实，目录读取不完整或记录不一致。"
+
+
+def _live_html(live, *, saved):
     rows = live_network.stage_labels(live)
     if not rows:
         return ""
     cells = "".join(f"<div><strong>{_escape(stage)}</strong>{_escape(result)}</div>"
                     for stage, result in rows)
+    title = "历史联网记录 · 未复测" if saved else "联网实测记录"
     return f"""<section class="card">
-      <h2>联网实测记录</h2>
-      <p class="muted">固定目标 example.com · 只检查当前进程。连接成功表示 TLS 证书校验通过。
+      <h2>{title}</h2>
+      <p class="muted">固定目标 example.com · 只反映探测程序当时的连接。连接成功表示 TLS 证书校验通过。
+      这不能证明其他应用发出了请求或服务端收到了业务数据。
       断开期间复用预先解析的地址，不重新查询 DNS。超时不能证明断网保护生效。</p>
       <div class="drill-grid">{cells}</div>
     </section>"""
 
 
+def render_share_html(report):
+    """The public report renderer, like the personal renderer, ignores cached verdicts."""
+    return _share_from_summary(dict(report, summary=build_tri_state_summary(report)))
+
+
 def render_html_report(report):
-    summary = report.get("summary")
-    if not isinstance(summary, dict) or any(key in report for key in ("network", "clientBoundary", "claudeLocalData", "liveNetwork")):
-        summary = build_tri_state_summary(report)
+    saved = report.get("evidenceOrigin") == "saved_report"
+    summary = build_tri_state_summary(report)
+    report = dict(report, summary=summary)
     counts = summary.get("counts") or {"pass": 0, "gap": 0, "unknown": 0}
     checks = summary.get("checks") or []
     boundary_wrap = report.get("clientBoundary") if isinstance(report.get("clientBoundary"), dict) else {}
@@ -1179,8 +1216,10 @@ def render_html_report(report):
     pretty_json = _escape(json.dumps(report, indent=2, ensure_ascii=False))
 
     platform_name = _escape(report.get("platform") or "unknown")
-    generated_at = _escape(report.get("generatedAtUtc") or "unknown")
-    kit_ver = _escape(report.get("kitVersion") or KIT_VERSION)
+    generated_at = _escape(report.get("generatedAtUtc") or "未记录")
+    kit_ver = _escape(report.get("kitVersion") or ("未知" if saved else KIT_VERSION))
+    origin = ("历史记录复核 · 本次仅离线重算，未在当前设备复测。" if saved
+              else "本次采集 · 仅反映采集时的状态。")
     tz_name = _escape(host_env.get("timezoneName", "unknown"))
     utc_offset = _escape(host_env.get("utcOffsetHours", "unknown"))
     detected_locale = _escape(host_env.get("detectedLocale", "unknown"))
@@ -1390,12 +1429,13 @@ def render_html_report(report):
       <div>
         <h1>跨平台网络隐私与本机边界体检报告</h1>
         <div class="meta">
-          平台：<strong>{platform_name}</strong> · 工具包版本：<strong>v{kit_ver}</strong> · 生成时间（UTC）：<strong>{generated_at}</strong><br>
+          <strong>{origin}</strong><br>
+          平台：<strong>{platform_name}</strong> · 采集版本：<strong>{kit_ver}</strong> · 采集时间（UTC）：<strong>{generated_at}</strong><br>
           范围说明　这是自用报告，含时区、区域语言和原始观测数据。转发请用下方按钮，只导出检查名称、状态和统计。
         </div>
       </div>
       <div class="actions">
-        {share_button(dict(report, summary=summary))}
+        {share_button(report)}
         <button type="button" class="print-btn" onclick="window.print()">打印完整体检单（自用）</button>
       </div>
     </section>
@@ -1403,7 +1443,7 @@ def render_html_report(report):
     <section class="kpis">
       <div class="kpi kpi-pass">
         <div class="kpi-num">{int(counts.get('pass', 0))}</div>
-        <div class="kpi-label">已通过（pass）· 本次观测符合该项要求</div>
+        <div class="kpi-label">已通过（pass）· 记录符合该项要求</div>
       </div>
       <div class="kpi kpi-gap">
         <div class="kpi-num">{int(counts.get('gap', 0))}</div>
@@ -1415,7 +1455,7 @@ def render_html_report(report):
       </div>
     </section>
 
-    {_live_html(report.get("liveNetwork"))}
+    {_live_html(report.get("liveNetwork"), saved=saved)}
     <section class="card">
       <h2>检查结论（通过 / 缺口 / 待核实）</h2>
       <table>
@@ -1442,6 +1482,9 @@ def render_html_report(report):
           <div><strong>原生 Desktop 足迹</strong> {_escape(desktop_flag)}</div>
           <div><strong>本地 CLI 足迹</strong> {_escape(cli_flag)}</div>
           <div><strong>本地 MCP 桥接数量</strong> {_escape(mcp_summary)}</div>
+          <h3>本机遥测目录</h3>
+          <div>{_telemetry_note(report)}</div>
+          <p class="muted">只统计文件数量和大小，不读正文。文件大小不能换算成上传量，空目录也不能证明没有发送数据。此项不进入分享版。</p>
           <h3>内容日志 · OpenTelemetry</h3>
           {_content_logging_html(boundary)}
         </div>
@@ -1459,7 +1502,7 @@ def render_html_report(report):
       <div class="callout">
         <strong>“待核实（unknown）”表示证据不足</strong><br>
         1. 仅手动启用联网实测时才连接测试站点。工具不查询外部出口 IP 信誉库， <code>exit_ip_reputation</code> 固定标为 <code>unknown</code>。<br>
-        2. <strong>网络层零泄露不等于客户端或虚拟化环境无异常</strong>：无 GPU 加速或无 TPM 的虚拟机运行桌面客户端仍可能出现 WebGL 拉黑报错、<code>no_tpm</code> 降级或由本地 MCP / 宿主机桥接引入的跨界元信息。<br>
+        2. 桌面端的图形报错和 <code>no_tpm</code> 只描述本地功能状态。不能据此推断网页登录失败或账号受限的原因。<br>
         3. 网络隐私工具包无法替代服务提供商的使用条款或地区政策，也不提供任何检测绕过方案。
       </div>
       <details>
@@ -1513,8 +1556,8 @@ def main(argv=None):
     parser.add_argument("--config-dir", type=Path, help="Override the Claude configuration directory.")
     parser.add_argument("--project-dir", type=Path, help="Inspect one explicit project configuration.")
     parser.add_argument("--evidence-directory", type=Path, help="Windows-only saved probe results.")
-    parser.add_argument("--from-json", type=Path, help="Render from an existing redacted environment report JSON.")
-    parser.add_argument("--json-out", type=Path, help="Write redacted JSON report to this file.")
+    parser.add_argument("--from-json", type=Path, help="Re-evaluate a saved report offline. No new observations.")
+    parser.add_argument("--json-out", type=Path, help="Save private observations and imported fields. Use --share-out for sharing.")
     parser.add_argument("--html-out", type=Path, help="Write self-contained printable offline HTML report to this file.")
     parser.add_argument("--share-out", type=Path, help="Only fixed check labels, verdicts and totals in a shareable HTML file. Suppresses stdout.")
     parser.add_argument("--live", action="store_true", help="Opt in to system DNS and direct TLS connectivity checks to example.com:443.")
@@ -1545,11 +1588,13 @@ def main(argv=None):
         try:
             if args.from_json.stat().st_size > MAX_REPORT_JSON_BYTES:
                 parser.error("--from-json is larger than a saved environment report can be")
-            report = json.loads(args.from_json.read_text(encoding="utf-8-sig"))
+            report = json.loads(args.from_json.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             parser.error(f"Could not parse --from-json: {type(exc).__name__}: {exc}")
         if not isinstance(report, dict):
             parser.error("--from-json must contain a JSON object")
+        report["evidenceOrigin"] = "saved_report"
+        report["scope"] = "Re-evaluated saved observations only. No new collection or network probes."
     else:
         system = platform.system()
         if args.evidence_directory is not None and system != "Windows":

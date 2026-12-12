@@ -381,15 +381,21 @@ class ReportTests(unittest.TestCase):
             self.assertIn("Get-NetIPInterface", html)
             self.assertIn("Get-DnsClientDohServerAddress", html)
 
-    def test_network_hints_are_specific_to_windows_and_nonpassing_checks(self):
+    def test_windows_hints_and_share_button_do_not_trust_a_cached_summary(self):
         self.assertNotIn("Get-NetIPInterface", render_html_report({"platform": "Linux"}))
         sample = {"platform": "Windows", "summary": {"checks": [
             {"id": "routing_and_ipv6_surface", "status": "pass"},
             {"id": "system_dns_observations", "status": "pass"},
         ]}}
-        self.assertNotIn("建议排查", render_html_report(sample))
-        sample["summary"]["checks"][0]["status"] = "gap"
-        self.assertIn("Get-NetRoute", render_html_report(sample))
+        page = render_html_report(sample)
+        self.assertIn("建议排查", page)
+        self.assertIn("Get-NetIPInterface", page)
+        self.assertIn("Get-DnsClientDohServerAddress", page)
+        self.assertNotIn("已通过 (pass)", page)
+        self.assertNotIn("存在缺口 (gap)", page)
+        self.assertIn("已通过 (pass)", render_html_report({
+            "platform": "Windows", "liveNetwork": {"schema": 1, "baseline": {"ipv4": "tls", "ipv6": "tls"}},
+        }))
 
     def test_cli_refuses_symlink_html_output(self):
         with tempfile.TemporaryDirectory() as tmp:

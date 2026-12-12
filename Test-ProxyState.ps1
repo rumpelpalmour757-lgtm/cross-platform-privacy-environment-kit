@@ -294,9 +294,8 @@ $results = @(
             $verdict = if ($probe.State -eq 'https-response') { 'observed' } else { 'not-observed' }
         } elseif ($hasConnection) {
             $verdict = 'unexpected-connectivity'
-        } elseif ($probe.State -eq 'no-connection-observed') {
-            $verdict = 'observed'
         } else {
+            # A timeout or failed connection cannot identify which component blocked it.
             $verdict = 'inconclusive'
         }
 
@@ -326,6 +325,7 @@ $report = [pscustomobject] [ordered] @{
     DirectRouteProbeIncluded = $null -ne $DirectUrl
     Coverage = 'One curl HEAD attempt per URL with curl proxy use disabled. Preflight verifies TUN route presence unless overridden. DNS transport, firewall block attribution, and other applications require separate verification.'
     ObservationsMatchStage = -not $needsReview
+    FailClosedVerified = $false
     Probes = $results
 }
 
