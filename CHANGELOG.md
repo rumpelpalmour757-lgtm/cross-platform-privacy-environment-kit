@@ -1,5 +1,11 @@
 # 版本记录
 
+## 未发布 — Windows 只读体检
+
+- 路由体检会区分已连接、已断开和状态未知。缺失的网卡状态会影响判断时，结果为 `unknown`。已确认连接的 IPv6 默认路由仍会提示复核。
+- DNS 体检要求有明确的整数记录，只有所有已配置的解析器均自动升级到 DoH 且允许退回普通 DNS 的数量为零才通过。采集不到回退设置时保留空值。
+- HTML 体检单增加了对应的中文排查提示，手机上按核验项分行显示。`--from-json` 会根据完整的原始记录离线重算摘要，只有摘要时保留原结果。
+
 ## v0.4.5 — 守护不再自己放开断网开关、退出恢复、解锁不受目录检查阻拦
 
 这一段的改动有两层验证。桩测试：CI 的 ubuntu 任务用 PowerShell 7、windows 任务用 Windows PowerShell 5.1 运行，不碰防火墙。实跑：新增的 `windows-live.yml` 在 GitHub 的 Windows Server 2025 云主机（build 26100.33828） 上对真实防火墙跑安装、`Status`、拦截核对、挂起、恢复、守护与卸载，Windows PowerShell 5.1 和 PowerShell 7 各一遍，各 60 项检查通过。**Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证**，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 的“在 Windows 云主机上实跑过什么”。

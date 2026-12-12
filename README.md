@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
+本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
 
 下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
 
@@ -60,6 +60,16 @@ python3 environment_report.py --html-out ./env-health.html
 ```
 
 用浏览器打开体检单，查看哪些项目已有证据、哪些存在缺口。标为 `unknown` 的项目表示工具未取得足够证据。分享报告前，请检查其中的时区、UTC 偏移和区域语言。
+
+**这次源码更新（尚未打进上方的发布包）**：Windows 体检只把明确显示 `Connected` 的网卡算作已连接。网卡状态缺失、无法判断默认路由时，体检单显示“未知”。如果系统没有明确记录加密 DNS（DoH）是否允许退回普通 DNS，也不能判为通过。报告会在相关项目下给出只读排查命令。体检只检查配置，无法证明流量实际走了哪条路。
+
+如果你保存过完整的 JSON 体检单，可以离线按新规则复核。下面的命令只读取旧文件，另存一份网页，不采集当前电脑的信息。
+
+```powershell
+py -3 .\environment_report.py --from-json .\env-health.json --html-out .\env-health-rechecked.html --quiet
+```
+
+当文件包含网络、客户端边界和本地数据三部分原始记录时，工具会重新计算摘要。只剩摘要的文件保留原结果。旧版采集时已经丢失的细节无法补回，想知道当前状态请重新运行上面的体检命令。
 
 ### 按平台选择入口
 

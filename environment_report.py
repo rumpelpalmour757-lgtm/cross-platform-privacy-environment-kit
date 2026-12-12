@@ -45,7 +45,10 @@ CHECK_LABELS_ZH = {
     "runtime_environment_and_policy_boundaries": "运行态图形 / TPM 健康度与平台合规边界",
 }
 
-IPV6_DEFAULT_PREFIXES = {"::/0", "::/1", "8000::/1"}
+DEFAULT_PREFIXES = {
+    "IPv4": ("0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"),
+    "IPv6": ("::/0", "::/1", "8000::/1"),
+}
 MAX_REPORT_JSON_BYTES = 16 * 1024 * 1024
 
 
@@ -124,6 +127,21 @@ def _as_count(value):
 
 
 MAX_LISTED_DNS_ROWS = 8
+
+
+def _is_zero_count(value):
+    # False and 0.0 also compare equal to zero, but neither is an observed integer count.
+    return type(value) is int and value == 0
+
+
+def _strict_dns_row(row):
+    count = _as_count(row.get("ResolverCount"))
+    return (
+        count > 0
+        and _as_count(row.get("AutoUpgradeCount")) == count
+        and _is_zero_count(row.get("AutoUpgradeWithFallback"))
+        and ("RegisteredDohCount" not in row or _as_count(row["RegisteredDohCount"]) == count)
+    )
 
 
 def _dns_row_label(row):
@@ -259,39 +277,54 @@ def _evaluate_routing_check(network_data):
                 "observed_local",
                 "Windows ActiveStore routing table could not be observed.",
             )
-        candidates = [
-            row for row in (routing.get("Candidates") or [])
-            if isinstance(row, dict)
-        ]
-        active_v4 = [
-            row for row in candidates
-            if row.get("AddressFamily") == "IPv4" and row.get("InterfaceState") != "Disconnected"
-        ]
-        active_v6 = [
-            row for row in candidates
-            if row.get("AddressFamily") == "IPv6"
-            and row.get("InterfaceState") != "Disconnected"
-            and row.get("DestinationPrefix") in IPV6_DEFAULT_PREFIXES
-        ]
-        if active_v6:
+        candidates = routing.get("Candidates")
+        if candidates is not None and not isinstance(candidates, list):
+            raise ValueError("Expected an array of Windows route candidates")
+        if candidates is None or routing.get("Interfaces", "observed") != "observed":
+            return _make_check(
+                "routing_and_ipv6_surface", "network", "Default route and IPv6 surface",
+                "unknown", "observed_local",
+                "Windows route candidates or interface states were unavailable.",
+            )
+        active = {"IPv4": 0, "IPv6": 0}
+        uncertain = set()
+        for row in candidates:
+            family = row.get("AddressFamily") if isinstance(row, dict) else None
+            if family not in ("IPv4", "IPv6") or row.get("DestinationPrefix") not in DEFAULT_PREFIXES[family]:
+                uncertain.update(active)
+                continue
+            state = row.get("InterfaceState")
+            if state == "Connected":
+                active[family] += 1
+            elif state != "Disconnected":
+                uncertain.add(family)
+        # A known IPv6 candidate still needs review even when another row is incomplete.
+        if active["IPv6"]:
             return _make_check(
                 "routing_and_ipv6_surface",
                 "network",
                 "Default route and IPv6 surface",
                 "gap",
                 "observed_local",
-                f"Observed {len(active_v6)} active IPv6 default/split-default route candidate(s); "
+                f"Observed {active['IPv6']} active IPv6 default/split-default route candidate(s); "
                 "confirm IPv6 is tunnelled or blocked to prevent dual-stack bypass or 502 errors. "
                 "Interface types are not collected on Windows, so a tunnelled IPv6 route is listed here as well.",
             )
-        if active_v4:
+        if "IPv6" in uncertain or ("IPv4" in uncertain and not active["IPv4"]):
+            return _make_check(
+                "routing_and_ipv6_surface", "network", "Default route and IPv6 surface",
+                "unknown", "observed_local",
+                "Incomplete Windows route or interface state for " + ", ".join(sorted(uncertain))
+                + ". Check Get-NetIPInterface and Get-NetRoute before drawing conclusions.",
+            )
+        if active["IPv4"]:
             return _make_check(
                 "routing_and_ipv6_surface",
                 "network",
                 "Default route and IPv6 surface",
                 "pass",
                 "observed_local",
-                f"Observed {len(active_v4)} active IPv4 default/split-default route candidate(s) and 0 active "
+                f"Observed {active['IPv4']} active IPv4 default/split-default route candidate(s) and 0 active "
                 "IPv6 default route candidates. This only shows that no IPv6 default route is active; interface "
                 "types are not collected on Windows, so whether IPv4 uses a tunnel was not determined. "
                 "Live proxy exit still requires Test-ProxyState.ps1.",
@@ -398,17 +431,16 @@ def _evaluate_dns_check(network_data):
                 "observed_local",
                 "Windows adapter DNS resolvers could not be observed.",
             )
-        interfaces = [row for row in (dns.get("Interfaces") or []) if isinstance(row, dict)]
-        # Rows that report zero resolvers have nothing to upgrade; a row without a usable
-        # ResolverCount cannot be confirmed and counts as not strict.
-        rows = [row for row in interfaces if row.get("ResolverCount") != 0]
-        strict_rows = [
-            row for row in rows
-            if _as_count(row.get("ResolverCount")) > 0
-            and _as_count(row.get("AutoUpgradeCount")) == _as_count(row.get("ResolverCount"))
-            and _as_count(row.get("AutoUpgradeWithFallback")) == 0
-        ]
-        if rows and len(strict_rows) == len(rows):
+        if dns.get("SystemRegistrations", "observed") != "observed":
+            return _make_check(
+                "system_dns_observations", "network", "System DNS and encrypted transport",
+                "unknown", "observed_local", "Windows system DoH registrations were unavailable.",
+            )
+        # Keep incomplete rows in the denominator, even when other adapters are strict.
+        interfaces = [row if isinstance(row, dict) else {} for row in (dns.get("Interfaces") or [])]
+        rows = [row for row in interfaces if not _is_zero_count(row.get("ResolverCount"))]
+        failing = [_dns_row_label(row) for row in rows if not _strict_dns_row(row)]
+        if rows and not failing:
             return _make_check(
                 "system_dns_observations",
                 "network",
@@ -419,8 +451,6 @@ def _evaluate_dns_check(network_data):
                 "fallback for every configured resolver; browser and app private DNS traffic remain unobserved.",
             )
         if rows:
-            strict_ids = {id(row) for row in strict_rows}
-            failing = [_dns_row_label(row) for row in rows if id(row) not in strict_ids]
             named = ", ".join(failing[:MAX_LISTED_DNS_ROWS])
             if len(failing) > MAX_LISTED_DNS_ROWS:
                 named += f" and {len(failing) - MAX_LISTED_DNS_ROWS} more"
@@ -430,7 +460,7 @@ def _evaluate_dns_check(network_data):
                 "System DNS and encrypted transport",
                 "unknown",
                 "observed_local",
-                f"{len(failing)} of {len(rows)} adapter resolver row(s) have resolvers without "
+                f"{len(failing)} of {len(rows)} adapter resolver row(s) lack evidence of "
                 f"strict OS-level DoH auto-upgrade: {named} (address family and interface index; "
                 "Get-DnsClientServerAddress lists them). Every row with resolvers counts, including tunnel, "
                 "virtual and disconnected adapters and IPv6 rows; live proxy DoH, LAN port-53 guard status, "
@@ -442,7 +472,7 @@ def _evaluate_dns_check(network_data):
             "System DNS and encrypted transport",
             "unknown",
             "observed_local",
-            "Adapter resolvers observed without strict OS-level DoH auto-upgrade; live proxy DoH, "
+            "No configured adapter resolvers were observed; live proxy DoH, "
             "LAN port-53 guard status, and browser DNS traffic are not verified statically.",
         )
 
@@ -911,6 +941,21 @@ def _escape(value):
     return html.escape(str(value), quote=True)
 
 
+def _network_hint(platform_name, check_id, status):
+    """Show only local read-only checks, never a command taken from an imported report."""
+    if platform_name != "Windows":
+        return ""
+    if check_id == "routing_and_ipv6_surface":
+        if status == "unknown":
+            return "等网络连接稳定后重新体检。在 PowerShell 里用 Get-NetIPInterface 查看连接状态，按接口编号与 Get-NetRoute 对照。"
+        if status == "gap":
+            return "用 Get-NetRoute 核对 IPv4 和 IPv6 的默认路由。看到 IPv6 路由时，先确认它是否经过隧道。"
+    if check_id == "system_dns_observations" and status == "unknown":
+        return ("用 Get-DnsClientServerAddress 核对网卡和 DNS 地址，再用 Get-DnsClientDohServerAddress "
+                "查看对应地址。AutoUpgrade 应为 True，AllowFallbackToUdp 应为 False。缺少记录时无法确认。")
+    return ""
+
+
 def render_html_report(report):
     summary = report.get("summary")
     if not isinstance(summary, dict):
@@ -933,12 +978,14 @@ def render_html_report(report):
         status_zh, status_cls = STATUS_META.get(status, ("未知盲区", "unknown"))
         tier_zh = TIER_META.get(tier, tier)
         label_zh = CHECK_LABELS_ZH.get(check_id, str(item.get("title") or check_id))
+        hint = _network_hint(report.get("platform"), check_id, status)
+        hint_html = f'<div class="next-step"><strong>建议排查</strong>　{_escape(hint)}</div>' if hint else ""
         rows_html.append(
             "<tr>"
             f"<td><strong>{_escape(label_zh)}</strong><div class=\"code-sub\">{_escape(check_id)}</div></td>"
             f"<td><span class=\"pill pill-{_escape(status_cls)}\">{_escape(status_zh)} ({_escape(status)})</span></td>"
             f"<td><span class=\"tier\">{_escape(tier_zh)}</span></td>"
-            f"<td>{_escape(item.get('detail') or '')}</td>"
+            f"<td>{hint_html}{_escape(item.get('detail') or '')}</td>"
             "</tr>"
         )
 
@@ -1085,11 +1132,13 @@ def render_html_report(report):
     table {{ width: 100%; border-collapse: collapse; font-size: 13.5px; }}
     th, td {{
       text-align: left;
+      overflow-wrap: anywhere;
       padding: 10px 10px;
       border-bottom: 1px solid var(--border);
       vertical-align: top;
     }}
     th {{ background: #F8F6F0; font-weight: 600; }}
+    .next-step {{ color: var(--accent); margin-bottom: 6px; }}
     .code-sub {{
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       font-size: 11.5px;
@@ -1152,8 +1201,16 @@ def render_html_report(report):
       font-size: 12.5px;
       color: var(--muted);
     }}
-    @media (max-width: 720px) {{
+    @media screen and (max-width: 720px) {{
       .kpis, .grid-2 {{ grid-template-columns: 1fr; }}
+      table, tbody, tr, td {{ display: block; }}
+      thead {{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }}
+      tr {{ border-bottom: 1px solid var(--border); padding: 10px 0; }}
+      td {{ padding: 3px 0; border: 0; }}
+      td:nth-child(2), td:nth-child(3) {{ display: inline-block; }}
+      .pill {{ max-width: 100%; white-space: normal; overflow-wrap: anywhere; }}
+      .card, .hero {{ padding: 14px; overflow-wrap: anywhere; }}
+      .grid-2 > * {{ min-width: 0; }}
     }}
     @media print {{
       body {{ background: #fff; padding: 0; }}
@@ -1312,12 +1369,13 @@ def main(argv=None):
     # Build every output before touching the disk, so a bad saved report or a bad
     # target path ends in one error line instead of a traceback or a half-written pair.
     try:
-        if (
-            args.from_json is not None
-            and "summary" not in report
-            and report.get("status") != "unsupported-platform"
-        ):
-            report["summary"] = build_tri_state_summary(report)
+        if args.from_json is not None and report.get("status") != "unsupported-platform":
+            # Re-evaluate full snapshots so an old cached pass cannot mask missing evidence.
+            # Keep historical summaries when the raw observations were not saved.
+            has_observations = all(isinstance(report.get(key), dict)
+                                   for key in ("network", "clientBoundary", "claudeLocalData"))
+            if "summary" not in report or has_observations:
+                report["summary"] = build_tri_state_summary(report)
         serialized = json.dumps(report, indent=2, ensure_ascii=True)
         outputs = []
         if args.json_out is not None:

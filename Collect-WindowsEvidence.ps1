@@ -78,8 +78,12 @@ function Get-RouteSummary {
             } | Select-Object -First 1
             $routeMetric = Get-OptionalField $route 'RouteMetric'
             $interfaceMetric = Get-OptionalField $interface 'InterfaceMetric'
-            $connectionState = Get-OptionalField $interface 'ConnectionState'
-            if ([string]$connectionState -notin @('Connected', 'Disconnected')) { $connectionState = $null }
+            # ConvertTo-Json can serialize the CIM enum as an integer.
+            $connectionState = switch ([string](Get-OptionalField $interface 'ConnectionState')) {
+                'Connected'    { 'Connected' }
+                'Disconnected' { 'Disconnected' }
+                default        { $null }
+            }
             [pscustomobject]@{
                 DestinationPrefix = [string]$route.DestinationPrefix
                 AddressFamily     = [string]$route.AddressFamily
@@ -117,7 +121,16 @@ function Get-DnsSummary {
             $addresses = @($row.ServerAddresses | Where-Object { $_ })
             $registered = @($addresses | ForEach-Object { $dohByAddress[[string]$_] } | Where-Object { $_ })
             $autoUpgrade = @($registered | Where-Object { [string]$_.AutoUpgrade -eq 'True' })
-            $fallback = @($autoUpgrade | Where-Object { [string]$_.AllowFallbackToUdp -eq 'True' })
+            $fallbackCount = 0
+            foreach ($entry in $autoUpgrade) {
+                $field = $entry.PSObject.Properties['AllowFallbackToUdp']
+                if ($null -eq $field -or $field.Value -is [array] -or [string]$field.Value -notin @('True', 'False')) {
+                    # An incomplete registration cannot establish that UDP fallback is disabled.
+                    $fallbackCount = $null
+                    break
+                }
+                if ([string]$field.Value -eq 'True') { $fallbackCount++ }
+            }
             [pscustomobject]@{
                 InterfaceIndex          = [int]$row.InterfaceIndex
                 AddressFamily           = $family
@@ -125,7 +138,7 @@ function Get-DnsSummary {
                 TailscaleQuad100First   = $addresses.Count -gt 0 -and $addresses[0] -eq '100.100.100.100'
                 RegisteredDohCount      = if ($DohObservation.Status -eq 'observed') { $registered.Count } else { $null }
                 AutoUpgradeCount        = if ($DohObservation.Status -eq 'observed') { $autoUpgrade.Count } else { $null }
-                AutoUpgradeWithFallback = if ($DohObservation.Status -eq 'observed') { $fallback.Count } else { $null }
+                AutoUpgradeWithFallback = if ($DohObservation.Status -eq 'observed') { $fallbackCount } else { $null }
             }
         }
     )
