@@ -34,7 +34,7 @@ $warnings = New-Object 'System.Collections.Generic.List[string]'
 $tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
 
 function Invoke-LocalFirewallProbe {
-    param([string]$Label, [scriptblock]$Body)
+    param([string]$Label, [scriptblock]$Body, [switch]$AsCollection)
 
     try {
         & $Body
@@ -43,10 +43,13 @@ function Invoke-LocalFirewallProbe {
         if (-not $warnings.Contains($message)) {
             $warnings.Add($message)
         }
+        # In Windows PowerShell 5.1 a command with no output can serialize as {}.
+        # Return an explicit null for failed scalar probes, but no row for lists.
+        if (-not $AsCollection) { return $null }
     }
 }
 
-$profiles = @(Invoke-LocalFirewallProbe 'ActiveStore firewall profiles' {
+$profiles = @(Invoke-LocalFirewallProbe -AsCollection 'ActiveStore firewall profiles' {
     Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop |
         Sort-Object -Property Name |
         ForEach-Object {
@@ -73,7 +76,7 @@ $services = @(
     }
 )
 
-$networkCategories = @(Invoke-LocalFirewallProbe 'Network connection categories' {
+$networkCategories = @(Invoke-LocalFirewallProbe -AsCollection 'Network connection categories' {
     try {
         Get-NetConnectionProfile -ErrorAction Stop |
             Group-Object -Property NetworkCategory -NoElement |

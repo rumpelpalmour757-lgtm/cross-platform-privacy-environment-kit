@@ -112,6 +112,16 @@ $summary = Invoke-LocalFirewallProbe 'ActiveStore outbound rules' { Get-EnabledO
         self.assertIsNone(data["Summary"])
         self.assertEqual(data["Warnings"], ["ActiveStore outbound rules unavailable"])
 
+    def test_failed_collection_has_no_placeholder_and_real_zero_is_preserved(self):
+        data = self.run_fixture(r"""
+$profiles = @(Invoke-LocalFirewallProbe -AsCollection 'Profiles' { throw 'fixture-private-error' })
+$count = Invoke-LocalFirewallProbe 'Count' { 0 }
+[pscustomobject]@{ Profiles = $profiles; Count = $count; Warnings = $warnings.ToArray() } | ConvertTo-Json -Depth 5
+""")
+        self.assertEqual(data["Profiles"], [])
+        self.assertEqual(data["Count"], 0)
+        self.assertEqual(data["Warnings"], ["Profiles unavailable"])
+
 
 if __name__ == "__main__":
     unittest.main()
