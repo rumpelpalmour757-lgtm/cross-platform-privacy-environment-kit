@@ -208,6 +208,69 @@ class ClientBoundaryAuditTests(unittest.TestCase):
         self.assertIs(logging["flags"][details], False)
         self.assertIs(logging["flags"]["OTEL_LOG_RAW_API_BODIES"], False)
         self.assertNotIn("private-", json.dumps(report))
+        scoped = boundary.content_logging_states(report)
+        for key in (user, tool, details, "OTEL_LOG_ASSISTANT_RESPONSES", "OTEL_LOG_RAW_API_BODIES"):
+            self.assertIsNone(scoped[key])
+            self.assertIn(key, report["cliContentLoggingUndetermined"])
+        self.assertIs(scoped["OTEL_LOG_MANAGED_SETTINGS"], False)
+
+    def test_project_only_content_logging_is_unconfirmed_and_values_stay_private(self):
+        key = "OTEL_LOG_TOOL_CONTENT"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "private-project"
+            (project / ".claude").mkdir(parents=True)
+            for value in ("0", "1", "private-value"):
+                with self.subTest(value=value):
+                    (project / ".claude" / "settings.json").write_text(
+                        json.dumps({"env": {key: value}}), encoding="utf-8",
+                    )
+                    report = self._audit(root, project_dir=project, env={"OTEL_LOG_TOOL_DETAILS": "1"})
+                    self.assertEqual(report["cliContentLoggingUndetermined"], [key])
+                    self.assertIs(report["cliContentLogging"]["flags"][key], False)
+                    states = boundary.content_logging_states(report)
+                    self.assertIsNone(states[key])
+                    self.assertIs(states["OTEL_LOG_TOOL_DETAILS"], True)
+                    self.assertFalse(boundary.privacy_settings_uncertain(report))
+                    self.assertNotIn("private-", json.dumps(report))
+
+    def test_selected_project_requires_complete_sources_and_checked_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            report = self._audit(root, project_dir=project)
+            self.assertFalse(boundary.settings_sources_incomplete(report))
+            self.assertEqual(report["cliContentLoggingUndetermined"], [])
+            self.assertTrue(boundary.privacy_settings_uncertain(
+                {k: v for k, v in report.items() if k != "cliPrivacyProjectComparison"},
+            ))
+            for bad in (None, {}, ["unknown"], [["bad-type"]], "not-a-list"):
+                with self.subTest(value=bad):
+                    fields = dict(report["cliContentLogging"], projectKeys=bad)
+                    self.assertTrue(all(v is None for v in boundary.content_logging_states(
+                        dict(report, cliContentLogging=fields),
+                    ).values()))
+            del report["cliContentLogging"]["projectKeys"]
+            self.assertTrue(all(v is None for v in boundary.content_logging_states(report).values()))
+            del report["cliSettingsSources"]["projectLocal"]
+            self.assertTrue(boundary.settings_sources_incomplete(report))
+            self.assertTrue(boundary.privacy_settings_uncertain(report))
+            legacy = self._audit(root)
+            del legacy["cliContentLogging"]["projectKeys"]
+            del legacy["cliSettingsSources"]
+            self.assertTrue(all(v is None for v in boundary.content_logging_states(legacy).values()))
+            self.assertTrue(boundary.privacy_settings_uncertain(legacy))
+
+    def test_static_only_option_cannot_establish_runtime_behavior(self):
+        key = "OTEL_LOG_SYSTEM_PROMPTS"
+        with tempfile.TemporaryDirectory() as tmp:
+            for value in ("0", "1", "private-value"):
+                with self.subTest(value=value):
+                    report = self._audit(Path(tmp), env={key: value})
+                    self.assertIsNone(boundary.content_logging_states(report)[key])
+                    self.assertEqual(report["cliContentLoggingUndetermined"], [key])
+                    self.assertNotIn("private-", json.dumps(report))
 
     def test_assistant_response_logging_inherits_prompt_setting_only_when_missing(self):
         prompts, responses = "OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES"
@@ -590,6 +653,84 @@ class ClientBoundaryAuditTests(unittest.TestCase):
             scope = self._audit(Path(tmp))["scope"]
         self.assertIn("timezone", scope)
         self.assertIn("locale", scope)
+
+    def test_unclear_privacy_controls_override_otherwise_valid_bundle(self):
+        bundle = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = self._audit(root, env=bundle)
+            self.assertFalse(boundary.privacy_settings_uncertain(report))
+            conflict = self._audit(root, env={
+                **bundle, "DISABLE_GROWTHBOOK": "0", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS": "1",
+            })
+            self.assertIsNone(conflict["cliPrivacyControls"]["featureFlagsDisabled"])
+            self.assertTrue(boundary.privacy_settings_uncertain(conflict))
+            unknown = self._audit(root, env={**bundle, "DO_NOT_TRACK": "not-a-boolean"})
+            self.assertTrue(boundary.privacy_settings_uncertain(unknown))
+        controls = report["cliPrivacyControls"]
+        flags = report["cliAntiTelemetryFlags"]
+        for override in (
+            {"cliSettingsReadState": "read"},
+            {"cliSettingsSources": {"user": "unreadable"}},
+            {"cliSettingsSources": []},
+            {"cliPrivacyProjectComparison": {"withProjectFiles": controls}},
+            {"cliPrivacyControls": dict(controls, telemetryOptOut=False)},
+            {"cliPrivacyControls": dict(controls, featureFlagsDisabled=1)},
+            {"cliPrivacyControls": dict(controls, surveyToOwnOtelSwitch=True)},
+            {"localClientFootprints": {"claudeProjectSettingsPresent": 0}},
+            {"cliPrivacyControls": None},
+            {"cliAntiTelemetryFlags": dict(flags, DISABLE_TELEMETRY_enabled="0")},
+            {"cliAntiTelemetryFlags": {}},
+            {"cliAntiTelemetryUndetermined": ["DO_NOT_TRACK"]},
+        ):
+            with self.subTest(override=override):
+                self.assertTrue(boundary.privacy_settings_uncertain(dict(report, **override)))
+
+    def test_configurations_with_ambiguous_or_invalid_shape_are_not_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / ".claude"
+            config.mkdir()
+            for raw, expected in (
+                ("[]", "invalid_shape"), ("null", "invalid_shape"), ('{"env":[]}', "invalid_shape"),
+                ('{"env":{"OTEL_LOG_USER_PROMPTS":"1","OTEL_LOG_USER_PROMPTS":"0"}}', "invalid_json"),
+                ('{"env":{},"other":NaN}', "invalid_json"),
+            ):
+                with self.subTest(value=raw):
+                    (config / "settings.json").write_text(raw, encoding="utf-8")
+                    report = self._audit(root)
+                    self.assertEqual(report["cliSettingsReadState"], expected)
+                    self.assertTrue(boundary.settings_sources_incomplete(report))
+                    self.assertTrue(boundary.privacy_settings_uncertain(report))
+                    self.assertTrue(all(v is None for v in boundary.content_logging_states(report).values()))
+                    self.assertEqual(report["localMcpBridges"]["claudeCliMcpUnreadableConfigCount"], 1)
+            (config / "settings.json").write_text('{"mcpServers":[]}', encoding="utf-8")
+            (root / ".claude.json").write_text('{"projects":{"private-path":{"mcpServers":1}}}', encoding="utf-8")
+            report = self._audit(root)
+            self.assertEqual(report["localMcpBridges"]["claudeCliMcpUnreadableConfigCount"], 2)
+            self.assertNotIn("private-path", json.dumps(report))
+
+    def test_missing_selected_directories_are_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for selected in ("config_dir", "project_dir"):
+                with self.subTest(selected=selected):
+                    report = self._audit(root, **{selected: root / "private-directory"})
+                    self.assertTrue(boundary.settings_sources_incomplete(report))
+                    self.assertTrue(boundary.privacy_settings_uncertain(report))
+                    self.assertTrue(all(v is None for v in boundary.content_logging_states(report).values()))
+                    self.assertEqual(report["localMcpBridges"]["claudeCliMcpUnreadableConfigCount"], 1)
+                    self.assertNotIn("private-", json.dumps(report))
+
+    def test_windows_missing_profile_locations_do_not_establish_desktop_absence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = boundary.collect_boundary_audit(system="Windows", home=Path(tmp), env={})
+            self.assertIsNone(report["localClientFootprints"]["claudeDesktopDataPresent"])
+            self.assertIsNone(report["localClientFootprints"]["claudeDesktopMsixPresent"])
+            self.assertEqual(report["localMcpBridges"]["claudeDesktopMcpUnreadableConfigCount"], 1)
+            self.assertFalse(boundary.privacy_settings_uncertain(report))
+            with patch.object(os, "lstat", side_effect=PermissionError):
+                self.assertIsNone(boundary._safe_exists(Path(tmp)))
 
     def test_cli_passes_config_and_project_dirs(self):
         output = io.StringIO()

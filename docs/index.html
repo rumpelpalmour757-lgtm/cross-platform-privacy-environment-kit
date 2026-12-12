@@ -14,7 +14,7 @@
       <div class="brand">
         <img src="images/logo.svg" alt="工具包图标">
         <div>
-          <div class="brand-title">跨平台网络隐私与本机环境工具包 <span class="badge badge-accent">v0.4.5 · MIT</span></div>
+          <div class="brand-title">跨平台网络隐私与本机环境工具包 <span class="badge badge-accent">v0.4.5 · 源码预览</span></div>
           <div class="brand-sub">Celeste × 哈基米 (Gemini) · 离线零联网交互工作台</div>
         </div>
       </div>
@@ -47,7 +47,7 @@
         <div class="hero-cta">
           <button type="button" class="btn btn-primary" data-jump="routing">打开路由 JSON 生成器</button>
           <button type="button" class="btn btn-navy" data-jump="firewall">规划 Windows 断网开关</button>
-          <button type="button" class="btn" data-jump="report">查看五端与域名对照</button>
+          <button type="button" class="btn" data-jump="report">生成体检命令与查看五端对照</button>
           <a class="btn" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">阅读完整 Markdown 报告</a>
         </div>
         <div class="grid-4">
@@ -267,7 +267,7 @@
         <div class="section-head">
           <div>
             <h2>跨端隐私环境交互式自检清单</h2>
-            <p>参考 <code>PRIVACY-CHECKLIST.md</code> 整理，条目和那份文档不一一对应；勾选进度仅保存在当前浏览器的 <code>localStorage</code>，随时可导出为脱敏验收记录。</p>
+            <p>参考 <code>PRIVACY-CHECKLIST.md</code> 整理。勾选进度仅保存在当前浏览器。这里导出的是手动勾选记录，含日期和版本。要分享电脑体检结论，请到「五端检查与报告」。</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-primary" id="exportCheckMdBtn">导出 Markdown</button>
@@ -291,8 +291,45 @@
       </div>
     </section>
 
-    <!-- ==================== Tab 5: 干净版实测报告 ==================== -->
+    <!-- ==================== Tab 5: 五端检查与报告 ==================== -->
     <section id="panel-report" class="panel" role="tabpanel">
+      <section class="card report-builder" aria-labelledby="reportBuilderTitle">
+        <div class="section-head">
+          <div>
+            <h2 id="reportBuilderTitle">生成电脑体检命令</h2>
+            <p>网页只生成命令，不读取设备或联网。请在新版源码目录打开终端，用 Python 3.10 或更高版本运行。</p>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="reportSystem">电脑系统</label>
+            <select id="reportSystem">
+              <option value="windows">Windows</option>
+              <option value="unix">macOS / Linux</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="reportMode">检查方式</label>
+            <select id="reportMode" autocomplete="off" aria-describedby="reportModeHint">
+              <option value="offline">离线 · 只读配置</option>
+              <option value="live">联网 · DNS 和 IPv6</option>
+              <option value="wifi">联网 · Wi-Fi 切换</option>
+              <option value="disconnect">联网 · 断网保护</option>
+              <option value="both">联网 · 两项演练</option>
+            </select>
+          </div>
+        </div>
+        <p class="callout" id="reportModeHint" role="status" aria-live="polite"></p>
+        <div class="report-command-row">
+          <pre class="code-block" id="reportCommand" aria-label="体检命令"></pre>
+          <button class="btn btn-primary" id="copyReportCommand" type="button" aria-describedby="reportModeHint">复制命令</button>
+        </div>
+        <div class="report-files">
+          <p><strong>留在本机</strong>　<code>env-health.html</code> 含完整个人体检记录。打开后也能一键导出脱敏版。</p>
+          <p><strong>仅分享结论</strong>　<code>privacy-summary.html</code> 只列固定检查名称、状态和汇总。</p>
+        </div>
+      </section>
+
       <div class="card">
         <div class="section-head">
           <div>
@@ -388,10 +425,9 @@
       <div class="card section">
         <div class="section-head">
           <div>
-            <h2>三态体检模型与「网络零泄露 ≠ 环境无异常」工程对照</h2>
-            <p><code>v0.4.1</code> 起统一体检脚本 <code>environment_report.py --html-out</code> 显式区分 <strong>已通过 / 存在缺口 / 未知盲区</strong>，避免把没测到的项目默认当成安全。</p>
+            <h2>怎样判断体检结果</h2>
+            <p><strong>已通过</strong>只表示满足该项的检查条件。<strong>存在缺口</strong>表示发现了需要排查的情况。未执行、证据不全或无法确认生效时，标为<strong>待核实</strong>。</p>
           </div>
-          <span class="badge badge-accent">v0.4.1 增补</span>
         </div>
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px;">
           <div class="callout callout-ok">
@@ -400,7 +436,7 @@
           </div>
           <div class="callout callout-warn">
             <strong>2. 出口 IP 历史信誉固定标为 <code>unknown</code></strong><br>
-            离线本地脚本从不查询 Spur、IPQS、MaxMind 等外部代理库，也不读取实时公网出口历史。体检单强制将 <code>exit_ip_reputation</code> 标为未知盲区，杜绝把“本地零泄露通过”等同于“共享出口无坏邻居历史”。
+            体检不查询外部信誉库。即使 DNS 解析和 IPv6 连接都成功，<code>exit_ip_reputation</code> 仍为待核实。
           </div>
           <div class="callout">
             <strong>3. 桌面端日志能说明什么</strong><br>
