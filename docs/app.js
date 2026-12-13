@@ -2,7 +2,7 @@
   "use strict";
 
   // 与 environment_report.py 的 KIT_VERSION 保持一致（test_public_release.py 会核对）。
-  const KIT_VERSION = "0.4.5";
+  const KIT_VERSION = "0.5.0";
 
   /* ==================== 与 build_routing.py 严格同步的常量 ==================== */
   const LOCAL_NETWORKS = [
@@ -1248,7 +1248,7 @@
     }
     system.addEventListener("change", update);
     mode.addEventListener("change", update);
-    copy.addEventListener("click", () => copyText(command.textContent, "已复制命令，请在源码目录的终端运行"));
+    copy.addEventListener("click", () => copyText(command.textContent, "已复制命令，请在解压后的工具包目录打开终端运行"));
     update();
   }
 

@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.4.5"><img alt="版本 v0.4.5" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.5.0"><img alt="版本 v0.5.0" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -35,7 +35,7 @@
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.4.5/cross-platform-privacy-environment-kit-v0.4.5.zip"><img alt="下载发布包（v0.4.5）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.5.0/cross-platform-privacy-environment-kit-v0.5.0.zip"><img alt="下载发布包（v0.5.0）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
@@ -45,11 +45,13 @@
 
 ## 快速开始
 
-本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
+**v0.5.0** 增加了一键导出脱敏结论、可选的 DNS 和 IPv6 测试，以及手动断线和 Wi-Fi 切换演练。默认体检只读、离线。证据不足的项目显示“待核实”。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
 
-### 生成体检单和分享版（当前分支）
+升级时请解压到新目录，保留旧目录里的个人配置和历史报告。不要把旧版脚本和新文件混在一起。Windows 自动化若调用 `Test-ProxyState.ps1`，请先看[断线结果与退出码变化](WINDOWS-KILL-SWITCH.md#断线结果与退出码变化)。在预期断开的阶段，未观察到连接的失败或超时现在返回 2，表示需要复核。
 
-下列新选项尚未打进 `v0.4.5` 发布包。请完整解压本分支的源码，在 `environment_report.py` 所在目录打开终端，用 Python 3.10 或更高版本运行。也可先打开 [docs/index.html](docs/index.html)，在「五端检查与报告」中选择系统和检查方式，复制对应命令。
+### 生成体检单和分享版
+
+请先完整解压工具包，在 `environment_report.py` 所在目录打开终端，用 Python 3.10 或更高版本运行。也可先打开 [docs/index.html](docs/index.html)，在「五端检查与报告」中选择系统和检查方式，复制对应命令。
 
 **Windows · PowerShell**
 
@@ -86,9 +88,9 @@ Wi-Fi 只在本次进程内比较网络名称，不扫描周边网络，不把�
 
 **“待核实”是什么意思？** 工具分别列出配置记录和联网实测。配置来源不完整、项目设置是否生效不明、计数矛盾或未做演练时，相关项目显示“待核实”。例如，写入退出遥测的开关，无法证明客户端运行时采用了它。历史记录中单独的断网保护标记也不能证明保护生效。
 
-### 五端隐私复核（2026-12-13，源码版）
+### 五端隐私复核（2026-12-13）
 
-解压源码后，双击 [docs/index.html](docs/index.html)，打开「五端检查与报告」。可以分别核对苹果手机和平板、Mac、Android、Windows、网页和命令行工具（CLI）。[五端隐私检查与外联记录（公开脱敏版）](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)把商店披露、安装包声明和历史联网实测分开列出。已发布的 `v0.4.5` 压缩包不含这次更新。
+解压工具包后，双击 [docs/index.html](docs/index.html)，打开「五端检查与报告」。可以分别核对苹果手机和平板、Mac、Android、Windows、网页和命令行工具（CLI）。[五端隐私检查与外联记录（公开脱敏版）](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)把商店披露、安装包声明和历史联网实测分开列出。
 
 - **内容日志**　体检单会单独检查终端环境和用户设置中的 7 个 `OTEL_LOG_*` 选项。`cliContentLogging` 只记录状态和已知键名，不读取日志正文，不输出日志路径。`OTEL_LOG_SYSTEM_PROMPTS` 只在静态样本中发现，实际作用待核实。项目里出现的键名单列，不能据此推断程序实际记录了什么。可对照官方[环境变量](https://code.claude.com/docs/en/env-vars)、[设置范围](https://code.claude.com/docs/en/settings-reference)和[监控说明](https://code.claude.com/docs/en/monitoring-usage)。
 - **域名对照**　运行 `python3 build_routing.py audit-domains`（Windows 可用 `py -3` 替换 `python3`）。24 个样本中有 4 个直接匹配内置清单，3 个由上级域名覆盖，17 个未列入。这些主机名是服务商通用地址，不代表个人访问记录。未列入不代表发生了访问或泄漏。也可以加 `--domains-file claude-doh-domains.txt` 指定本地 UTF-8 文本，每行一条 `domain:` 或 `keyword:` 规则，最大 1 MiB。检查过程不联网、不写入配置。
@@ -105,6 +107,8 @@ Wi-Fi 只在本次进程内比较网络名称，不扫描周边网络，不把�
 
 ### Windows 常用命令（默认先只读）
 
+修改防火墙前请先读[使用限制与回退说明](WINDOWS-KILL-SWITCH.md)。脚本未做代码签名。先预览或评估规则，保留恢复步骤，避免在受管设备上擅自更改配置。
+
 <details>
 <summary>只读体检与结果判读</summary>
 
@@ -117,7 +121,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Inspect-WindowsFirewal
 py -3 .\audit_client_boundary.py
 ```
 
-`environment_report.py` 会调用 `audit_client_boundary.py`，在可离线阅读和打印的 HTML 体检单中标出「已通过」「存在缺口」「待核实」。报告会遮盖个人用户名、自定义网卡名和本地 MCP 命令。除了内容日志，还会核对 5 个后台请求开关和本地 MCP 桥接数量。加 `--project-dir <项目目录>` 时也检查项目里的 `.mcp.json`、`.claude/settings.json` 和 `.claude/settings.local.json`。读取失败时标为未知。离线体检无法确认运行中的 CLI 是否信任该项目，或管理员策略是否生效。
+`environment_report.py` 会调用 `audit_client_boundary.py`，在可离线阅读和打印的 HTML 体检单中标出「已通过」「存在缺口」「待核实」。报告会遮盖个人用户名、自定义网卡名和本地 MCP 命令。除了内容日志，还会核对 5 个后台请求开关和本地 MCP 桥接数量。加 `--project-dir <项目目录>` 时也检查项目里的 `.mcp.json`、`.claude/settings.json` 和 `.claude/settings.local.json`。读取失败时标为待核实。离线体检无法确认运行中的 CLI 是否信任该项目，或管理员策略是否生效。
 
 桌面端的体检结果只反映本机是否留下了客户端相关文件。要看 Windows 已启用的出站放行规则，运行 [Inspect-WindowsFirewall.ps1](Inspect-WindowsFirewall.ps1)。`MsixClaudeOutboundAllowCount` 用规则名和分组提供线索。`OutboundAllowProgramChecks` 按程序文件名分别统计 `ClaudeExe` 和 `CoworkSvcExe`。如果结果为空，或 `Unavailable` 大于零，就有规则没读全。匹配文件名无法证明安装来源和实际流量。
 
@@ -125,7 +129,7 @@ py -3 .\audit_client_boundary.py
 
 > **远程控制要单独确认。** 只设置 `DISABLE_TELEMETRY` 或 `DO_NOT_TRACK` 后，远程控制仍可能可用，取决于客户端版本和组织的受信任设备要求。`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 还会影响自动更新等功能。请按[官方说明](https://code.claude.com/docs/en/remote-control)核对，账号的模型训练偏好另见 [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)。
 
-> 体检单里没有用户名和路径，但带着宿主机的时区、UTC 偏移和区域语言，转发或公开前请留意。此修订的源码和分发 ZIP 都包含 `.gitignore`，默认忽略根目录下的 `.html`、`env-health*.html`、`env-health*.json`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
+> 对外只分享 `privacy-summary.html`。完整报告会保留时区、区域语言和原始记录，导入的 JSON 也可能包含私有字段。源码和分发 ZIP 都包含 `.gitignore`，默认忽略根目录下的 `.html`、`env-health*.html`、`env-health*.json`、`evidence/`、`*.wfw` 和 `*.jsonl`；把工具包放进你自己的 Git 仓库时，也请别把这些本机输出提交上去。
 
 </details>
 
