@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.5.0"><img alt="版本 v0.5.0" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.6.0"><img alt="版本 v0.6.0" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -35,7 +35,7 @@
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.5.0/cross-platform-privacy-environment-kit-v0.5.0.zip"><img alt="下载发布包（v0.5.0）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.6.0/cross-platform-privacy-environment-kit-v0.6.0.zip"><img alt="下载发布包（v0.6.0）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
@@ -45,9 +45,19 @@
 
 ## 快速开始
 
-**v0.5.0** 增加了一键导出脱敏结论、可选的 DNS 和 IPv6 测试，以及手动断线和 Wi-Fi 切换演练。默认体检只读、离线。证据不足的项目显示“待核实”。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
+**v0.6.0** 可以在电脑上点一次完成离线检查，查看 16 项结论。想知道换 Wi-Fi 期间是否有过中断，可以单独开启连续采样。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
 
 升级时请解压到新目录，保留旧目录里的个人配置和历史报告。不要把旧版脚本和新文件混在一起。Windows 自动化若调用 `Test-ProxyState.ps1`，请先看[断线结果与退出码变化](WINDOWS-KILL-SWITCH.md#断线结果与退出码变化)。在预期断开的阶段，未观察到连接的失败或超时现在返回 2，表示需要复核。
+
+### 用窗口体检
+
+先完整解压工具包。电脑需要 Python 3.10 或更高版本和 Tk 图形组件。Windows 双击 [Start-Check.cmd](Start-Check.cmd)，macOS 和 Linux 在解压目录运行 `python3 -B desktop_check.py`。没有 Tk 时可用下方命令行。
+
+1. 点「一键离线体检」。工具只读本机设置，不改网络或防火墙。窗口不会自动保存原始报告。
+2. 看「结论」旁的「依据」。例如，IPv6 从未尝试连接时显示「未实测」，发起连接后超时显示「实测超时」。两种情况都归为「待核实」。
+3. 点「导出脱敏结论」，选一个新的 HTML 文件名。**对外只发分享版**，默认名为 `privacy-summary.html`。桌面窗口不会覆盖同名文件。
+
+「连续采样 30 秒」会在确认后联网，测试站点能看到来源 IP。采样期间可以手动换 Wi-Fi，随时点「停止」。手机上的网页工作台只提供说明和命令，不能直接读取你的设备。
 
 ### 生成体检单和分享版
 
@@ -65,7 +75,7 @@ py -3 .\environment_report.py --html-out env-health.html --share-out privacy-sum
 python3 environment_report.py --html-out env-health.html --share-out privacy-summary.html --quiet
 ```
 
-默认离线。`env-health.html` 是个人体检单，含时间、时区、区域语言、详细状态和嵌入的原始 JSON。要分享，点「一键脱敏分享 · 只导出检查结论」，或直接发送 `privacy-summary.html`。两个入口用同一份固定清单生成独立网页，只列 15 个检查名称、三种状态和合计数，不含原始字段、账户、备注、网络标识、时间或设备资料。请勿把打印的完整体检单当成分享版。
+默认离线。`env-health.html` 是个人体检单，含时间、时区、区域语言、详细状态和嵌入的原始 JSON。要分享，点「一键脱敏分享 · 只导出检查结论」，或直接发送 `privacy-summary.html`。桌面窗口、个人报告中的按钮和命令行共用一份固定清单。分享版只列 16 个检查名称、三种状态、固定的依据标签和合计数，不含原始字段、账户、备注、网络标识、时间或设备资料。请勿把打印的完整体检单当成分享版。
 
 只想生成结论时，保留 `--share-out privacy-summary.html` 即可。此选项也会关闭终端的原始 JSON 输出。要离线复核旧记录，可用 `python3 environment_report.py --from-json env-health.json --share-out privacy-summary.html`。Windows 上将 `python3` 换成 `py -3`。导入后，自用版和分享版都会标明“历史记录复核”。原始时间、版本和导入的附加字段只留在自用报告里。只有旧结论、缺少原始证据的项目会标为“待核实”。输入、个人报告和分享版应使用不同路径。
 
@@ -78,9 +88,14 @@ python3 environment_report.py --html-out env-health.html --share-out privacy-sum
 | 选项 | 实际检查 | 判定范围 |
 | --- | --- | --- |
 | `--live` | 查询系统域名解析，分别尝试 IPv4 和 IPv6 连接 | 解析可能命中缓存。IPv6 可达只说明本次连接成功。无法证明 DNS 加密、应用流量路径或不存在泄漏 |
+| `--monitor 30` | 连续采样约 30 秒，可选 10–300 秒整数。重复解析并测试 IPv4、IPv6，比较可读取的 Wi-Fi 记录 | 首轮用于 DNS 和 IPv6 单项判断。连续采样至少完成三轮，且每轮两种连接均成功才通过。两轮之间可能漏掉短暂变化 |
 | `--drill wifi` | 按提示手动切换两个不同名称的 Wi-Fi，切换前后分别解析和测试 | 两次关联均稳定、网络确实变化且原可用的地址族恢复连通才通过。无法辨认网络、同名漫游或缺少对照时待核实。未连续监控切网瞬间 |
 | `--drill disconnect` | 隧道连接时记录基线。手动断开隧道后，对相同地址测试两轮，再恢复隧道复测 | 只在识别到隧道状态变化、两种地址族前后均成功、断开时两轮均被本机明确拒绝时通过。仍可完成测试连接则提示缺口。仅有超时、断网、单栈或无法确认隧道状态时待核实 |
 | `--drill both` | 先换网再演练断开 | 每项单独取基线。所有演练均包含 `--live`，需要交互式终端 |
+
+想观察切换过程，可以运行 `python3 environment_report.py --monitor 30 --html-out env-health.html --share-out privacy-summary.html --quiet`。Windows 把 `python3` 换成 `py -3`。每轮开始至少相隔 3 秒，慢响应会延后下一轮。保持隧道连接，和断网演练分开运行。`--monitor` 不与 `--live`、`--drill` 或 `--from-json` 同用。
+
+如果中间一轮超时、最后又恢复，个人体检单可展开逐轮结果，分享版只显示固定结论和依据。超时不能证明防火墙成功拦截。按 Ctrl+C 停止命令行采样时，已完成的轮次仍可写入指定的个人报告，采样项标为待核实，退出码为 130。已发起的系统调用可能稍后才返回。
 
 **开始演练前**，暂停敏感业务，确保可以在本机恢复连接。请勿通过远程会话断开隧道。若保护失效，测试连接也可能直接出网。工具不会修改防火墙、主动断线或自动切换网络。按回车确认当前步骤，输入 `q` 可跳过。无论是否中止，均请在恢复业务前确认隧道已重新连接。
 
@@ -99,6 +114,7 @@ Wi-Fi 只在本次进程内比较网络名称，不扫描周边网络，不把�
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
+| 在电脑上一键检查并导出脱敏报告 | 按[窗口体检说明](#用窗口体检)启动桌面程序。 |
 | 在浏览器预览配置、填写自检清单 | 解压后打开 [离线工作台](docs/index.html)，填好的清单可导出为 Markdown 或 JSON。 |
 | 在 Windows 核对 DNS、防火墙或断网行为 | 先读 [防火墙预览、已知问题和回退步骤](WINDOWS-KILL-SWITCH.md)。安装规则可能中断家用或公司内网的 DNS 解析。 |
 | 在 macOS / Linux 复核体检结果 | 对照 [跨平台隐私检查清单](PRIVACY-CHECKLIST.md) 核查路由和 DNS。 |
@@ -315,6 +331,8 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 | [Manage-WindowsKillSwitch.ps1](Manage-WindowsKillSwitch.ps1) · [build_kill_switch.py](build_kill_switch.py) · [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) | Windows 严格断网开关（支持 `Suspend`/`Resume`、日志失败强制解锁与 DHCP 防误锁；回退靠 `-Action Remove` 与手工撤销命令，不导出 `.wfw`）及说明、已知问题 |
 | [Inspect-WindowsProxy.ps1](Inspect-WindowsProxy.ps1) · [Inspect-WindowsFirewall.ps1](Inspect-WindowsFirewall.ps1) · [Test-ProxyState.ps1](Test-ProxyState.ps1) | Windows 只读代理/防火墙体检、MSIX 放行规则、孤立 53 端口自锁与 `WLAN 4003` / NCSI 诊断，以及按阶段观察 TUN 与断线时的连通性 |
 | [Collect-WindowsEvidence.ps1](Collect-WindowsEvidence.ps1) · [Get-WindowsKillSwitchEvidence.ps1](Get-WindowsKillSwitchEvidence.ps1) | 统一体检在 Windows 上调用的只读采集器（汇总路由、DNS 与防火墙现状）；把一次受控探测与安全日志 5157 阻断事件关联起来的验收脚本 |
+| [desktop_check.py](desktop_check.py) · [Start-Check.cmd](Start-Check.cmd) | 本地图形体检、主动联网采样、脱敏分享 |
+| [network_monitor.py](network_monitor.py) · [live_network.py](live_network.py) · [share_report.py](share_report.py) | 持续采样、分阶段演练和固定字段导出 |
 | [environment_report.py](environment_report.py) · [audit_client_boundary.py](audit_client_boundary.py) · [inspect_unix_network.py](inspect_unix_network.py) | 统一三态环境体检与离线可打印 HTML 体检单导出、本地 MCP 桥接盘点与跨平台只读网络审计 |
 | [config_snapshot.py](config_snapshot.py) · [claude_local_data.py](claude_local_data.py) · [refresh_allowlists.py](refresh_allowlists.py) | 私有权限配置快照备份/还原（两者都拒绝符号链接；明文密钥检查只有 `claude_local_data.py` 有）与上游直连名单预览 |
 | [mobile/README.md](mobile/README.md) · `mobile/` | Android `v2rayNG` 13 条规则、离线二维码、静态校验器与 iOS Shadowrocket 模板 |
@@ -330,6 +348,9 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 <summary>查看各版本的测试记录与实机验证范围</summary>
 
 ### 做过的
+
+- **连续采样和脱敏**　用模拟记录覆盖中途超时、恢复、取消和缺少 IPv6 地址。对比个人报告下载按钮、桌面导出和命令行的分享内容。自动测试不替代你设备上的换网和断网实测。
+- **发布前检查**　测试会核对手动发布文件是否与审查版本一致。若误把临时发布配置合入主分支，测试会报错。维护者应检查差异后再决定是否更新校验值。测试不会替仓库启用强制合并限制。
 
 - **跨平台离线单元测试**：全套 `test_*.py`（项数以运行结果为准），覆盖统一三态体检与可打印 HTML 渲染/转义、本地 MCP 桥接脱敏盘点、路由生成与校验、Windows 断网开关与 LAN DNS Guard（含 `Suspend`/`Resume`、`-StartSuspended`、`-RequireActiveTunnel` 与日志故障解锁）、[Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1) 任意 Wi-Fi / 认证页状态机与 TTL 暂停标记、配置快照安全边界（含 Windows OneDrive 同步目录拦截与 `--exclude-sessions`）、Android/iOS 规则静态校验、自动同步脚本在临时仓库里的同步、还原与隐私闸门、MIT 与零镜像回归检查、GitHub Actions 提交哈希固定检查、全仓 Markdown 相对链接与发布包断链检查，以及通过 Node.js 对 `docs/app.js` 与 Python `build_routing.py` / `build_kill_switch.py` 的一致性交叉对账（平台专属用例按运行环境显式跳过）。CI 在 `ubuntu-latest`（Python 3.10、3.13 及 `tools/ci/sitecustomize.py` Windows 模拟）与 `windows-latest`（Python 3.13）上运行，并通过 `archive` 任务把 `git archive` 生成的发布包解到带空格和中文的目录后在双系统各跑一遍全套；发布工作流打包前要求目标提交上的测试全绿。`v0.4.4` 另已在简体中文 Windows 11（Python 3.12、Node.js、Windows PowerShell）实机上跑通全套离线测试。
 - **PowerShell 语法与桩逻辑核验**：所有 `.ps1` 脚本经解析与逻辑核查，确认 DHCP 漏填拦截、PowerShell 5.1 严格模式空数组分支、目录 ACL 写权限位掩码、IPv6 `@('::/1', '8000::/1')` 拆分、LAN DNS Guard 分阶段回退、`Suspend`/`Resume` 恢复、日志不可写强制解锁、`Watch-WindowsTunnelGuard.ps1` 宽限期与 Captive Portal 退避、以及两份管理脚本卸载残留规则退出码 `2` 分支已通过 Windows PowerShell 桩测试与 `Preview` 对账；仍保留的限制见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 末尾的「已知问题与版本修复记录」。

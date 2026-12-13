@@ -15,13 +15,14 @@ import tempfile
 
 import audit_client_boundary
 import live_network
+import network_monitor
 from claude_local_data import MAX_TELEMETRY_FILES
 from share_report import CHECK_LABELS_ZH, render_share_html as _share_from_summary, share_button
 from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
 ROOT = Path(__file__).resolve().parent
-KIT_VERSION = "0.5.0"
+KIT_VERSION = "0.6.0"
 
 STATUS_META = {
     "pass": ("已通过", "pass"),
@@ -801,6 +802,12 @@ def build_tri_state_summary(report):
             key, "live_network", CHECK_LABELS_ZH[key], status,
             probe_tier if live_network.measured(live, key) else "not_measured", detail,
         ))
+    monitor = report.get("networkMonitor")
+    status, detail = network_monitor.evaluate(monitor)
+    checks.append(_make_check(
+        "live_monitor", "live_network", CHECK_LABELS_ZH["live_monitor"], status,
+        probe_tier if network_monitor.measured(monitor) else "not_measured", detail,
+    ))
 
     if boundary_data is None:
         reason = boundary.get("reason") or boundary.get("status") or "missing"
@@ -979,7 +986,15 @@ def build_tri_state_summary(report):
 
     counts = {"pass": 0, "gap": 0, "unknown": 0}
     tiers = dict.fromkeys(TIER_META, 0)
+    inconsistent = network_monitor.conflicts(report)
+    incomplete = (report.get("evidenceOrigin") == "saved_report"
+                  and not all(isinstance(report.get(k), dict)
+                              for k in ("network", "clientBoundary", "claudeLocalData")))
     for item in checks:
+        if inconsistent and item["category"] == "live_network":
+            item.update(status="unknown", detail="连续采样与单次联网记录不一致，请重新采集。")
+        elif incomplete and item["status"] == "pass":
+            item.update(status="unknown", detail="缺少完整的历史体检记录，无法复核通过结论。")
         counts[item["status"]] += 1
         tiers[item["evidenceTier"]] += 1
 
@@ -991,6 +1006,19 @@ def build_tri_state_summary(report):
         "blindSpots": blind_spots,
         "checks": checks,
     }
+
+
+def attach_monitor(report, raw):
+    """Attach one sampling session to a fresh local check without issuing further probes."""
+    if report.get("evidenceOrigin") == "saved_report":
+        raise ValueError("Cannot attach current observations to a saved report")
+    report["networkMonitor"] = raw
+    base = network_monitor.baseline(raw)
+    report.pop("liveNetwork", None)
+    if base:
+        report["liveNetwork"] = {"schema": 1, "baseline": base}
+    report["scope"] = "Opt-in example.com samples. First sample used for DNS and IPv6. No route guarantee."
+    report["summary"] = build_tri_state_summary(report)
 
 
 def build_report(system, config_dir=None, project_dir=None, evidence_directory=None):
@@ -1125,6 +1153,33 @@ def _live_html(live, *, saved):
       这不能证明其他应用发出了请求或服务端收到了业务数据。
       断开期间复用预先解析的地址，不重新查询 DNS。超时不能证明断网保护生效。</p>
       <div class="drill-grid">{cells}</div>
+    </section>"""
+
+
+def _monitor_html(raw, *, saved):
+    """Show validated, ordered samples only in the private report."""
+    samples = network_monitor.samples(raw)
+    if not samples:
+        return ""
+    title = "历史连续采样 · 未复测" if saved else "连续网络采样"
+    labels = {"tls": "连接成功", "no_address": "无可测地址", "timeout": "超时",
+              "unverified": "证书未验证", "unavailable": "连接未完成", "denied": "本机拒绝"}
+    rows = []
+    for index, row in enumerate(samples, 1):
+        status = ("pass" if all(s == "tls" for s in row.values()) else "unknown")
+        rows.append(
+            f'<div class="sample-{status}"><strong>第 {index} 轮</strong>'
+            f'IPv4 · {labels[row["ipv4"]]}<br>IPv6 · {labels[row["ipv6"]]}</div>'
+        )
+    detail = network_monitor.evaluate(raw)[1]
+    return f"""<section class="card">
+      <h2>{title}</h2>
+      <p>{_escape(detail)}</p>
+      <p class="muted">每轮检查 example.com。首轮用于域名解析和 IPv6 单项判断。
+      以下按采样顺序排列，间隔会随网络响应变化。分享版不包含逐轮记录。</p>
+      <details><summary>查看 {len(rows)} 轮记录</summary>
+        <div class="drill-grid samples">{''.join(rows)}</div>
+      </details>
     </section>"""
 
 
@@ -1304,6 +1359,10 @@ def render_html_report(report):
     .drill-grid {{ display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,220px),1fr)); gap:10px; }}
     .drill-grid div {{ padding:10px; border:1px solid var(--border); border-radius:8px; font-size:13px; }}
     .drill-grid strong {{ display:block; margin-bottom:6px; }}
+    .samples {{ margin-top:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,148px),1fr)); }}
+    .samples div {{ break-inside:avoid; }}
+    .samples .sample-pass {{ border-left:4px solid #087362; }}
+    .samples .sample-unknown {{ border-left:4px solid #c68113; }}
     .kpis {{
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1431,7 +1490,7 @@ def render_html_report(report):
         <div class="meta">
           <strong>{origin}</strong><br>
           平台：<strong>{platform_name}</strong> · 采集版本：<strong>{kit_ver}</strong> · 采集时间（UTC）：<strong>{generated_at}</strong><br>
-          范围说明　这是自用报告，含时区、区域语言和原始观测数据。转发请用下方按钮，只导出检查名称、状态和统计。
+          范围说明　这是自用报告，含时区、区域语言和原始观测数据。转发请用下方按钮，只导出检查名称、状态、固定说明和统计。
         </div>
       </div>
       <div class="actions">
@@ -1455,7 +1514,8 @@ def render_html_report(report):
       </div>
     </section>
 
-    {_live_html(report.get("liveNetwork"), saved=saved)}
+    {"" if network_monitor.conflicts(report) else _live_html(report.get("liveNetwork"), saved=saved)}
+    {"" if network_monitor.conflicts(report) else _monitor_html(report.get("networkMonitor"), saved=saved)}
     <section class="card">
       <h2>检查结论（通过 / 缺口 / 待核实）</h2>
       <table>
@@ -1559,14 +1619,21 @@ def main(argv=None):
     parser.add_argument("--from-json", type=Path, help="Re-evaluate a saved report offline. No new observations.")
     parser.add_argument("--json-out", type=Path, help="Save private observations and imported fields. Use --share-out for sharing.")
     parser.add_argument("--html-out", type=Path, help="Write self-contained printable offline HTML report to this file.")
-    parser.add_argument("--share-out", type=Path, help="Only fixed check labels, verdicts and totals in a shareable HTML file. Suppresses stdout.")
+    parser.add_argument("--share-out", type=Path, help="Only fixed labels, verdicts, evidence categories and totals. Suppresses stdout.")
     parser.add_argument("--live", action="store_true", help="Opt in to system DNS and direct TLS connectivity checks to example.com:443.")
     parser.add_argument("--drill", choices=("wifi", "disconnect", "both"),
                         help="Includes --live. Follow prompts to change Wi-Fi or disconnect and restore the tunnel yourself.")
+    parser.add_argument("--monitor", type=int, metavar="SECONDS",
+                        help="Opt in to repeated example.com DNS/TLS samples for 10-300 seconds. The site can see your IP.")
     parser.add_argument("--quiet", action="store_true", help="Suppress printing JSON to stdout.")
     args = parser.parse_args(argv)
-    if args.from_json is not None and (args.live or args.drill):
-        parser.error("--from-json is offline and cannot be used with --live or --drill")
+    if args.from_json is not None and (args.live or args.drill or args.monitor is not None):
+        parser.error("--from-json is offline and cannot be used with --live, --drill or --monitor")
+    if args.monitor is not None:
+        if args.live or args.drill:
+            parser.error("--monitor already includes a baseline. Run --live or --drill separately.")
+        if not network_monitor.MIN_SECONDS <= args.monitor <= network_monitor.MAX_SECONDS:
+            parser.error("--monitor requires a duration of 10 to 300 seconds")
     if args.drill and not sys.stdin.isatty():
         parser.error("--drill requires an interactive terminal")
     try:
@@ -1600,6 +1667,13 @@ def main(argv=None):
         if args.evidence_directory is not None and system != "Windows":
             parser.error("--evidence-directory is only supported on Windows")
         report = build_report(system, args.config_dir, args.project_dir, args.evidence_directory)
+        if args.monitor is not None and report.get("status") != "unsupported-platform":
+            print("Monitoring example.com (DNS/TLS). The site sees your IP. Switch Wi-Fi manually if needed. "
+                  "Keep your tunnel connected. Ctrl+C stops sampling.", file=sys.stderr, flush=True)
+            def progress(count):
+                if sys.stderr.isatty() and not args.quiet:
+                    print(f"Samples: {count}", file=sys.stderr, flush=True)
+            attach_monitor(report, network_monitor.collect(args.monitor, on_sample=progress))
         if (args.live or args.drill) and report.get("status") != "unsupported-platform":
             report["liveNetwork"] = live_network.collect(args.drill)
             report["scope"] = "Local observations plus opt-in example.com DNS/TLS samples. No route guarantee."
@@ -1643,6 +1717,8 @@ def main(argv=None):
         print(serialized)
     if report.get("status") == "unsupported-platform":
         return 2
+    if args.monitor is not None and network_monitor.reason(report.get("networkMonitor")) == "cancelled":
+        return 130
     required_keys = ("network", "claudeLocalData", "clientBoundary")
     return 0 if all(
         isinstance(report.get(key), dict) and report[key].get("status") == "collected"

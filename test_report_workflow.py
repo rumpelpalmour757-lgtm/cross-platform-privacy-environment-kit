@@ -15,6 +15,7 @@ from unittest.mock import patch
 import audit_client_boundary
 import environment_report as er
 import live_network
+import network_monitor
 from share_report import CHECK_LABELS_ZH
 
 
@@ -173,6 +174,97 @@ class ReportWorkflowTests(unittest.TestCase):
                 with self.subTest(argv=argv), self.assertRaises(SystemExit):
                     self.invoke(*argv)
 
+    def test_monitor_is_bounded_explicit_and_separate_from_drills_and_replay(self):
+        with patch.object(network_monitor, "collect", side_effect=AssertionError("no probes")), \
+                patch.object(er, "build_report", side_effect=AssertionError("no collection")):
+            options = [("--monitor", value) for value in ("0", "-7", "9", "301", "10.5", "word")]
+            options.extend([("--from-json", self.source, "--monitor", "30"),
+                            ("--live", "--monitor", "30"), ("--drill", "wifi", "--monitor", "30"),
+                            ("--monitor", "30", "--share-out", self.share, "--html-out", self.share)])
+            for args in options:
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    self.invoke(*args)
+            self.assertFalse(self.share.exists())
+            self.invoke("--from-json", self.source, "--share-out", self.share)
+            self.assertIn("未实测", self.share.read_text(encoding="utf-8"))
+        with patch.object(network_monitor, "collect", side_effect=AssertionError("offline")), \
+                patch.object(er, "build_report", return_value=evidence()):
+            self.assertEqual(self.invoke("--share-out", self.share), 0)
+
+    def test_private_timeline_and_sharing_do_not_conflate_recovery_with_success(self):
+        ok = {"ipv4": "tls", "ipv6": "tls"}
+        raw = {"schema": 1, "samples": [ok, dict(ok, ipv6="timeout"), ok],
+               "end": "complete", "wifiSeen": 3, "wifiChanges": 1}
+        with patch.object(er, "build_report", return_value=evidence()), \
+                patch.object(live_network, "collect", side_effect=AssertionError("no second baseline")), \
+                patch.object(network_monitor, "collect", return_value=raw) as sampler:
+            self.assertEqual(self.invoke("--monitor", "10", "--html-out", self.full, "--share-out", self.share,
+                                         "--json-out", self.out), 0)
+            self.assertEqual(sampler.call_count, 1)
+            self.assertEqual(sampler.call_args.args[0], 10)
+            data = json.loads(self.out.read_text(encoding="utf-8"))
+            self.assertEqual(checks(data)["live_ipv6"], "pass")
+            self.assertEqual(checks(data)["live_monitor"], "unknown")
+            self.assertEqual(data["liveNetwork"]["baseline"], ok)
+            self.assertEqual(self.stdout.getvalue(), "")
+            full = self.full.read_text(encoding="utf-8")
+            public = self.share.read_text(encoding="utf-8")
+            self.assertEqual(download(full), public)
+            self.assertIn("中途异常", full)
+            self.assertIn("第 2 轮", full)
+            self.assertIn("实测超时", public)
+            for marker in ("wifiSeen", "第 2 轮", "example.com", "末轮恢复", PRIVATE):
+                self.assertNotIn(marker, public)
+            self.invoke("--from-json", self.out, "--html-out", self.full)
+            self.assertEqual(sampler.call_count, 1)
+            replay = self.full.read_text(encoding="utf-8")
+            self.assertIn("历史连续采样", replay)
+            self.assertIn("历史记录复核", download(replay))
+            self.assertIn("实测超时", download(replay))
+            self.assertNotIn(PRIVATE, download(replay))
+
+    def test_contradictory_or_partial_history_never_shows_a_false_pass(self):
+        ok = {"ipv4": "tls", "ipv6": "tls"}
+        slow = dict(ok, ipv6="timeout")
+        for first, baseline, partial in ((ok, slow, False), (slow, ok, False), (ok, ok, True)):
+            data = evidence()
+            data["networkMonitor"] = {"schema": 1, "samples": [first, ok, ok], "end": "complete",
+                                      "wifiSeen": 3, "wifiChanges": 0}
+            data["liveNetwork"] = {"schema": 1, "baseline": baseline}
+            if partial:
+                del data["network"]
+            self.source.write_text(json.dumps(data), encoding="utf-8")
+            self.invoke("--from-json", self.source, "--json-out", self.out,
+                        "--html-out", self.full, "--share-out", self.share)
+            replay = json.loads(self.out.read_text(encoding="utf-8"))
+            self.assertTrue(all(v == "unknown" for k, v in checks(replay).items() if k.startswith("live_")))
+            public = self.share.read_text(encoding="utf-8")
+            self.assertEqual(download(self.full.read_text(encoding="utf-8")), public)
+            self.assertIn('<strong>%d</strong>已通过' % replay["summary"]["counts"]["pass"], public)
+            if not partial:
+                self.assertIn("记录不一致", public)
+                self.assertNotIn("第 2 轮", self.full.read_text(encoding="utf-8"))
+
+    def test_cancelled_and_malformed_samples_cannot_claim_success(self):
+        ok = {"ipv4": "tls", "ipv6": "tls"}
+        raw = {"schema": 1, "samples": [ok] * 4, "end": "cancelled", "wifiSeen": 0, "wifiChanges": 0}
+        with patch.object(er, "build_report", return_value=evidence()), \
+                patch.object(network_monitor, "collect", return_value=raw):
+            self.assertEqual(self.invoke("--monitor", "30", "--share-out", self.share), 130)
+            self.assertIn("已取消", self.share.read_text(encoding="utf-8"))
+        data = evidence()
+        data["networkMonitor"] = dict(raw, end="complete", samples=[ok, ok, dict(ok, ipv6=PRIVATE)])
+        data["summary"] = {"checks": [{"id": "live_monitor", "status": "pass"}]}
+        self.source.write_text(json.dumps(data), encoding="utf-8")
+        self.invoke("--from-json", self.source, "--json-out", self.out, "--share-out", self.share,
+                    "--html-out", self.full)
+        replay = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(checks(replay)["live_monitor"], "unknown")
+        self.assertNotIn("第 2 轮", self.full.read_text(encoding="utf-8"))
+        self.assertNotIn(PRIVATE, self.share.read_text(encoding="utf-8"))
+        with self.assertRaises(ValueError):
+            er.attach_monitor(replay, raw)
+
     def test_explicit_drill_is_replayable_offline_and_never_imports_endpoint_names(self):
         sample = {"ipv4": "tls", "ipv6": "tls"}
         raw = {"schema": 1, "baseline": sample, "wifi": {"changed": True, "before": sample, "after": sample}}
@@ -199,15 +291,16 @@ class ReportWorkflowTests(unittest.TestCase):
     def test_command_builder_calls_current_cli_and_defaults_to_offline(self):
         program = """const fn=require('./docs/app.js').buildReportCommand;
         console.log(JSON.stringify(['windows','unix'].flatMap(os =>
-            ['offline','live','wifi','disconnect','both','unexpected'].map(mode=>fn(os,mode)))));"""
+            ['offline','live','wifi','disconnect','both','monitor','unexpected'].map(mode=>fn(os,mode)))));"""
         commands = json.loads(subprocess.check_output(["node", "-e", program], cwd=ROOT))
         with patch.object(er, "build_report", side_effect=lambda *args: evidence()), \
                 patch.object(live_network, "collect", return_value={}) as collect, \
+                patch.object(network_monitor, "collect", return_value={}) as monitor, \
                 patch.object(er.sys, "stdin") as terminal:
             terminal.isatty.return_value = True
             for index, command in enumerate(commands):
                 tool, args = command.split("environment_report.py ")
-                self.assertEqual(tool.strip(), "py -3" if index < 6 else "python3")
+                self.assertEqual(tool.strip(), "py -3" if index < 7 else "python3")
                 args = args.replace("env-health.html", "PRIVATE_PATH").replace("privacy-summary.html", "PUBLIC_PATH")
                 argv = [{"PRIVATE_PATH": self.full, "PUBLIC_PATH": self.share}.get(token, token) for token in args.split()]
                 self.assertEqual(self.invoke(*argv), 0)
@@ -216,6 +309,7 @@ class ReportWorkflowTests(unittest.TestCase):
                 self.share.unlink()
             self.assertEqual([call.args[0] for call in collect.call_args_list],
                              [None, "wifi", "disconnect", "both"] * 2)
+            self.assertEqual([call.args[0] for call in monitor.call_args_list], [30, 30])
 
 
 if __name__ == "__main__":

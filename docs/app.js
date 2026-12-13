@@ -2,7 +2,7 @@
   "use strict";
 
   // 与 environment_report.py 的 KIT_VERSION 保持一致（test_public_release.py 会核对）。
-  const KIT_VERSION = "0.5.0";
+  const KIT_VERSION = "0.6.0";
 
   /* ==================== 与 build_routing.py 严格同步的常量 ==================== */
   const LOCAL_NETWORKS = [
@@ -334,10 +334,14 @@
   }
 
   // Fixed choices only. The workbench never runs commands or sends probes.
-  function buildReportCommand(system, mode) {
+  function buildReportCommand(system, mode, seconds = "30") {
     const python = system === "unix" ? "python3" : "py -3";
     let probe = "";
     if (mode === "live") probe = " --live";
+    if (mode === "monitor") {
+      const duration = ["10", "30", "60", "120", "300"].find(value => value === String(seconds));
+      probe = " --monitor " + (duration || "30");
+    }
     if (["wifi", "disconnect", "both"].includes(mode)) probe = " --drill " + mode;
     return python + " environment_report.py" + probe
       + " --html-out env-health.html --share-out privacy-summary.html --quiet";
@@ -349,8 +353,8 @@
       id: "windows",
       label: "Windows（v2rayN）",
       badge: "支持最完整",
-      summary: "提供只读代理/防火墙/WLAN 4003 体检、客户端边界审计、路由生成与校验、任意 Wi-Fi 自适应防护守护、物理网卡防 DNS 旁路与断网开关（支持挂起/恢复防自锁）及私有 ACL 本地快照备份。",
-      files: ["environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "build_routing.py", "Manage-WindowsLanDnsGuard.ps1", "Manage-WindowsKillSwitch.ps1", "Watch-WindowsTunnelGuard.ps1"],
+      summary: "解压后双击 Start-Check.cmd，打开本地体检窗口。支持离线检查、可选的连续网络采样和脱敏导出。下方命令可单独核对防火墙、路由与断网保护。",
+      files: ["Start-Check.cmd", "desktop_check.py", "environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "build_routing.py", "Manage-WindowsLanDnsGuard.ps1", "Manage-WindowsKillSwitch.ps1", "Watch-WindowsTunnelGuard.ps1"],
       commands: [
         "# 1. 离线体检。保留完整记录，只分享 privacy-summary.html",
         buildReportCommand("windows", "offline"),
@@ -368,8 +372,8 @@
       id: "unix",
       label: "macOS / Linux",
       badge: "只读体检 + 备份",
-      summary: "支持跨平台网络与客户端边界只读诊断、路由模板生成校验，以及 Claude Code 本地状态备份与恢复校验。",
-      files: ["inspect_unix_network.py", "environment_report.py", "audit_client_boundary.py", "claude_local_data.py", "build_routing.py"],
+      summary: "在解压目录运行 python3 desktop_check.py，打开本地体检窗口。需要 Python 3.10 或更高版本和 Tk 图形组件。下方命令可单独检查网络、核对域名和备份本地数据。",
+      files: ["desktop_check.py", "inspect_unix_network.py", "environment_report.py", "audit_client_boundary.py", "claude_local_data.py", "build_routing.py"],
       commands: [
         "# 1. 离线体检。保留完整记录，只分享 privacy-summary.html",
         buildReportCommand("unix", "offline"),
@@ -642,7 +646,7 @@
     routing: "在路由工作台里选好模式，生成的 JSON 跟 build_routing.py 一字不差！如果配合断网开关，记得选「全公网 + 生态置顶」并把 domainStrategy 设为 AsIs。",
     firewall: "规划防火墙规则时别漏填 DHCP 服务器 IPv4 哦！这里只负责本地算区间和生成命令，绝不会偷偷改你的系统防火墙。",
     checklist: "自检清单会自动记住你的勾选进度（纯存在你本机浏览器）。全检完可以一键导出 Markdown 当作验收归档！",
-    report: "默认离线检查。想实测网络，请选联网模式，先读提示再到电脑上运行命令。"
+    report: "先在电脑上打开体检窗口。默认离线检查，分享时请只发送 privacy-summary.html。"
   };
 
   /* ==================== 状态管理 ==================== */
@@ -1225,29 +1229,37 @@
   function initReportBuilder() {
     const system = document.getElementById("reportSystem");
     const mode = document.getElementById("reportMode");
+    const durationField = document.getElementById("monitorDurationField");
+    const duration = document.getElementById("monitorDuration");
     const command = document.getElementById("reportCommand");
     const hint = document.getElementById("reportModeHint");
     const copy = document.getElementById("copyReportCommand");
     mode.value = "offline";
+    duration.value = "30";
     function update() {
       const choice = mode.value;
-      const live = ["live", "wifi", "disconnect", "both"].includes(choice);
+      const monitoring = choice === "monitor";
+      durationField.hidden = !monitoring;
+      durationField.parentElement.classList.toggle("with-duration", monitoring);
+      const live = monitoring || ["live", "wifi", "disconnect", "both"].includes(choice);
       const wifi = choice === "wifi" || choice === "both";
       const disconnect = choice === "disconnect" || choice === "both";
       let note = "默认不联网。未实测或无法确认生效的项目标为待核实，不能视作已通过。";
       if (live) {
         note = "运行后，系统解析 example.com（可能命中缓存）并直连 443 端口验证 TLS。"
           + "测试站点可见来源 IP，不发送账号或浏览记录。结果无法证明其他应用经过代理或 DNS 已加密。";
+        if (monitoring) note += " 采样期间会多次连接。可手动把 --monitor 后的时长改为 10 到 300 之间的整数秒。两次采样之间的短暂中断仍可能漏掉。";
         if (wifi || disconnect) note += " 请在本机演练，先暂停敏感业务，避免远程操作。";
         if (wifi) note += " 按提示手动切换 Wi-Fi。";
         if (disconnect) note += " 按提示手动断开、恢复隧道。若保护失效，测试连接可能直接访问外网。";
       }
       hint.textContent = note;
       hint.classList.toggle("callout-warn", live);
-      command.textContent = buildReportCommand(system.value, choice);
+      command.textContent = buildReportCommand(system.value, choice, duration.value);
     }
     system.addEventListener("change", update);
     mode.addEventListener("change", update);
+    duration.addEventListener("change", update);
     copy.addEventListener("click", () => copyText(command.textContent, "已复制命令，请在解压后的工具包目录打开终端运行"));
     update();
   }

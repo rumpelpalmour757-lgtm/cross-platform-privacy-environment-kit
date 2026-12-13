@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>跨平台网络隐私与本机环境工具包 v0.5.0 · 交互式展示与配置工作台</title>
+  <title>跨平台网络隐私与本机环境工具包 v0.6.0 · 交互式展示与配置工作台</title>
   <meta name="description" content="覆盖 Windows、macOS、Linux、Android、iOS 的网络隐私体检、路由生成、Windows 断网开关与防 DNS 旁路规划、本地快照备份与干净版跨端实测报告。MIT 开源，Celeste × 哈基米 (Gemini) 协作打造。">
   <link rel="icon" type="image/svg+xml" href="images/logo.svg">
   <link rel="stylesheet" href="styles.css">
@@ -14,7 +14,7 @@
       <div class="brand">
         <img src="images/logo.svg" alt="工具包图标">
         <div>
-          <div class="brand-title">跨平台网络隐私与本机环境工具包 <span class="badge badge-accent">v0.5.0 · MIT</span></div>
+          <div class="brand-title">跨平台网络隐私与本机环境工具包 <span class="badge badge-accent">v0.6.0 · MIT</span></div>
           <div class="brand-sub">Celeste × 哈基米 (Gemini) · 离线零联网交互工作台</div>
         </div>
       </div>
@@ -40,14 +40,14 @@
     <section id="panel-overview" class="panel active" role="tabpanel">
       <div class="hero">
         <div class="hero-eyebrow">CROSS-PLATFORM PRIVACY ENVIRONMENT KIT · MIT OPEN SOURCE</div>
-        <h1>把跨端防泄漏、断网兜底与只读体检做成可预览、可校验、可回滚的工程套件</h1>
+        <h1>一键体检电脑网络，单独导出脱敏结论</h1>
         <p class="hero-lead">
-          同一套工具包覆盖 <strong>Windows、macOS、Linux、Android、iOS</strong>。默认操作全部只读并自动脱敏本机路径，不要求提供账号凭据，也不做平台检测绕过——只专注网络路径一致、DNS 洁净、断线不静默回落与本地配置安全备份。
+          在 <strong>Windows、macOS 或 Linux</strong> 上打开本地体检窗口，默认离线、只读。需要排查换网时的短暂中断，可以手动开启连续网络采样。使用 Android 或 iOS，请查看手机端清单和配置模板。
         </p>
         <div class="hero-cta">
-          <button type="button" class="btn btn-primary" data-jump="routing">打开路由 JSON 生成器</button>
+          <button type="button" class="btn btn-primary" data-jump="report">电脑体检与五端对照</button>
+          <button type="button" class="btn" data-jump="routing">打开路由 JSON 生成器</button>
           <button type="button" class="btn btn-navy" data-jump="firewall">规划 Windows 断网开关</button>
-          <button type="button" class="btn" data-jump="report">生成体检命令与查看五端对照</button>
           <a class="btn" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">阅读完整 Markdown 报告</a>
         </div>
         <div class="grid-4">
@@ -64,8 +64,8 @@
             <div class="stat-label">CI 在 Linux 与 Windows 上运行全套测试</div>
           </div>
           <div class="stat-box">
-            <div class="stat-val">0 第三方镜像</div>
-            <div class="stat-label">纯原创报告 + MIT 许可公开仓库</div>
+            <div class="stat-val">16 项检查</div>
+            <div class="stat-label">个人记录留在本机，结论可单独分享</div>
           </div>
         </div>
       </div>
@@ -293,11 +293,32 @@
 
     <!-- ==================== Tab 5: 五端检查与报告 ==================== -->
     <section id="panel-report" class="panel" role="tabpanel">
+      <section class="card desktop-start" aria-labelledby="desktopStartTitle">
+        <div class="section-head">
+          <div>
+            <h2 id="desktopStartTitle">在电脑上打开一键体检</h2>
+            <p>网页不会读取设备配置或发起体检。请完整解压工具包，准备好 Python 3.10 或更高版本和 Tk 图形组件。</p>
+          </div>
+          <a class="btn btn-primary" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.6.0/cross-platform-privacy-environment-kit-v0.6.0.zip" rel="noreferrer">下载工具包 v0.6.0（ZIP）</a>
+        </div>
+        <div class="form-grid">
+          <div class="callout">
+            <strong>Windows</strong>
+            <p>在解压后的文件夹中双击 <code>Start-Check.cmd</code>。</p>
+          </div>
+          <div class="callout">
+            <strong>macOS / Linux</strong>
+            <p>在解压目录打开终端，运行 <code>python3 desktop_check.py</code>。</p>
+          </div>
+        </div>
+        <p>点击「一键离线体检」只读检查本机配置。要分享结果，选择「导出脱敏结论」。</p>
+        <p>新版增加了「连续网络采样」，共 16 项检查。选择「连续采样 30 秒」会多次连接 <code>example.com</code>，该站点能看到来源 IP。两次采样之间的短暂中断仍可能漏掉。</p>
+      </section>
       <section class="card report-builder" aria-labelledby="reportBuilderTitle">
         <div class="section-head">
           <div>
-            <h2 id="reportBuilderTitle">生成电脑体检命令</h2>
-            <p>网页只生成命令，不读取设备或联网。请先解压工具包，在 <code>environment_report.py</code> 所在目录打开终端，用 Python 3.10 或更高版本运行。</p>
+            <h2 id="reportBuilderTitle">也可以用命令行体检</h2>
+            <p>无需 Tk。选好检查方式后，在 <code>environment_report.py</code> 所在目录打开终端，粘贴运行下方命令。</p>
           </div>
         </div>
         <div class="form-grid">
@@ -313,9 +334,20 @@
             <select id="reportMode" autocomplete="off" aria-describedby="reportModeHint">
               <option value="offline">离线 · 只读配置</option>
               <option value="live">联网 · DNS 和 IPv6</option>
+              <option value="monitor">联网 · 连续网络采样</option>
               <option value="wifi">联网 · Wi-Fi 切换</option>
               <option value="disconnect">联网 · 断网保护</option>
               <option value="both">联网 · 两项演练</option>
+            </select>
+          </div>
+          <div class="field" id="monitorDurationField" hidden>
+            <label for="monitorDuration">采样时长</label>
+            <select id="monitorDuration" autocomplete="off" aria-describedby="reportModeHint">
+              <option value="10">10 秒</option>
+              <option value="30" selected>30 秒</option>
+              <option value="60">60 秒</option>
+              <option value="120">120 秒</option>
+              <option value="300">300 秒</option>
             </select>
           </div>
         </div>
@@ -326,7 +358,7 @@
         </div>
         <div class="report-files">
           <p><strong>留在本机</strong>　<code>env-health.html</code> 含完整个人体检记录。打开后也能一键导出脱敏版。</p>
-          <p><strong>仅分享结论</strong>　<code>privacy-summary.html</code> 只列固定检查名称、状态和汇总。</p>
+          <p><strong>仅分享结论</strong>　<code>privacy-summary.html</code> 只列固定检查名称、结论、说明标签和汇总。分享版可区分未实测和实测超时，两者都不能算通过。</p>
         </div>
       </section>
 
@@ -499,7 +531,7 @@
 
   <footer class="footer">
     <div>
-      <strong>跨平台网络隐私与本机环境工具包 v0.5.0</strong> · MIT License · Copyright (c) 2026 Celeste · 协作：哈基米 (Gemini)
+      <strong>跨平台网络隐私与本机环境工具包 v0.6.0</strong> · MIT License · Copyright (c) 2026 Celeste · 协作：哈基米 (Gemini)
     </div>
     <div style="display:flex; gap:14px; flex-wrap:wrap;">
       <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit" target="_blank" rel="noopener">GitHub 首页</a>

@@ -138,7 +138,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["clientBoundary"]["status"], "collected")
         self.assertIn("localMcpBridges", report["clientBoundary"]["data"])
         summary = report["summary"]
-        self.assertEqual(summary["totalChecks"], 15)
+        self.assertEqual(summary["totalChecks"], 16)
         self.assertEqual(
             sum(summary["counts"].values()),
             summary["totalChecks"],
