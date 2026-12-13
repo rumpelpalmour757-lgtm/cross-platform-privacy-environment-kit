@@ -839,35 +839,37 @@ th {
   #boundaryTable td:nth-child(3)::before { content: " · "; }
 }
 
-/* 实测对比柱状条 */
-.metric-compare {
-  display: grid;
-  gap: 12px;
-}
-
-.metric-row {
-  background: var(--bg-soft);
+/* 历史记录只比较已知观测，不用进度条给缺失记录赋值。 */
+.review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 16px;
   border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+}
+.review-panel h3, .review-panel p, .review-panel dl, .review-panel dd { margin: 0; }
+.review-panel h3 { font-size: 16.5px; color: var(--ink-strong); }
+.review-panel dt {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 9px;
+  margin-bottom: 3px;
+  color: var(--accent);
+  font-weight: 700;
+}
+.review-panel dd + dt { margin-top: 10px; }
+.review-panel .review-note {
+  margin-top: auto;
+  background: var(--bg-soft);
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
-  padding: 12px 14px;
 }
-
-.bar-track {
-  height: 9px;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
-  margin-top: 6px;
-}
-
-.bar-fill-danger {
-  height: 100%;
-  background: var(--warm);
-}
-
-.bar-fill-ok {
-  height: 100%;
-  background: var(--ok);
+@media (max-width: 600px) {
+  .review-panel { padding: 12px 0 0; border: none; border-top: 1px solid var(--border); border-radius: 0; }
 }
 
 .triage-step {
