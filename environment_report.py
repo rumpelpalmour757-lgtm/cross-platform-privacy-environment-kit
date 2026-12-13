@@ -14,6 +14,9 @@ import sys
 import tempfile
 
 import audit_client_boundary
+import live_network
+from claude_local_data import MAX_TELEMETRY_FILES
+from share_report import CHECK_LABELS_ZH, render_share_html as _share_from_summary, share_button
 from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
@@ -23,27 +26,16 @@ KIT_VERSION = "0.4.5"
 STATUS_META = {
     "pass": ("已通过", "pass"),
     "gap": ("存在缺口", "gap"),
-    "unknown": ("未知盲区", "unknown"),
+    "unknown": ("待核实", "unknown"),
 }
 
 TIER_META = {
     "observed_local": "本机观测",
+    "live_probe": "联网实测",
+    "saved_probe": "历史测试记录",
+    "not_measured": "未实测",
     "static_config": "静态配置",
     "external_blind_spot": "外部盲区",
-}
-
-CHECK_LABELS_ZH = {
-    "network_collector": "本机网络与系统观测采集",
-    "routing_and_ipv6_surface": "默认路由与 IPv6 暴露面",
-    "system_dns_observations": "系统 DNS 与加密传输观测",
-    "firewall_and_fail_closed": "防火墙默认出站与断线兜底",
-    "host_client_boundary": "宿主机原生客户端边界",
-    "cli_anti_telemetry_switches": "CLI 隐私和后台请求配置",
-    "cli_content_logging": "CLI 内容日志配置",
-    "local_mcp_host_bridges": "本地 MCP 与宿主机桥接工具",
-    "claude_local_data_audit": "本地 Claude 数据脱敏盘点",
-    "exit_ip_reputation": "出口 IP 历史信誉与代理库标记",
-    "runtime_environment_and_policy_boundaries": "运行态图形 / TPM 健康度与平台合规边界",
 }
 
 DEFAULT_PREFIXES = {
@@ -51,6 +43,16 @@ DEFAULT_PREFIXES = {
     "IPv6": ("::/0", "::/1", "8000::/1"),
 }
 MAX_REPORT_JSON_BYTES = 16 * 1024 * 1024
+
+
+def _unique_fields(pairs):
+    """Do not let a second field silently replace conflicting saved evidence."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field in saved JSON")
+        result[key] = value
+    return result
 
 
 def _decode_json_bytes(raw):
@@ -141,7 +143,7 @@ def _strict_dns_row(row):
         count > 0
         and _as_count(row.get("AutoUpgradeCount")) == count
         and _is_zero_count(row.get("AutoUpgradeWithFallback"))
-        and ("RegisteredDohCount" not in row or _as_count(row["RegisteredDohCount"]) == count)
+        and _as_count(row.get("RegisteredDohCount")) == count
     )
 
 
@@ -158,6 +160,7 @@ READ_STATE_TEXT = {
     "not_regular_file": "symbolic link or not a regular file",
     "too_large": "larger than the read limit",
     "invalid_json": "not valid JSON",
+    "invalid_shape": "invalid configuration structure",
     "unreadable": "could not be opened",
 }
 
@@ -196,56 +199,75 @@ def _has_observed_network_subsystem(network_data):
     return False
 
 
-def _unix_route_interface_types(route_obj):
-    if not isinstance(route_obj, dict):
-        return set()
-    mapping = route_obj.get("candidate_interface_types")
-    if not isinstance(mapping, dict):
-        mapping = route_obj.get("interface_types")
-    if not isinstance(mapping, dict):
-        return set()
-    return {key for key, count in mapping.items() if count}
-
-
-def _unix_route_surface(route_obj):
-    """Return (has_tunnel, has_non_tunnel) for the forwarding candidates of one route summary."""
+def _unix_route_interface_types(route_obj, *, split_family=None):
+    """An empty set requires explicit evidence of zero forwarding candidates."""
     if not isinstance(route_obj, dict) or route_obj.get("status") != "observed":
-        return False, False
-    types = _unix_route_interface_types(route_obj)
-    active = _as_count(route_obj.get("forwarding_candidate_count")) > 0
-    return "tunnel_candidate" in types, bool(types - {"tunnel_candidate"}) or (active and not types)
+        return None
+    active = route_obj.get("forwarding_candidate_count")
+    mapping = route_obj.get("candidate_interface_types")
+    if type(active) is not int or active < 0 or not isinstance(mapping, dict):
+        return None
+    total = route_obj.get("split_route_count" if split_family else "default_route_count", active)
+    if type(total) is not int or total < active:
+        return None
+    scoped = route_obj.get("interface_scoped_route_count", 0)
+    if type(scoped) is not int or not 0 <= scoped <= total - active:
+        return None
+    if any(type(n) is not int or n < 0 for n in mapping.values()):
+        return None
+    types = {kind for kind, n in mapping.items() if n}
+    # A route can have several next hops and several routes can share a device.
+    # The presence of routes and interfaces must agree, but not their counts.
+    if bool(active) != bool(types) or types - {
+        "tunnel_candidate", "wifi_candidate", "wired_or_wifi_candidate", "virtual_or_bridge", "loopback",
+    }:
+        return None
+    if split_family and "tunnel_split_prefixes" in route_obj:
+        prefixes = route_obj["tunnel_split_prefixes"]
+        allowed = ("0.0.0.0/1", "128.0.0.0/1") if split_family == "ipv4" else ("::/1", "8000::/1", "2000::/3")
+        if (not isinstance(prefixes, list) or any(item not in allowed for item in prefixes)
+                or len(prefixes) > active or len(set(prefixes)) != len(prefixes)
+                or bool(prefixes) != ("tunnel_candidate" in types)):
+            return None
+    return types
 
 
 def _unix_ipv6_surface(platform_key, ipv6, split_v6):
     """Classify IPv6 default-route exposure as ("clear" | "gap" | "unknown", detail)."""
     if not isinstance(ipv6, dict) or ipv6.get("status") != "observed":
-        if isinstance(ipv6, dict) and ipv6.get("reason") == "address_family_unsupported":
+        unsupported = {"status": "unavailable", "reason": "address_family_unsupported"}
+        if platform_key == "linux" and ipv6 == unsupported and split_v6 in (None, unsupported):
             return "clear", "the running kernel has no IPv6 support"
         return "unknown", (
             "Tunnel interface candidate observed in local IPv4 routes, but the local IPv6 route table "
             "could not be observed; IPv6 exposure was not verified."
         )
-    default_tunnel, default_other = _unix_route_surface(ipv6)
-    split_tunnel, split_other = _unix_route_surface(split_v6)
+    defaults = _unix_route_interface_types(ipv6)
+    splits = _unix_route_interface_types(split_v6, split_family="ipv6")
+    if defaults is None or splits is None:
+        return "unknown", "IPv6 default or split-route evidence is incomplete or inconsistent."
+    default_tunnel, default_other = "tunnel_candidate" in defaults, bool(defaults - {"tunnel_candidate"})
+    split_tunnel, split_other = "tunnel_candidate" in splits, bool(splits - {"tunnel_candidate"})
     if not (default_tunnel or default_other or split_tunnel or split_other):
         return "clear", "no forwarding IPv6 default or split-default route candidate observed"
     if not (default_tunnel or split_tunnel):
         return "gap", "Active non-tunnel IPv6 default route candidate observed; confirm IPv6 is tunnelled or blocked."
+    if split_tunnel and not default_tunnel and not split_other and (platform_key == "macos" or not default_other):
+        prefixes = split_v6.get("tunnel_split_prefixes")
+        # ::/1 contains 2000::/3. An isolated 8000::/1 cannot establish coverage.
+        if not (isinstance(prefixes, list) and ("2000::/3" in prefixes or "::/1" in prefixes)):
+            return "unknown", (
+                "IPv6 split-default routes were not shown to cover global unicast (2000::/3); "
+                "IPv6 exposure was not verified."
+            )
     if not (default_other or split_other):
         return "clear", "IPv6 default/split-default route candidates use tunnel interface candidates only"
     if platform_key == "macos":
         # One routing table once interface-scoped rows are excluded: more-specific split routes win.
-        if split_tunnel and not split_other:
-            prefixes = split_v6.get("tunnel_split_prefixes")
-            # ::/1 contains 2000::/3, so either one carries all global unicast IPv6 destinations.
-            if isinstance(prefixes, list) and ("2000::/3" in prefixes or "::/1" in prefixes):
-                return "clear", (
-                    "more-specific IPv6 split-default routes over tunnel interface candidates cover global "
-                    "unicast (2000::/3) ahead of a non-tunnel IPv6 default route"
-                )
-            return "unknown", (
-                "IPv6 split-default routes use tunnel interface candidates over a non-tunnel IPv6 default "
-                "route, but they were not shown to cover global unicast (2000::/3); IPv6 exposure was not verified."
+        if split_tunnel and not split_other and not default_tunnel:
+            return "clear", (
+                "more-specific IPv6 split-default routes over tunnel interface candidates cover global "
+                "unicast (2000::/3) ahead of a non-tunnel IPv6 default route"
             )
         return "gap", (
             "Non-tunnel IPv6 default route candidate observed alongside a tunnel candidate; "
@@ -281,11 +303,11 @@ def _evaluate_routing_check(network_data):
         candidates = routing.get("Candidates")
         if candidates is not None and not isinstance(candidates, list):
             raise ValueError("Expected an array of Windows route candidates")
-        if candidates is None or routing.get("Interfaces", "observed") != "observed":
+        if candidates is None or routing.get("Interfaces") != "observed":
             return _make_check(
                 "routing_and_ipv6_surface", "network", "Default route and IPv6 surface",
                 "unknown", "observed_local",
-                "Windows route candidates or interface states were unavailable.",
+                "Windows route candidates or interface states were unavailable; tunnel use was not determined.",
             )
         active = {"IPv4": 0, "IPv6": 0}
         uncertain = set()
@@ -299,19 +321,19 @@ def _evaluate_routing_check(network_data):
                 active[family] += 1
             elif state != "Disconnected":
                 uncertain.add(family)
-        # A known IPv6 candidate still needs review even when another row is incomplete.
+        # Windows does not identify which of these rows belongs to a tunnel.
         if active["IPv6"]:
             return _make_check(
                 "routing_and_ipv6_surface",
                 "network",
                 "Default route and IPv6 surface",
-                "gap",
+                "unknown",
                 "observed_local",
                 f"Observed {active['IPv6']} active IPv6 default/split-default route candidate(s); "
                 "confirm IPv6 is tunnelled or blocked to prevent dual-stack bypass or 502 errors. "
                 "Interface types are not collected on Windows, so a tunnelled IPv6 route is listed here as well.",
             )
-        if "IPv6" in uncertain or ("IPv4" in uncertain and not active["IPv4"]):
+        if uncertain:
             return _make_check(
                 "routing_and_ipv6_surface", "network", "Default route and IPv6 surface",
                 "unknown", "observed_local",
@@ -323,7 +345,7 @@ def _evaluate_routing_check(network_data):
                 "routing_and_ipv6_surface",
                 "network",
                 "Default route and IPv6 surface",
-                "pass",
+                "unknown",
                 "observed_local",
                 f"Observed {active['IPv4']} active IPv4 default/split-default route candidate(s) and 0 active "
                 "IPv6 default route candidates. This only shows that no IPv6 default route is active; interface "
@@ -340,23 +362,29 @@ def _evaluate_routing_check(network_data):
         )
 
     if "default_routes" in network_data:
+        if network_data.get("platform") not in ("linux", "macos"):
+            return _make_check(
+                "routing_and_ipv6_surface", "network", "Default route and IPv6 surface",
+                "unknown", "observed_local",
+                "The platform of the saved route observations could not be determined.",
+            )
         default_routes = network_data.get("default_routes") or {}
         split_routes = network_data.get("split_tunnel_routes") or {}
         ipv4 = default_routes.get("ipv4") if isinstance(default_routes, dict) else None
         ipv6 = default_routes.get("ipv6") if isinstance(default_routes, dict) else None
-        if not isinstance(ipv4, dict) or ipv4.get("status") != "observed":
+        split_v4 = split_routes.get("ipv4") if isinstance(split_routes, dict) else None
+        v4_defaults = _unix_route_interface_types(ipv4)
+        v4_splits = _unix_route_interface_types(split_v4, split_family="ipv4")
+        if v4_defaults is None or v4_splits is None:
             return _make_check(
                 "routing_and_ipv6_surface",
                 "network",
                 "Default route and IPv6 surface",
                 "unknown",
                 "observed_local",
-                "Local IPv4 route table could not be observed.",
+                "IPv4 default or split-route evidence is incomplete or inconsistent.",
             )
-        v4_types = _unix_route_interface_types(ipv4)
-        split_v4 = split_routes.get("ipv4") if isinstance(split_routes, dict) else None
-        if isinstance(split_v4, dict):
-            v4_types.update(_unix_route_interface_types(split_v4))
+        v4_types = v4_defaults | v4_splits
         split_v6 = split_routes.get("ipv6") if isinstance(split_routes, dict) else None
         v6_state, v6_detail = _unix_ipv6_surface(network_data.get("platform"), ipv6, split_v6)
         scoped = _as_count(ipv6.get("interface_scoped_route_count")) if isinstance(ipv6, dict) else 0
@@ -391,14 +419,25 @@ def _evaluate_routing_check(network_data):
                 "observed_local",
                 v6_detail + scoped_note,
             )
+        v4_prefixes = split_v4.get("tunnel_split_prefixes")
+        covers_v4 = (
+            network_data.get("platform") == "macos" and v4_splits == {"tunnel_candidate"}
+            and isinstance(v4_prefixes, list) and "0.0.0.0/1" in v4_prefixes and "128.0.0.0/1" in v4_prefixes
+        )
+        if not covers_v4 and (v4_types != {"tunnel_candidate"} or "tunnel_candidate" not in v4_defaults):
+            return _make_check(
+                "routing_and_ipv6_surface", "network", "Default route and IPv6 surface",
+                "unknown", "observed_local",
+                "The IPv4 candidates do not establish route precedence or full split-default coverage.",
+            )
         return _make_check(
             "routing_and_ipv6_surface",
             "network",
             "Default route and IPv6 surface",
-            "pass",
+            "unknown",
             "observed_local",
             f"Tunnel interface candidate observed in local IPv4 routes; {v6_detail}; "
-            f"policy-routing precedence is not tested.{scoped_note}",
+            f"policy-routing precedence and the actual traffic path were not verified.{scoped_note}",
         )
 
     return _make_check(
@@ -432,24 +471,38 @@ def _evaluate_dns_check(network_data):
                 "observed_local",
                 "Windows adapter DNS resolvers could not be observed.",
             )
-        if dns.get("SystemRegistrations", "observed") != "observed":
+        if dns.get("SystemRegistrations") != "observed":
             return _make_check(
                 "system_dns_observations", "network", "System DNS and encrypted transport",
                 "unknown", "observed_local", "Windows system DoH registrations were unavailable.",
             )
         # Keep incomplete rows in the denominator, even when other adapters are strict.
-        interfaces = [row if isinstance(row, dict) else {} for row in (dns.get("Interfaces") or [])]
-        rows = [row for row in interfaces if not _is_zero_count(row.get("ResolverCount"))]
-        failing = [_dns_row_label(row) for row in rows if not _strict_dns_row(row)]
+        interfaces = dns.get("Interfaces")
+        rows, failing, seen = [], [], set()
+        for entry in interfaces if isinstance(interfaces, list) else ():
+            row = entry if isinstance(entry, dict) else {}
+            index, family = row.get("InterfaceIndex"), row.get("AddressFamily")
+            identified = type(index) is int and index > 0 and family in ("IPv4", "IPv6")
+            unique = identified and (index, family) not in seen
+            if identified:
+                seen.add((index, family))
+            if unique and all(_is_zero_count(row.get(key)) for key in (
+                "ResolverCount", "RegisteredDohCount", "AutoUpgradeCount", "AutoUpgradeWithFallback",
+            )):
+                continue
+            rows.append(row)
+            if not unique or not _strict_dns_row(row):
+                failing.append(_dns_row_label(row))
         if rows and not failing:
             return _make_check(
                 "system_dns_observations",
                 "network",
                 "System DNS and encrypted transport",
-                "pass",
-                "observed_local",
+                "unknown",
+                "static_config",
                 f"All {len(rows)} adapter resolver row(s) register OS-level DoH auto-upgrade without UDP "
-                "fallback for every configured resolver; browser and app private DNS traffic remain unobserved.",
+                "fallback for every configured resolver. This checks the registration only; actual DNS transport "
+                "and application-specific resolvers were not observed.",
             )
         if rows:
             named = ", ".join(failing[:MAX_LISTED_DNS_ROWS])
@@ -539,8 +592,8 @@ def _evaluate_firewall_check(platform_name, network_data):
             "observed_local",
             "Windows Firewall ActiveStore profiles could not be observed.",
         )
-    profiles = [row for row in (firewall.get("Profiles") or []) if isinstance(row, dict)]
-    if not profiles:
+    profiles = firewall.get("Profiles")
+    if not isinstance(profiles, list) or not profiles:
         return _make_check(
             "firewall_and_fail_closed",
             "firewall",
@@ -549,7 +602,24 @@ def _evaluate_firewall_check(platform_name, network_data):
             "observed_local",
             "No Windows Firewall profile entries were returned.",
         )
-    disabled = [str(row.get("Profile") or "?") for row in profiles if str(row.get("Enabled")) != "True"]
+    disabled, allow_profiles, seen = [], [], set()
+    incomplete = False
+    for row in profiles:
+        name = row.get("Profile") if isinstance(row, dict) else None
+        if name not in ("Domain", "Private", "Public") or name in seen:
+            incomplete = True
+            continue
+        seen.add(name)
+        enabled = row.get("Enabled")
+        action = row.get("DefaultOutboundAction")
+        if enabled is False or enabled == "False":
+            disabled.append(name)
+        elif enabled is not True and enabled != "True":
+            incomplete = True
+        elif action == "Allow":
+            allow_profiles.append(name)
+        elif action != "Block":
+            incomplete = True
     if disabled:
         return _make_check(
             "firewall_and_fail_closed",
@@ -559,11 +629,6 @@ def _evaluate_firewall_check(platform_name, network_data):
             "observed_local",
             f"Disabled Windows Firewall profile(s): {', '.join(disabled)}.",
         )
-    allow_profiles = [
-        str(row.get("Profile") or "?")
-        for row in profiles
-        if str(row.get("DefaultOutboundAction")) != "Block"
-    ]
     if allow_profiles:
         return _make_check(
             "firewall_and_fail_closed",
@@ -574,16 +639,15 @@ def _evaluate_firewall_check(platform_name, network_data):
             f"DefaultOutboundAction is not Block on {', '.join(allow_profiles)} "
             "(normal for split mode; enable Manage-WindowsKillSwitch.ps1 for strict fail-closed blocking).",
         )
-    # Collect-WindowsEvidence.ps1 always records FailClosedVerified=false, so a live collection
-    # never reaches this branch; it only applies to a saved report that sets the field itself.
-    if network_data.get("FailClosedVerified") is True:
+    # A saved FailClosedVerified flag alone is not evidence of a disconnect drill.
+    if incomplete or len(seen) < 3:
         return _make_check(
             "firewall_and_fail_closed",
             "firewall",
             "Firewall outbound policy and fail-closed verification",
-            "pass",
+            "unknown",
             "observed_local",
-            "All firewall profiles default-block outbound traffic and fail-closed verification is recorded.",
+            "The firewall profiles or effective outbound actions are incomplete. A live check is separate.",
         )
     return _make_check(
         "firewall_and_fail_closed",
@@ -611,28 +675,22 @@ LOG_LABELS = {
 
 def _content_logging_check(boundary):
     """Inspect content configuration independently of the vendor telemetry opt-out."""
-    config = (boundary or {}).get("cliContentLogging")
-    config = config if isinstance(config, dict) else {}
-    flags = config.get("flags")
-    flags = flags if isinstance(flags, dict) else {}
-    keys = audit_client_boundary.CLI_CONTENT_LOGGING_KEYS
-    enabled = [LOG_LABELS[key] for key in keys if flags.get(key) is True]
-    incomplete = (
-        any(type(flags.get(key)) is not bool for key in keys)
-        or config.get("projectReadIncomplete") is not False
-        or _is_unread_state((boundary or {}).get("cliSettingsReadState"))
-    )
+    flags = audit_client_boundary.content_logging_states(boundary)
+    enabled = [LOG_LABELS[key] for key, state in flags.items() if state is True]
+    pending = [LOG_LABELS[key] for key, state in flags.items() if state is None]
     if enabled:
         status = "gap"
         detail = "请核对这些日志选项是否符合预期：" + "、".join(enabled) + "。"
-        if incomplete:
+        if pending:
             detail += "另有配置未能确认。"
-    elif incomplete:
+    elif pending:
         status = "unknown"
-        detail = "缺少完整的日志配置记录。请检查设置文件能否读取，或用新版工具重新体检。"
+        detail = "项目配置、配置来源或选项含义未核实，无法确认内容日志的生效状态。"
     else:
-        status = "pass"
-        detail = "终端环境和用户设置中未发现开启的内容日志选项。"
+        status = "unknown"
+        detail = "当前终端和用户设置未见开启内容日志，运行中的客户端是否采用这些设置仍待核实。"
+    if pending:
+        detail += "待核实：" + "、".join(pending) + "。"
     detail += "仅核对配置，未读取日志或验证实际传输。"
     return _make_check("cli_content_logging", "client_boundary", "CLI content logging",
                        status, "static_config", detail)
@@ -652,43 +710,45 @@ def _privacy_check(boundary, has_cli):
     unread = _is_unread_state(boundary.get("cliSettingsReadState"))
     flags = boundary.get("cliAntiTelemetryFlags")
     project_present = (boundary.get("localClientFootprints") or {}).get("claudeProjectSettingsPresent") is True
-    if (has_cli is False and not project_present and not unread and isinstance(flags, dict)
-            and all(value is False for value in flags.values()) and not boundary.get("cliAntiTelemetryUndetermined")
-            and (controls is None or (isinstance(controls, dict) and
-                 all(controls.get(key) is False for key in audit_client_boundary.CORE_CONTROLS)))):
-        status, detail = "pass", "No Claude CLI footprint or enabled switch observed in the inspected locations."
+    if unread:
+        status = "unknown"
+        detail = f"Claude CLI settings.json could not be read ({_read_state_text(boundary['cliSettingsReadState'])})."
+    elif audit_client_boundary.privacy_settings_uncertain(boundary):
+        status = "unknown"
+        undetermined = boundary.get("cliAntiTelemetryUndetermined")
+        keys = [key for key in audit_client_boundary.AUDITED_ENV_KEYS
+                if isinstance(undetermined, list) and key in undetermined]
+        detail = ("Switch state could not be determined for: " + ", ".join(keys) + "."
+                  if keys else "配置来源不完整、值相互矛盾或项目是否受信任尚未确认。请在实际启动环境中核实。")
+    elif (has_cli is False and not project_present and flags and all(v is False for v in flags.values())
+          and isinstance(controls, dict) and all(controls[k] is False for k in audit_client_boundary.CORE_CONTROLS)):
+        status, detail = "pass", "已检查位置未发现命令行工具文件或启用的开关。"
     elif isinstance(controls, dict):
-        unknown = [key for key in audit_client_boundary.CORE_CONTROLS if type(controls.get(key)) is not bool]
-        gaps = [key for key in audit_client_boundary.CORE_CONTROLS if controls.get(key) is False]
-        if unknown:
-            status, detail = "unknown", "Configuration undetermined for: " + ", ".join(unknown) + "."
-        elif has_cli is False and not project_present and boundary.get("cliAntiTelemetryUndetermined"):
-            status, detail = "unknown", "The inspected environment contains undetermined switch values."
-        elif gaps:
-            status, detail = "gap", "Opt-outs not configured for: " + ", ".join(gaps) + "."
+        gaps = [key for key in audit_client_boundary.CORE_CONTROLS if controls[key] is False]
+        if gaps:
+            status, detail = "gap", "这些选项未配置：" + "、".join(gaps) + "。"
         else:
-            status, detail = "pass", "The inspected sources configure the metrics, error, update, feature-flag and broad nonessential-traffic opt-outs."
+            status, detail = "unknown", "退出选项已配置，但未核验客户端版本、组织策略和实际启动环境是否采用这些配置。"
         if boundary.get("cliWhitespacePresenceFlags"):
-            detail += " A presence-based switch contained only whitespace; Claude Code treats any nonempty value as set."
-        detail += " Static evidence for an ordinary terminal launch; traffic, client version and managed or session overrides were not verified."
+            detail += " 有开关只含空白字符，请核对其是否按非空值生效。"
     else:
-        # Earlier reports carry individual switches but no per-purpose or project evidence.
-        flags = boundary.get("cliAntiTelemetryFlags") or {}
-        keys = audit_client_boundary.CLI_ANTI_TELEMETRY_KEYS
-        undetermined = [key for key in keys if key in (boundary.get("cliAntiTelemetryUndetermined") or [])]
-        if unread:
-            status = "unknown"
-            detail = f"Claude CLI settings.json could not be read ({_read_state_text(boundary['cliSettingsReadState'])})."
-        elif undetermined:
-            status, detail = "unknown", "Switch state could not be determined for: " + ", ".join(undetermined) + "."
-        elif any(flags.get(f"{key}_enabled") is False for key in keys):
-            status, detail = "gap", "One or more legacy switch observations were off."
-        elif all(flags.get(f"{key}_enabled") is True for key in keys):
-            status, detail = "pass", "The older audit recorded all five legacy switches as enabled."
-        else:
-            status, detail = "unknown", "The saved audit lacks a complete set of legacy switch observations."
+        status, detail = "unknown", "旧记录没有完整的配置来源和生效范围，请用当前版本重新检查。"
     return _make_check("cli_anti_telemetry_switches", "client_boundary",
                        "Claude Code privacy and background request settings", status, "static_config", detail)
+
+
+def _count_known(value):
+    return type(value) is int and value >= 0
+
+
+def _mcp_complete(mcp):
+    for prefix in ("claudeDesktopMcp", "claudeCliMcp"):
+        count = mcp.get(prefix + "ServerCount")
+        if not _count_known(count) or not _is_zero_count(mcp.get(prefix + "UnreadableConfigCount")):
+            return False
+        if mcp.get(prefix + "Configured", count > 0) is not (count > 0):
+            return False
+    return True
 
 
 def build_tri_state_summary(report):
@@ -734,6 +794,14 @@ def build_tri_state_summary(report):
     checks.append(_evaluate_dns_check(network_data))
     checks.append(_evaluate_firewall_check(platform_name, network_data))
 
+    live = report.get("liveNetwork")
+    probe_tier = "saved_probe" if report.get("evidenceOrigin") == "saved_report" else "live_probe"
+    for key, (status, detail) in live_network.evaluate(live).items():
+        checks.append(_make_check(
+            key, "live_network", CHECK_LABELS_ZH[key], status,
+            probe_tier if live_network.measured(live, key) else "not_measured", detail,
+        ))
+
     if boundary_data is None:
         reason = boundary.get("reason") or boundary.get("status") or "missing"
         checks.append(_make_check(
@@ -776,8 +844,8 @@ def build_tri_state_summary(report):
                 "Host native client boundary",
                 "gap",
                 "static_config",
-                f"Native host Claude footprint detected ({', '.join(present_parts)}). Native clients read host OS "
-                "timezone and locale directly; keep isolated browser profiles strictly separated.",
+                f"Native host Claude footprint detected ({', '.join(present_parts)}). File presence "
+                "alone does not establish runtime behavior.",
             ))
         else:
             checks.append(_make_check(
@@ -814,7 +882,7 @@ def build_tri_state_summary(report):
                 "oversized, not valid JSON, or not readable), so the count may be incomplete."
                 if unreadable else ""
             )
-            if desktop_mcp + cli_mcp > 0:
+            if any(_as_count(mcp.get(k)) for k in ("claudeDesktopMcpServerCount", "claudeCliMcpServerCount")):
                 checks.append(_make_check(
                     "local_mcp_host_bridges",
                     "client_boundary",
@@ -825,7 +893,7 @@ def build_tri_state_summary(report):
                     "Audit enabled bridges so host clock, timezone, or local filesystem metadata do not cross boundaries."
                     + unreadable_note,
                 ))
-            elif unreadable:
+            elif unreadable or not _mcp_complete(mcp):
                 checks.append(_make_check(
                     "local_mcp_host_bridges",
                     "client_boundary",
@@ -855,7 +923,12 @@ def build_tri_state_summary(report):
         file_count = int(local_payload.get("files") or 0)
         byte_count = int(local_payload.get("bytes") or 0)
         skipped = _as_count(local_payload.get("unsafe_or_unavailable"))
-        if skipped:
+        if any(not _count_known(local_payload.get(key)) for key in ("files", "bytes", "unsafe_or_unavailable")):
+            checks.append(_make_check(
+                "claude_local_data_audit", "local_data", "Local inventory",
+                "unknown", "static_config", "文件数、字节数或未能检查的位置数不完整，请重新盘点。",
+            ))
+        elif skipped:
             checks.append(_make_check(
                 "claude_local_data_audit",
                 "local_data",
@@ -873,7 +946,7 @@ def build_tri_state_summary(report):
                 "Redacted local Claude data inventory",
                 "pass",
                 "static_config",
-                f"Inventory collected ({file_count} file(s), {byte_count} bytes); file contents were not read.",
+                f"已盘点 {file_count} 个工作文件，共 {byte_count} 字节。未读取正文。单独统计的遥测目录不计入工作文件。",
             ))
     else:
         reason = local_data.get("reason") or local_data.get("status") or "missing"
@@ -901,12 +974,11 @@ def build_tri_state_summary(report):
         "Runtime GPU/TPM health and platform Terms/regional policy",
         "unknown",
         "external_blind_spot",
-        "Network-layer zero-leak checks do not inspect runtime GPU/WebGL blocklists, hardware TPM attestation, "
-        "virtualized desktop stability, or platform Terms of Service and regional eligibility.",
+        "网络观测无法确定图形或设备注册功能是否可用，也无法判断平台服务资格或账号处置原因。",
     ))
 
     counts = {"pass": 0, "gap": 0, "unknown": 0}
-    tiers = {"observed_local": 0, "static_config": 0, "external_blind_spot": 0}
+    tiers = dict.fromkeys(TIER_META, 0)
     for item in checks:
         counts[item["status"]] += 1
         tiers[item["evidenceTier"]] += 1
@@ -924,6 +996,7 @@ def build_tri_state_summary(report):
 def build_report(system, config_dir=None, project_dir=None, evidence_directory=None):
     report = {
         "schemaVersion": 2,
+        "evidenceOrigin": "current_run",
         "kitVersion": KIT_VERSION,
         "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platform": system,
@@ -1001,11 +1074,11 @@ def _content_logging_html(boundary):
     config = boundary.get("cliContentLogging")
     if not isinstance(config, dict) or not isinstance(config.get("flags"), dict):
         return '<p class="muted">这份记录没有内容日志检查数据。</p>'
-    flags = config["flags"]
+    flags = audit_client_boundary.content_logging_states(boundary)
     rows = []
     for key in audit_client_boundary.CLI_CONTENT_LOGGING_KEYS:
         value = flags.get(key)
-        label = "需复核" if value is True else ("未见开启" if value is False else "未确定")
+        label = "需复核" if value is True else ("未见开启" if value is False else "待核实")
         style = "gap" if value is True else ("pass" if value is False else "unknown")
         rows.append(
             f'<li><span class="pill pill-{style}">{label}</span> {LOG_LABELS[key]}'
@@ -1022,10 +1095,48 @@ def _content_logging_html(boundary):
     return '<ul class="log-options">' + "".join(rows) + '</ul><p class="muted">' + note + '</p>'
 
 
+def _telemetry_note(report):
+    """Only display validated, first-level totals in the personal report."""
+    local = report.get("claudeLocalData")
+    payload = local.get("data") if isinstance(local, dict) and local.get("status") == "collected" else None
+    item = payload.get("telemetryDirectory") if isinstance(payload, dict) else None
+    if not isinstance(item, dict):
+        return "待核实，未提供目录记录。"
+    state = item.get("status")
+    if state == "absent" and set(item) == {"status"}:
+        return "检查时未找到该目录。"
+    if state == "observed" and set(item) == {"status", "files", "bytes"}:
+        count, size = item["files"], item["bytes"]
+        if _count_known(count) and count <= MAX_TELEMETRY_FILES and _count_known(size) and (count or size == 0):
+            return f"第一层共 {count:,} 个普通文件，合计 {size:,} 字节。"
+    return "待核实，目录读取不完整或记录不一致。"
+
+
+def _live_html(live, *, saved):
+    rows = live_network.stage_labels(live)
+    if not rows:
+        return ""
+    cells = "".join(f"<div><strong>{_escape(stage)}</strong>{_escape(result)}</div>"
+                    for stage, result in rows)
+    title = "历史联网记录 · 未复测" if saved else "联网实测记录"
+    return f"""<section class="card">
+      <h2>{title}</h2>
+      <p class="muted">固定目标 example.com · 只反映探测程序当时的连接。连接成功表示 TLS 证书校验通过。
+      这不能证明其他应用发出了请求或服务端收到了业务数据。
+      断开期间复用预先解析的地址，不重新查询 DNS。超时不能证明断网保护生效。</p>
+      <div class="drill-grid">{cells}</div>
+    </section>"""
+
+
+def render_share_html(report):
+    """The public report renderer, like the personal renderer, ignores cached verdicts."""
+    return _share_from_summary(dict(report, summary=build_tri_state_summary(report)))
+
+
 def render_html_report(report):
-    summary = report.get("summary")
-    if not isinstance(summary, dict):
-        summary = build_tri_state_summary(report)
+    saved = report.get("evidenceOrigin") == "saved_report"
+    summary = build_tri_state_summary(report)
+    report = dict(report, summary=summary)
     counts = summary.get("counts") or {"pass": 0, "gap": 0, "unknown": 0}
     checks = summary.get("checks") or []
     boundary_wrap = report.get("clientBoundary") if isinstance(report.get("clientBoundary"), dict) else {}
@@ -1041,7 +1152,7 @@ def render_html_report(report):
         check_id = str(item.get("id") or "")
         status = str(item.get("status") or "unknown")
         tier = str(item.get("evidenceTier") or "observed_local")
-        status_zh, status_cls = STATUS_META.get(status, ("未知盲区", "unknown"))
+        status_zh, status_cls = STATUS_META.get(status, STATUS_META["unknown"])
         tier_zh = TIER_META.get(tier, tier)
         label_zh = CHECK_LABELS_ZH.get(check_id, str(item.get("title") or check_id))
         hint = _network_hint(report.get("platform"), check_id, status)
@@ -1057,15 +1168,15 @@ def render_html_report(report):
 
     undetermined_flags = boundary.get("cliAntiTelemetryUndetermined")
     undetermined_flags = set(undetermined_flags) if isinstance(undetermined_flags, list) else set()
-    legacy_unread = "cliPrivacyControls" not in boundary and _is_unread_state(boundary.get("cliSettingsReadState"))
+    uncertain = audit_client_boundary.privacy_settings_uncertain(boundary)
     flag_chips = []
     for key, enabled in anti_flags.items():
         short_key = key[:-8] if key.endswith("_enabled") else key
-        if short_key in undetermined_flags or type(enabled) is not bool or legacy_unread:
-            cls, state_txt = "pill-unknown", "未确定"
+        if short_key in undetermined_flags or type(enabled) is not bool or uncertain:
+            cls, state_txt = "pill-unknown", "待核实"
         else:
-            cls = "pill-pass" if enabled else "pill-gap"
-            state_txt = "ON" if enabled else "OFF"
+            cls = "pill-unknown"
+            state_txt = "已配置，生效待核实" if enabled else "未见开启"
         flag_chips.append(
             f"<span class=\"pill {cls}\">{_escape(short_key)}: {state_txt}</span>"
         )
@@ -1083,14 +1194,16 @@ def render_html_report(report):
         }
         control_rows = []
         for key, label in labels.items():
-            value = controls.get(key)
-            state = "已配置" if value is True else ("未启用" if value is False else "未确定")
+            value = None if uncertain else controls.get(key)
+            state = "已配置，生效待核实" if value is True else ("未见开启" if value is False else "待核实")
             control_rows.append(f"<li>{label}：{state}</li>")
         flags_html = "<ul>" + "".join(control_rows) + "</ul>" + flags_html
         if boundary.get("cliPrivacyProjectComparison"):
             flags_html += '<div class="muted">项目设置载入与否会改变结果；本次未验证工作区信任。两种情况见 JSON。</div>'
 
     notes = list(notes)
+    if uncertain:
+        notes.append("隐私开关待核实。配置来源或实际生效情况无法确认。")
     if any(anti_flags.get(key + "_enabled") is True for key in (
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "DISABLE_GROWTHBOOK",
     )):
@@ -1103,12 +1216,14 @@ def render_html_report(report):
     pretty_json = _escape(json.dumps(report, indent=2, ensure_ascii=False))
 
     platform_name = _escape(report.get("platform") or "unknown")
-    generated_at = _escape(report.get("generatedAtUtc") or "unknown")
-    kit_ver = _escape(report.get("kitVersion") or KIT_VERSION)
+    generated_at = _escape(report.get("generatedAtUtc") or "未记录")
+    kit_ver = _escape(report.get("kitVersion") or ("未知" if saved else KIT_VERSION))
+    origin = ("历史记录复核 · 本次仅离线重算，未在当前设备复测。" if saved
+              else "本次采集 · 仅反映采集时的状态。")
     tz_name = _escape(host_env.get("timezoneName", "unknown"))
     utc_offset = _escape(host_env.get("utcOffsetHours", "unknown"))
     detected_locale = _escape(host_env.get("detectedLocale", "unknown"))
-    presence_labels = {True: "检测到", False: "未检测到", None: "未确定"}
+    presence_labels = {True: "检测到", False: "未检测到", None: "待核实"}
     desktop_flag = presence_labels[_footprint_state(footprints, DESKTOP_FOOTPRINTS)]
     cli_flag = presence_labels[_footprint_state(footprints, CLI_FOOTPRINTS)]
     mcp_summary = (
@@ -1120,6 +1235,8 @@ def render_html_report(report):
         _as_count(mcp.get("claudeDesktopMcpUnreadableConfigCount"))
         + _as_count(mcp.get("claudeCliMcpUnreadableConfigCount"))
     )
+    if mcp and not _mcp_complete(mcp) and not mcp_unreadable:
+        mcp_summary = "待核实（计数缺失或不一致）"
     if mcp_unreadable:
         mcp_summary += f"（另有 {mcp_unreadable} 个配置文件未能读取，数量可能不全）"
 
@@ -1168,7 +1285,10 @@ def render_html_report(report):
     }}
     .hero h1 {{ margin: 0 0 6px; font-size: 22px; }}
     .meta {{ color: var(--muted); font-size: 13.5px; }}
-    .print-btn {{
+    .actions {{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; }}
+    .share-btn, .print-btn {{
+      text-align:center;
+      text-decoration:none;
       background: var(--accent);
       color: #fff;
       border: 0;
@@ -1178,7 +1298,12 @@ def render_html_report(report):
       font-weight: 600;
       cursor: pointer;
     }}
-    .print-btn:hover {{ opacity: 0.92; }}
+    .print-btn {{ background:var(--card); border:1px solid var(--border); color:var(--accent); }}
+    .print-btn:hover, .share-btn:hover {{ opacity: 0.92; }}
+    .actions a:focus-visible {{ outline:3px solid var(--accent); outline-offset:3px; }}
+    .drill-grid {{ display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,220px),1fr)); gap:10px; }}
+    .drill-grid div {{ padding:10px; border:1px solid var(--border); border-radius:8px; font-size:13px; }}
+    .drill-grid strong {{ display:block; margin-bottom:6px; }}
     .kpis {{
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1292,7 +1417,7 @@ def render_html_report(report):
     }}
     @media print {{
       body {{ background: #fff; padding: 0; }}
-      .print-btn, details {{ display: none; }}
+      .actions, details {{ display: none; }}
       .hero, .kpi, .card {{ box-shadow: none; break-inside: avoid; }}
       tr {{ break-inside: avoid; }}
     }}
@@ -1304,17 +1429,21 @@ def render_html_report(report):
       <div>
         <h1>跨平台网络隐私与本机边界体检报告</h1>
         <div class="meta">
-          平台：<strong>{platform_name}</strong> · 工具包版本：<strong>v{kit_ver}</strong> · 生成时间（UTC）：<strong>{generated_at}</strong><br>
-          范围说明：仅本机只读脱敏观测，不含账号凭据、节点链接、本机用户名路径或 MCP 命令参数；但包含宿主机时区、UTC 偏移与区域语言，转发或公开前请留意。
+          <strong>{origin}</strong><br>
+          平台：<strong>{platform_name}</strong> · 采集版本：<strong>{kit_ver}</strong> · 采集时间（UTC）：<strong>{generated_at}</strong><br>
+          范围说明　这是自用报告，含时区、区域语言和原始观测数据。转发请用下方按钮，只导出检查名称、状态和统计。
         </div>
       </div>
-      <button type="button" class="print-btn" onclick="window.print()">打印 / 另存为 PDF</button>
+      <div class="actions">
+        {share_button(report)}
+        <button type="button" class="print-btn" onclick="window.print()">打印完整体检单（自用）</button>
+      </div>
     </section>
 
     <section class="kpis">
       <div class="kpi kpi-pass">
         <div class="kpi-num">{int(counts.get('pass', 0))}</div>
-        <div class="kpi-label">已通过（pass）· 本机观测或配置符合预期</div>
+        <div class="kpi-label">已通过（pass）· 记录符合该项要求</div>
       </div>
       <div class="kpi kpi-gap">
         <div class="kpi-num">{int(counts.get('gap', 0))}</div>
@@ -1322,12 +1451,13 @@ def render_html_report(report):
       </div>
       <div class="kpi kpi-unk">
         <div class="kpi-num">{int(counts.get('unknown', 0))}</div>
-        <div class="kpi-label">未知盲区（unknown）· 未测试或超出本机视角</div>
+        <div class="kpi-label">待核实（unknown）· 未测试或证据不足</div>
       </div>
     </section>
 
+    {_live_html(report.get("liveNetwork"), saved=saved)}
     <section class="card">
-      <h2>三态安全核验摘要（通过 / 缺口 / 未知盲区）</h2>
+      <h2>检查结论（通过 / 缺口 / 待核实）</h2>
       <table>
         <thead>
           <tr>
@@ -1352,6 +1482,9 @@ def render_html_report(report):
           <div><strong>原生 Desktop 足迹</strong> {_escape(desktop_flag)}</div>
           <div><strong>本地 CLI 足迹</strong> {_escape(cli_flag)}</div>
           <div><strong>本地 MCP 桥接数量</strong> {_escape(mcp_summary)}</div>
+          <h3>本机遥测目录</h3>
+          <div>{_telemetry_note(report)}</div>
+          <p class="muted">只统计文件数量和大小，不读正文。文件大小不能换算成上传量，空目录也不能证明没有发送数据。此项不进入分享版。</p>
           <h3>内容日志 · OpenTelemetry</h3>
           {_content_logging_html(boundary)}
         </div>
@@ -1367,13 +1500,13 @@ def render_html_report(report):
     <section class="card">
       <h2>证据边界与工程提醒</h2>
       <div class="callout">
-        <strong>不要把“未知盲区（unknown）”当成“已通过”：</strong><br>
-        1. 本报告完全离线运行，不会查询外部出口 IP 信誉库或验证实时公网出口历史，因此 <code>exit_ip_reputation</code> 固定标为 <code>unknown</code>。<br>
-        2. <strong>网络层零泄露不等于客户端或虚拟化环境无异常</strong>：无 GPU 加速或无 TPM 的虚拟机运行桌面客户端仍可能出现 WebGL 拉黑报错、<code>no_tpm</code> 降级或由本地 MCP / 宿主机桥接引入的跨界元信息。<br>
+        <strong>“待核实（unknown）”表示证据不足</strong><br>
+        1. 仅手动启用联网实测时才连接测试站点。工具不查询外部出口 IP 信誉库， <code>exit_ip_reputation</code> 固定标为 <code>unknown</code>。<br>
+        2. 桌面端的图形报错和 <code>no_tpm</code> 只描述本地功能状态。不能据此推断网页登录失败或账号受限的原因。<br>
         3. 网络隐私工具包无法替代服务提供商的使用条款或地区政策，也不提供任何检测绕过方案。
       </div>
       <details>
-        <summary>展开完整脱敏 JSON 原始观测数据（仅供排障核对）</summary>
+        <summary>展开自用 JSON 原始观测数据（含导入字段，请勿直接分享）</summary>
         <pre>{pretty_json}</pre>
       </details>
     </section>
@@ -1423,11 +1556,31 @@ def main(argv=None):
     parser.add_argument("--config-dir", type=Path, help="Override the Claude configuration directory.")
     parser.add_argument("--project-dir", type=Path, help="Inspect one explicit project configuration.")
     parser.add_argument("--evidence-directory", type=Path, help="Windows-only saved probe results.")
-    parser.add_argument("--from-json", type=Path, help="Render from an existing redacted environment report JSON.")
-    parser.add_argument("--json-out", type=Path, help="Write redacted JSON report to this file.")
+    parser.add_argument("--from-json", type=Path, help="Re-evaluate a saved report offline. No new observations.")
+    parser.add_argument("--json-out", type=Path, help="Save private observations and imported fields. Use --share-out for sharing.")
     parser.add_argument("--html-out", type=Path, help="Write self-contained printable offline HTML report to this file.")
+    parser.add_argument("--share-out", type=Path, help="Only fixed check labels, verdicts and totals in a shareable HTML file. Suppresses stdout.")
+    parser.add_argument("--live", action="store_true", help="Opt in to system DNS and direct TLS connectivity checks to example.com:443.")
+    parser.add_argument("--drill", choices=("wifi", "disconnect", "both"),
+                        help="Includes --live. Follow prompts to change Wi-Fi or disconnect and restore the tunnel yourself.")
     parser.add_argument("--quiet", action="store_true", help="Suppress printing JSON to stdout.")
     args = parser.parse_args(argv)
+    if args.from_json is not None and (args.live or args.drill):
+        parser.error("--from-json is offline and cannot be used with --live or --drill")
+    if args.drill and not sys.stdin.isatty():
+        parser.error("--drill requires an interactive terminal")
+    try:
+        paths = [path for path in (args.from_json, args.html_out, args.json_out, args.share_out) if path is not None]
+        resolved = [os.path.normcase(str(path.resolve())).casefold() for path in paths]
+        if len(set(resolved)) != len(paths) or any(
+            a.exists() and b.exists() and a.samefile(b) for i, a in enumerate(paths) for b in paths[i+1:]
+        ):
+            parser.error("Use separate paths for the input, private outputs and --share-out")
+        for destination in (args.html_out, args.json_out, args.share_out):
+            if destination is not None:
+                _check_output_target(destination)
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.error(f"Could not write the report: {exc}")
 
     if args.from_json is not None:
         if not _ensure_unlinked_script(args.from_json):
@@ -1435,29 +1588,40 @@ def main(argv=None):
         try:
             if args.from_json.stat().st_size > MAX_REPORT_JSON_BYTES:
                 parser.error("--from-json is larger than a saved environment report can be")
-            report = json.loads(args.from_json.read_text(encoding="utf-8-sig"))
+            report = json.loads(args.from_json.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             parser.error(f"Could not parse --from-json: {type(exc).__name__}: {exc}")
         if not isinstance(report, dict):
             parser.error("--from-json must contain a JSON object")
+        report["evidenceOrigin"] = "saved_report"
+        report["scope"] = "Re-evaluated saved observations only. No new collection or network probes."
     else:
         system = platform.system()
         if args.evidence_directory is not None and system != "Windows":
             parser.error("--evidence-directory is only supported on Windows")
         report = build_report(system, args.config_dir, args.project_dir, args.evidence_directory)
+        if (args.live or args.drill) and report.get("status") != "unsupported-platform":
+            report["liveNetwork"] = live_network.collect(args.drill)
+            report["scope"] = "Local observations plus opt-in example.com DNS/TLS samples. No route guarantee."
+            report["summary"] = build_tri_state_summary(report)
 
     # Build every output before touching the disk, so a bad saved report or a bad
     # target path ends in one error line instead of a traceback or a half-written pair.
     try:
-        if args.from_json is not None and report.get("status") != "unsupported-platform":
-            # Re-evaluate full snapshots so an old cached pass cannot mask missing evidence.
-            # Keep historical summaries when the raw observations were not saved.
-            has_observations = all(isinstance(report.get(key), dict)
-                                   for key in ("network", "clientBoundary", "claudeLocalData"))
-            if "summary" not in report or has_observations:
-                report["summary"] = build_tri_state_summary(report)
+        if args.from_json is not None:
+            # No historical verdict is evidence. Recompute even partial and summary-only imports.
+            if isinstance(report.get("summary"), dict):
+                old = report["summary"]
+                if (not isinstance(old.get("counts", {}), dict)
+                        or any(not _count_known(n) for n in old.get("counts", {}).values())
+                        or not isinstance(old.get("checks", []), list)
+                        or not all(isinstance(row, dict) for row in old.get("checks", []))):
+                    raise ValueError("invalid old summary")
+            report["summary"] = build_tri_state_summary(report)
         serialized = json.dumps(report, indent=2, ensure_ascii=True)
         outputs = []
+        if args.share_out is not None:
+            outputs.append((args.share_out, render_share_html(report)))
         if args.json_out is not None:
             outputs.append((args.json_out, serialized + "\n"))
         if args.html_out is not None:
@@ -1475,7 +1639,7 @@ def main(argv=None):
             _write_text_safely(target, content)
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write the report: {type(exc).__name__}: {exc}")
-    if not args.quiet:
+    if not args.quiet and args.share_out is None:
         print(serialized)
     if report.get("status") == "unsupported-platform":
         return 2

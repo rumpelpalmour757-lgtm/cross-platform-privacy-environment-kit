@@ -140,8 +140,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 - `tun-down`、`client-down` 不做预检：断网开关没装或没生效时，请求会从物理网卡直连到探测站点，对方能看到你的真实 IP。用自己控制的站点做 `-ProbeUrl` 更稳妥。
 - 没检测到 TUN 默认路由时，`normal`、`upstream-unreachable` 默认拒绝发包；`-AllowDirectWithoutTun` 跳过这项检查，等于有意用真实 IP 直连，只在明白后果时用。
 - TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`，见[已知问题与版本修复记录](#已知问题与版本修复记录)第 4 条。
-- 怎么读结果：每个探测的 `Verdict` 是 `observed`（符合预期）、`not-observed`（期望能连上却没连上）、`unexpected-connectivity`（期望断开却连上了，可能回落了直连）或 `inconclusive`。总的 `ObservationsMatchStage` 为 `true` 才算这一阶段符合预期。
-- 断网开关正常工作时，`tun-down`、`client-down` 常见的结果是 `inconclusive`、`Observation` 为 `name-resolution-failed`（curl 退出码 6）：断网开关把物理网卡上发往任何地址的 53 端口也拦了，系统解析不了探测站点的域名，这次没测到连接这一层。想测到连接层，先在隧道正常时跑一次 `normal`，让域名进系统 DNS 缓存（输出里的 `DnsCachedBeforeProbe` 会是 `true`），再马上做断线阶段；缓存过期后又会回到 `inconclusive`。`DnsCachedBeforeProbe` 靠 `Get-DnsClientCache` 读取，非管理员窗口里 `Get-DnsClientCache` 返回 0 行，这一项会一直是 `false`；要看它，请在管理员 PowerShell 里运行 `Test-ProxyState.ps1`。
+
+### 断线结果与退出码变化
+
+单次请求只能说明这次观察到了什么。脚本输出的 `FailClosedVerified` 始终为 `false`，即使没有连通，也不能据此认定是防火墙拦截。
+
+| 预期 | 实际观察 | `Verdict` |
+| --- | --- | --- |
+| 应能连接 | 收到 HTTPS 响应 | `observed` |
+| 应能连接 | 未收到 HTTPS 响应 | `not-observed` |
+| 应断开 | 收到 HTTPS 响应，或已建立 TCP 连接 | `unexpected-connectivity` |
+| 应断开 | 未观察到连接、域名解析失败或探测出错 | `inconclusive`（待核实） |
+
+**兼容性变化**　应断开时，如果 curl 返回 7 或 28 且未观察到连接，`Observation` 仍是 `no-connection-observed`，但 `Verdict` 从 `observed` 改为 `inconclusive`，`ObservationsMatchStage` 为 `false`，脚本退出码从 0 改为 2。curl 返回 6 时，`Observation` 为 `name-resolution-failed`，同样无法判定是否拦截。
+
+正常完成探测后，只有全部目标都得到 `observed` 时，`ObservationsMatchStage` 才为 `true`，脚本才返回 0。其他结果返回 2。自动化脚本应查看每个目标的 `Verdict`，区分确实连通和证据不足。需要核对防火墙是否拦截时，另查下节的关联证据。
 
 ## 实机验收与 5157 阻断事件关联
 

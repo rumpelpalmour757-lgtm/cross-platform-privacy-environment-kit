@@ -13,7 +13,7 @@ import stat
 
 # Client state files grow with per-project history; read them up to this size.
 MAX_JSON_BYTES = 32 * 1024 * 1024
-UNREAD_STATES = ("not_regular_file", "too_large", "invalid_json", "unreadable")
+UNREAD_STATES = ("not_regular_file", "too_large", "invalid_json", "invalid_shape", "unreadable")
 FLAG_ON_VALUES = ("1", "true", "yes", "on")
 FLAG_OFF_VALUES = ("0", "false", "no", "off")
 
@@ -99,21 +99,39 @@ def _detect_locale():
 
 def _safe_exists(path):
     try:
-        return os.path.lexists(path)
-    except OSError:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
         return False
+    except (OSError, ValueError):
+        return None
 
 
 def _has_msix_claude(local_appdata):
     if not local_appdata:
-        return False
+        return None
     packages = Path(local_appdata) / "Packages"
     try:
-        if not packages.is_dir():
-            return False
         return any(entry.name.startswith("Claude_") for entry in packages.iterdir())
-    except OSError:
+    except FileNotFoundError:
         return False
+    except (OSError, ValueError):
+        return None
+
+
+def _unique_object(pairs):
+    # Duplicate names make the effective value parser-dependent.
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_value):
+    # Python's decoder otherwise accepts NaN and infinities, which are not JSON values.
+    raise ValueError("non-JSON numeric constant")
 
 
 def _load_json_file(file_path):
@@ -121,13 +139,13 @@ def _load_json_file(file_path):
 
     state is "absent" or "read", or one of the states in UNREAD_STATES for a file
     that exists but was not read: "not_regular_file" (symbolic link, directory, or
-    other special entry), "too_large", "invalid_json", or "unreadable" (could not
+    other special entry), "too_large", "invalid_json", "invalid_shape" or "unreadable" (could not
     be opened or listed). An empty file is "read" with no data: it configures nothing,
     the same view claude_local_data.py takes when it checks a backup.
     """
     try:
         info = os.lstat(file_path)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         return None, "absent"
     except (OSError, ValueError):
         return None, "unreadable"
@@ -152,9 +170,14 @@ def _load_json_file(file_path):
     if not raw.strip():
         return {}, "read"
     try:
-        return json.loads(raw), "read"
+        data = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
     except (ValueError, RecursionError):
         return None, "invalid_json"
+    if not isinstance(data, dict):
+        return None, "invalid_shape"
+    if Path(file_path).name in ("settings.json", "settings.local.json") and not isinstance(data.get("env", {}), dict):
+        return None, "invalid_shape"
+    return data, "read"
 
 
 def _load_project_json(project, relative_path):
@@ -164,9 +187,10 @@ def _load_project_json(project, relative_path):
         path = path / component
         try:
             info = path.lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            return None, "absent"
-        except OSError:
+        except FileNotFoundError:
+            # A missing explicitly selected root is different from an absent optional file.
+            return None, "absent" if component else "unreadable"
+        except (OSError, ValueError):
             return None, "unreadable"
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return None, "not_regular_file"
@@ -184,6 +208,19 @@ def _project_scoped_mcp_count(data):
     if not isinstance(projects, dict):
         return 0
     return sum(_mcp_entry_count(entry) for entry in projects.values())
+
+
+def _mcp_incomplete(data, state, *, include_projects=False):
+    if state == "absent":
+        return False
+    if state != "read" or not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+        return True
+    if not include_projects:
+        return False
+    projects = data.get("projects", {})
+    return not isinstance(projects, dict) or any(
+        _mcp_incomplete(entry, "read") for entry in projects.values()
+    )
 
 
 def _observed_setting(layers, key, env=None):
@@ -230,6 +267,104 @@ def _any_switch(*states):
     return None if None in states else False
 
 
+def _selected_project(boundary):
+    sources = boundary.get("cliSettingsSources")
+    footprints = boundary.get("localClientFootprints")
+    bridges = boundary.get("localMcpBridges")
+    return (
+        isinstance(sources, dict) and ("project" in sources or "projectLocal" in sources)
+        or isinstance(footprints, dict) and footprints.get("claudeProjectSettingsPresent") is True
+        or isinstance(bridges, dict) and bridges.get("projectMcpConfigInspected") is True
+        or boundary.get("cliPrivacyProjectComparison") is not None
+    )
+
+
+def settings_sources_incomplete(boundary):
+    """Check read evidence, including older snapshots that did not enumerate layers."""
+    if not isinstance(boundary, dict):
+        return True
+    state = boundary.get("cliSettingsReadState")
+    if state not in (None, "absent", "read"):
+        return True
+    for section, flag in (("localClientFootprints", "claudeProjectSettingsPresent"),
+                          ("localMcpBridges", "projectMcpConfigInspected")):
+        values = boundary.get(section, {})
+        if not isinstance(values, dict) or (flag in values and type(values[flag]) is not bool):
+            return True
+    selected = _selected_project(boundary)
+    if "cliSettingsSources" not in boundary:
+        return True
+    sources = boundary["cliSettingsSources"]
+    if not isinstance(sources, dict) or "user" not in sources:
+        return True
+    if state is not None and sources["user"] != state:
+        return True
+    if any(value not in ("read", "absent") for value in sources.values()):
+        return True
+    if selected:
+        if not all(key in sources for key in ("project", "projectLocal")):
+            return True
+        footprints = boundary.get("localClientFootprints")
+        observed = sources["project"] == "read" or sources["projectLocal"] == "read"
+        if isinstance(footprints, dict) and footprints.get("claudeProjectSettingsPresent", observed) is not observed:
+            return True
+    return False
+
+
+def content_logging_states(boundary):
+    """Keep terminal evidence intact but never apply a project setting without trust evidence."""
+    keys = CLI_CONTENT_LOGGING_KEYS
+    unknown = dict.fromkeys(keys)
+    if settings_sources_incomplete(boundary):
+        return unknown
+    config = boundary.get("cliContentLogging")
+    if not isinstance(config, dict) or config.get("projectReadIncomplete") is not False:
+        return unknown
+    flags = config.get("flags")
+    project_keys = config.get("projectKeys", None if _selected_project(boundary) else [])
+    extra = boundary.get("cliContentLoggingUndetermined", [])
+    if not isinstance(flags, dict) or any(
+        not isinstance(names, list) or any(key not in keys for key in names) for names in (project_keys, extra)
+    ):
+        return unknown
+    uncertain = set(project_keys).union(extra)
+    if "OTEL_LOG_USER_PROMPTS" in project_keys:
+        # The response setting can inherit from user prompts.
+        uncertain.add("OTEL_LOG_ASSISTANT_RESPONSES")
+    if flags.get("OTEL_LOG_SYSTEM_PROMPTS") is True:
+        uncertain.add("OTEL_LOG_SYSTEM_PROMPTS")
+    return {
+        key: flags[key] if key not in uncertain and type(flags.get(key)) is bool else None
+        for key in keys
+    }
+
+
+def privacy_settings_uncertain(boundary):
+    """Reject unresolved or contradictory evidence before summarizing CLI privacy controls."""
+    if settings_sources_incomplete(boundary) or boundary.get("cliPrivacyProjectComparison") is not None:
+        return True
+    if boundary.get("cliAntiTelemetryUndetermined", []) != []:
+        return True
+    if _selected_project(boundary) and "cliPrivacyProjectComparison" not in boundary:
+        return True
+    flags = boundary.get("cliAntiTelemetryFlags")
+    if not isinstance(flags, dict) or any(type(value) is not bool for value in flags.values()):
+        return True
+    if "cliPrivacyControls" not in boundary:
+        # An old empty inventory is only meaningful if the caller verifies no CLI footprint.
+        return bool(flags) and any(key + "_enabled" not in flags for key in CLI_ANTI_TELEMETRY_KEYS)
+    controls = boundary["cliPrivacyControls"]
+    if not isinstance(controls, dict) or any(type(value) is not bool for value in controls.values()):
+        return True
+    if any(key not in controls for key in CORE_CONTROLS) or any(
+        key + "_enabled" not in flags for key in AUDITED_ENV_KEYS
+    ):
+        return True
+    switches = {key: flags[key + "_enabled"] for key in AUDITED_ENV_KEYS}
+    expected = _derived_privacy_controls(switches)
+    return any(controls.get(key, value) is not value for key, value in expected.items())
+
+
 def _audit_content_logging(layers, env):
     """Inspect shell and user settings for an ordinary terminal launch, without reading logs."""
     raw = {key: _observed_setting(layers[:1], key, env) for key in CLI_CONTENT_LOGGING_KEYS}
@@ -259,28 +394,35 @@ def _audit_content_logging(layers, env):
     return {"flags": flags, "projectKeys": sorted(project_keys), "projectReadIncomplete": incomplete}
 
 
-def _audit_privacy_controls(layers, env):
-    raw = {key: _observed_setting(layers, key, env) for key in AUDITED_ENV_KEYS}
-    switches = {key: _switch_state(key, value) for key, value in raw.items()}
+def _derived_privacy_controls(switches):
     bundle = switches["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]
     telemetry = _any_switch(bundle, switches["DISABLE_TELEMETRY"], switches["DO_NOT_TRACK"])
-    feature_keys = ("CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "DISABLE_GROWTHBOOK")
-    # The two names refer to one control. The docs do not specify how opposing aliases resolve.
-    aliases = {switches[key] for key in feature_keys if raw[key] is not MISSING}
-    feature = aliases.pop() if len(aliases) == 1 else (None if aliases else False)
-    preflight = _observed_setting(layers, "skipWebFetchPreflight")
-    controls = {
+    return {
         "telemetryOptOut": telemetry,
         "errorReportingOptOut": _any_switch(bundle, switches["DISABLE_ERROR_REPORTING"]),
         "autoUpdatesDisabled": _any_switch(bundle, switches["DISABLE_AUTOUPDATER"]),
-        "featureFlagsDisabled": _any_switch(telemetry, feature),
+        "featureFlagsDisabled": _any_switch(
+            telemetry, switches["CLAUDE_CODE_DISABLE_FEATURE_FLAGS"], switches["DISABLE_GROWTHBOOK"],
+        ),
         "nonessentialTrafficDisabled": bundle,
         "feedbackSurveyOptOutSwitch": switches["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"],
         "surveyToOwnOtelSwitch": switches["CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL"],
-        "skipWebFetchPreflight": False if preflight is MISSING else (
-            preflight if type(preflight) is bool else None
-        ),
     }
+
+
+def _audit_privacy_controls(layers, env):
+    raw = {key: _observed_setting(layers, key, env) for key in AUDITED_ENV_KEYS}
+    switches = {key: _switch_state(key, value) for key, value in raw.items()}
+    feature_keys = ("CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "DISABLE_GROWTHBOOK")
+    # A bundle cannot resolve contradictory explicit names for the same setting.
+    aliases = {switches[key] for key in feature_keys if raw[key] is not MISSING}
+    controls = _derived_privacy_controls(switches)
+    if len(aliases) > 1:
+        controls["featureFlagsDisabled"] = None
+    preflight = _observed_setting(layers, "skipWebFetchPreflight")
+    controls["skipWebFetchPreflight"] = False if preflight is MISSING else (
+        preflight if type(preflight) is bool else None
+    )
     return switches, controls
 
 
@@ -301,8 +443,11 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
     if cli_dir != home_dir / ".claude" and cli_dir / ".claude.json" not in cli_state_files:
         # With a relocated configuration directory the state file may live inside it.
         cli_state_files.append(cli_dir / ".claude.json")
-    cli_state_present = any(_safe_exists(path) for path in cli_state_files)
+    cli_state_present = _any_switch(*(_safe_exists(path) for path in cli_state_files))
+    cli_dir_present = _safe_exists(cli_dir)
     settings_data, settings_state = _load_json_file(cli_dir / "settings.json")
+    if (config_dir is not None or config_override) and cli_dir_present is not True and settings_state == "absent":
+        settings_state = "unreadable"
     settings_layers = {"user": (settings_data, settings_state)}
     if project_dir is not None:
         for scope, name in (("project", "settings.json"), ("projectLocal", "settings.local.json")):
@@ -335,6 +480,8 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         if appdata:
             desktop_config_dir = Path(appdata) / "Claude"
             desktop_appdata_present = _safe_exists(desktop_config_dir)
+        else:
+            desktop_appdata_present = None
         desktop_msix_present = _has_msix_claude(local_appdata)
     elif sys_name == "Darwin":
         desktop_config_dir = home_dir / "Library" / "Application Support" / "Claude"
@@ -346,21 +493,21 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         desktop_appdata_present = _safe_exists(desktop_config_dir)
 
     desktop_mcp_count = 0
-    desktop_mcp_unreadable = 0
+    desktop_mcp_unreadable = int(desktop_config_dir is None)
     if desktop_config_dir is not None:
         data, state = _load_json_file(desktop_config_dir / "claude_desktop_config.json")
         desktop_mcp_count = _mcp_entry_count(data)
-        desktop_mcp_unreadable = int(state in UNREAD_STATES)
+        desktop_mcp_unreadable = int(_mcp_incomplete(data, state))
     cli_mcp_count = _mcp_entry_count(settings_data)
-    cli_mcp_unreadable = int(settings_state in UNREAD_STATES)
+    cli_mcp_unreadable = int(_mcp_incomplete(settings_data, settings_state))
     for state_file in cli_state_files:
         data, state = _load_json_file(state_file)
         cli_mcp_count += _mcp_entry_count(data) + _project_scoped_mcp_count(data)
-        cli_mcp_unreadable += int(state in UNREAD_STATES)
+        cli_mcp_unreadable += int(_mcp_incomplete(data, state, include_projects=True))
     if project_dir is not None:
         data, state = _load_project_json(project_dir, ".mcp.json")
         cli_mcp_count += _mcp_entry_count(data)
-        cli_mcp_unreadable += int(state in UNREAD_STATES)
+        cli_mcp_unreadable += int(_mcp_incomplete(data, state))
     local_mcp_bridges = {
         "claudeDesktopMcpConfigured": desktop_mcp_count > 0,
         "claudeDesktopMcpServerCount": desktop_mcp_count,
@@ -382,13 +529,15 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
 
     desktop_present = desktop_appdata_present or desktop_msix_present
     project_settings_present = any(state != "absent" for _, state in layers[1:])
-    cli_present = _safe_exists(cli_dir) or cli_state_present or project_settings_present or settings_state != "absent"
+    cli_present = cli_dir_present or cli_state_present or project_settings_present or settings_state != "absent"
     warnings = []
     if desktop_present:
         warnings.append(
-            "Native Claude Desktop data footprint detected. Desktop reads host OS locale/timezone directly "
-            "and issues cold-start network requests (Sentry, first-party events, updates) even when logged out."
+            "Native Claude Desktop data footprint detected. Desktop-launched sessions may use different "
+            "settings. File presence does not establish which client is running or which requests it makes."
         )
+    if None in (cli_dir_present, cli_state_present, desktop_appdata_present, desktop_msix_present):
+        warnings.append("Some client locations could not be checked. No definitive absence can be established there.")
     if cli_present or any(state is not False for state in switches.values()):
         warnings.append(
             "Static settings for an ordinary Claude Code terminal launch. Settings files override the "
@@ -431,12 +580,11 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
     )
     if unreadable_configs:
         warnings.append(
-            f"{unreadable_configs} local client configuration file(s) exist but could not be read "
-            "(symbolic link or other non-regular file, oversized, not valid JSON, or not readable); counts "
-            "and switch states that depend on those files are incomplete."
+            f"{unreadable_configs} local client configuration source(s) could not be read or validated. "
+            "Counts and switch states that depend on them are incomplete."
         )
 
-    return {
+    report = {
         "schemaVersion": 1,
         "platform": sys_name,
         "scope": (
@@ -449,7 +597,7 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
             "detectedLocale": _detect_locale(),
         },
         "localClientFootprints": {
-            "claudeCliConfigDirPresent": _safe_exists(cli_dir),
+            "claudeCliConfigDirPresent": cli_dir_present,
             "claudeCliStateFilePresent": cli_state_present,
             "claudeProjectSettingsPresent": project_settings_present,
             "claudeDesktopDataPresent": desktop_appdata_present,
@@ -469,6 +617,13 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
             "No native Claude Desktop or CLI data footprints were observed in default host locations."
         ],
     }
+    # Keep the original flags for callers inspecting just the user and terminal layers.
+    # Even an explicit "off" for an undocumented key cannot establish its effect.
+    if _observed_setting(layers[:1], "OTEL_LOG_SYSTEM_PROMPTS", env_map) is not MISSING:
+        report["cliContentLoggingUndetermined"] = ["OTEL_LOG_SYSTEM_PROMPTS"]
+    state = content_logging_states(report)
+    report["cliContentLoggingUndetermined"] = [key for key, value in state.items() if value is None]
+    return report
 
 
 def main(argv=None):

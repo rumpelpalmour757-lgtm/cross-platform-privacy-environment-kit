@@ -111,6 +111,7 @@ HEADER_FLAG = re.compile(r"-H|(?i:--header|-headers?)")
 HEADER_FLAG_EQUALS = re.compile(r"(?:^|(?<=[\s'\"]))(" + HEADER_FLAG.pattern + r")=")
 FLAG_PATTERN = re.compile(r"^-{1,2}([A-Za-z][A-Za-z0-9_-]*)$")
 MAX_LISTED_FINDINGS = 10
+MAX_TELEMETRY_FILES = 4096
 # Windows refuses longer paths unless long paths are enabled (folders: 248 characters).
 WINDOWS_MAX_PATH = 260
 FORMAT_VERSION = 2
@@ -385,14 +386,52 @@ def scan_work(config, project=None, *, include_sessions=True):
     return files, directories, skipped, roots
 
 
+def _telemetry_directory(config):
+    """Count local file metadata only. Presence on disk says nothing about delivery."""
+    directory = config / "telemetry"
+    unavailable = {"status": "unavailable"}
+    try:
+        # This directory may be a separate mount below an otherwise local config.
+        if storage_problem(directory) is not None:
+            return unavailable
+        try:
+            check_ancestors(config)
+            before = checked_stat(directory)
+        except FileNotFoundError:
+            return {"status": "absent"}
+        if not stat.S_ISDIR(before.st_mode):
+            return unavailable
+
+        count = size = 0
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if count >= MAX_TELEMETRY_FILES:
+                    return unavailable
+                # Fresh lstat rather than cached DirEntry metadata, including on Windows.
+                info = checked_stat(directory / entry.name)
+                if not stat.S_ISREG(info.st_mode) or info.st_size < 0:
+                    return unavailable
+                count += 1
+                size += info.st_size
+        check_ancestors(config)
+        if identity_of(before) != identity_of(checked_stat(directory)):
+            return unavailable
+    except (OSError, SnapshotError):
+        # A disappearing entry or directory after the initial stat is an incomplete scan.
+        return unavailable
+    return {"status": "observed", "files": count, "bytes": size}
+
+
 def audit(config, project=None, *, include_sessions=True):
-    # The inventory only reads metadata, so it also runs on network or synced storage and says so.
+    # The original work inventory runs on network or synced storage and flags it.
     config = recorded_path(config)
     project = recorded_path(project) if project is not None else None
-    on_unsupported_storage = any(
-        storage_problem(path) is not None for path in (config, project) if path is not None
+    config_unsupported = storage_problem(config) is not None
+    on_unsupported_storage = config_unsupported or (
+        project is not None and storage_problem(project) is not None
     )
     files, directories, skipped, roots = scan_work(config, project, include_sessions=include_sessions)
+    skip_telemetry = config_unsupported or skipped.get("unsafe_or_unavailable_by_area", {}).get("user_config_root")
     categories = {}
     for entry in files:
         count = categories.setdefault(entry.category, {"files": 0, "bytes": 0})
@@ -408,6 +447,7 @@ def audit(config, project=None, *, include_sessions=True):
         "mixed_account_state_backed_up": False,
         "contents_read": False,
         "network_or_synced_storage": on_unsupported_storage,
+        "telemetryDirectory": {"status": "unavailable"} if skip_telemetry else _telemetry_directory(config),
     }
     if not include_sessions:
         summary["sessions_excluded"] = True

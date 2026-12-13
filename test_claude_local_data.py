@@ -40,6 +40,7 @@ class ClaudeLocalDataTests(unittest.TestCase):
         self.assertFalse(result["user_config_present"])
         self.assertFalse(result["contents_read"])
         self.assertEqual(result["files"], 0)
+        self.assertEqual(result["telemetryDirectory"], {"status": "absent"})
         self.assertNotIn(self.config.name, out.getvalue())
 
     def test_default_override_applies_with_explicit_precedence(self):
@@ -54,6 +55,9 @@ class ClaudeLocalDataTests(unittest.TestCase):
     def test_audit_reads_metadata_without_opening_files(self):
         self.seed(self.config / "projects" / "private-session-name.jsonl")
         self.seed(self.config / ".credentials.json", b"TEST-ONLY-NEVER-PRINT")
+        self.seed(self.config / "telemetry" / "private-event-id", b"TEST-ONLY")
+        self.seed(self.config / "telemetry" / "another-id.bin", b"")
+        self.seed(self.project / ".claude" / "telemetry" / "private-project-event", b"ignored")
         self.seed(self.project / ".mcp.json")
         out = StringIO()
         original_open = Path.open
@@ -68,9 +72,104 @@ class ClaudeLocalDataTests(unittest.TestCase):
                                         "--project-dir", str(self.project)]), 0)
         value = json.loads(out.getvalue())
         self.assertEqual(value["files"], 2)
+        self.assertEqual(value["telemetryDirectory"], {"status": "observed", "files": 2, "bytes": 9})
         self.assertEqual(value["excluded_secret_entries"], 1)
-        for secret in ("private-config", "private-project", "private-session", "TEST-ONLY", "private-test-content"):
+        for secret in ("private-config", "private-project", "private-session", "TEST-ONLY", "private-test-content",
+                       "private-event-id", "another-id.bin"):
             self.assertNotIn(secret, out.getvalue())
+
+    def test_telemetry_empty_absent_and_limited_are_separate_from_work_inventory(self):
+        self.seed(self.config / "CLAUDE.md", b"work")
+        self.seed(self.project / ".claude" / "telemetry" / "fixture", b"ignore")
+        before = data.audit(self.config, self.project, include_sessions=False)
+        self.assertEqual(before.pop("telemetryDirectory"), {"status": "absent"})
+        directory = self.config / "telemetry"
+        directory.mkdir()
+
+        def check(expected):
+            summary = data.audit(self.config, self.project, include_sessions=False)
+            self.assertEqual(summary.pop("telemetryDirectory"), expected)
+            self.assertEqual(summary, before)
+
+        check({"status": "observed", "files": 0, "bytes": 0})
+        with patch.object(data, "MAX_TELEMETRY_FILES", 1):
+            self.seed(directory / "one", b"a")
+            check({"status": "observed", "files": 1, "bytes": 1})
+            self.seed(directory / "two", b"second")
+            check({"status": "unavailable"})
+
+    def test_telemetry_rejects_non_directory_and_nested_entries(self):
+        directory = self.config / "telemetry"
+        self.seed(directory, b"not a directory")
+        self.assertEqual(data.audit(self.config)["telemetryDirectory"], {"status": "unavailable"})
+        directory.unlink()
+        self.seed(directory / "regular")
+        self.seed(directory / "nested" / "other")
+        self.assertEqual(data.audit(self.config)["telemetryDirectory"], {"status": "unavailable"})
+
+    def test_telemetry_drops_partial_results_for_missing_or_inaccessible_files(self):
+        directory = self.config / "telemetry"
+        self.seed(directory / "a")
+        self.seed(directory / "b")
+        real_stat = data.checked_stat
+        for error in (FileNotFoundError, PermissionError):
+            calls = []
+
+            def interrupted(path):
+                if path.parent == directory:
+                    calls.append(path)
+                    if len(calls) == 2:
+                        raise error("private-fixture-error")
+                return real_stat(path)
+
+            with self.subTest(error=error), patch.object(data, "checked_stat", side_effect=interrupted):
+                result = data.audit(self.config)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(result["telemetryDirectory"], {"status": "unavailable"})
+                self.assertNotIn("private-fixture-error", json.dumps(result))
+
+    def test_telemetry_rejects_symbolic_links_at_both_levels(self):
+        directory = self.config / "telemetry"
+        other = self.root / "outside" / "other"
+        self.seed(other)
+        self.config.mkdir()
+        try:
+            directory.symlink_to(other.parent, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.assertEqual(data.audit(self.config)["telemetryDirectory"], {"status": "unavailable"})
+        directory.unlink()
+        directory.mkdir()
+        (directory / "file").symlink_to(other)
+        self.assertEqual(data.audit(self.config)["telemetryDirectory"], {"status": "unavailable"})
+
+    def test_telemetry_rejects_hard_links(self):
+        other = self.root / "outside"
+        self.seed(other)
+        directory = self.config / "telemetry"
+        directory.mkdir(parents=True)
+        try:
+            os.link(other, directory / "file")
+        except OSError:
+            self.skipTest("hard links unavailable")
+        self.assertEqual(data.audit(self.config)["telemetryDirectory"], {"status": "unavailable"})
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes unavailable")
+    def test_telemetry_rejects_special_files(self):
+        directory = self.config / "telemetry"
+        directory.mkdir(parents=True)
+        os.mkfifo(directory / "pipe")
+        self.assertEqual(data.audit(self.config)["telemetryDirectory"], {"status": "unavailable"})
+
+    def test_telemetry_never_scans_unsupported_storage(self):
+        directory = self.config / "telemetry"
+        self.seed(directory / "file")
+        for blocked in (self.config, directory):
+            with self.subTest(blocked=blocked), patch.object(
+                data, "storage_problem", side_effect=lambda path: "unsupported" if path == blocked else None
+            ), patch.object(data, "checked_stat", side_effect=AssertionError("unexpected telemetry stat")):
+                result = data.audit(self.config)
+                self.assertEqual(result["telemetryDirectory"], {"status": "unavailable"})
 
     def test_backup_recovers_selected_files_byte_for_byte(self):
         items = (
@@ -95,6 +194,7 @@ class ClaudeLocalDataTests(unittest.TestCase):
         self.seed(self.project / ".git" / "config")
         self.seed(self.project / "source.py")
         self.seed(self.config / "cache" / "cached.bin")
+        self.seed(self.config / "telemetry" / "event.bin")
         snapshot = data.backup(self.config, self.project, self.destination)
         self.assertEqual(len(data.verify(snapshot)["files"]), len(items))
         recovered = data.recover(snapshot, self.recovery_path)
@@ -106,6 +206,7 @@ class ClaudeLocalDataTests(unittest.TestCase):
             self.assertFalse((recovered / "user-config" / unsupported).exists())
         self.assertFalse((recovered / "project" / ".git").exists())
         self.assertFalse((recovered / "project" / "source.py").exists())
+        self.assertFalse((recovered / "user-config" / "telemetry").exists())
         self.assertFalse((recovered / data.MANIFEST_NAME).exists())
         again = data.recover(snapshot, self.recovery_path)
         self.assertNotEqual(recovered, again)
@@ -550,6 +651,7 @@ class ClaudeLocalDataTests(unittest.TestCase):
         result = data.audit(self.config)
         self.assertFalse(result["user_config_present"])
         self.assertEqual(result["unsafe_or_unavailable_by_area"], {"user_config_root": 1})
+        self.assertEqual(result["telemetryDirectory"], {"status": "unavailable"})
         self.assertEqual(result["files"], 0)
 
     def test_hardlinked_secret_file_is_rejected(self):

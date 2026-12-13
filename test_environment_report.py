@@ -43,10 +43,13 @@ def unix_routes(ipv4_types, ipv6, split_ipv6=None, platform_key="linux", tunnel_
         }
 
     split = {"ipv4": observed({})}
-    if split_ipv6 is not None:
-        split["ipv6"] = observed(split_ipv6)
+    if isinstance(ipv6, dict) and ipv6.get("reason") == "address_family_unsupported" and split_ipv6 is None:
+        split["ipv6"] = dict(ipv6)
+    else:
+        split["ipv6"] = observed(split_ipv6 or {})
         if tunnel_split_prefixes is not None:
             split["ipv6"]["tunnel_split_prefixes"] = tunnel_split_prefixes
+            split["ipv6"]["forwarding_candidate_count"] = len(tunnel_split_prefixes)
     return {
         "platform": platform_key,
         "default_routes": {
@@ -135,7 +138,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["clientBoundary"]["status"], "collected")
         self.assertIn("localMcpBridges", report["clientBoundary"]["data"])
         summary = report["summary"]
-        self.assertEqual(summary["totalChecks"], 11)
+        self.assertEqual(summary["totalChecks"], 15)
         self.assertEqual(
             sum(summary["counts"].values()),
             summary["totalChecks"],
@@ -154,6 +157,7 @@ class ReportTests(unittest.TestCase):
                 "data": {
                     "Routing": {
                         "ActiveStore": "observed",
+                        "Interfaces": "observed",
                         "Candidates": [
                             {"DestinationPrefix": "0.0.0.0/0", "AddressFamily": "IPv4", "InterfaceState": "Connected"},
                             {"DestinationPrefix": "::/0", "AddressFamily": "IPv6", "InterfaceState": "Connected"},
@@ -163,7 +167,8 @@ class ReportTests(unittest.TestCase):
                         "AdapterResolvers": "observed",
                         "SystemRegistrations": "observed",
                         "Interfaces": [
-                            {"ResolverCount": 1, "AutoUpgradeCount": 1, "AutoUpgradeWithFallback": 0},
+                            {"InterfaceIndex": 4, "AddressFamily": "IPv4", "ResolverCount": 1,
+                             "RegisteredDohCount": 1, "AutoUpgradeCount": 1, "AutoUpgradeWithFallback": 0},
                         ],
                     },
                     "Firewall": {
@@ -199,17 +204,17 @@ class ReportTests(unittest.TestCase):
             },
             "claudeLocalData": {
                 "status": "collected",
-                "data": {"files": 3, "bytes": 1024},
+                "data": {"files": 3, "bytes": 1024, "unsafe_or_unavailable": 0},
             },
         }
         summary = build_tri_state_summary(sample)
         checks = {item["id"]: item for item in summary["checks"]}
         self.assertEqual(checks["network_collector"]["status"], "pass")
-        self.assertEqual(checks["routing_and_ipv6_surface"]["status"], "gap")
-        self.assertEqual(checks["system_dns_observations"]["status"], "pass")
+        self.assertEqual(checks["routing_and_ipv6_surface"]["status"], "unknown")
+        self.assertEqual(checks["system_dns_observations"]["status"], "unknown")
         self.assertEqual(checks["firewall_and_fail_closed"]["status"], "unknown")
         self.assertEqual(checks["host_client_boundary"]["status"], "gap")
-        self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "gap")
+        self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "unknown")
         self.assertEqual(checks["local_mcp_host_bridges"]["status"], "gap")
         self.assertEqual(checks["claude_local_data_audit"]["status"], "pass")
         self.assertEqual(checks["exit_ip_reputation"]["status"], "unknown")
@@ -221,11 +226,7 @@ class ReportTests(unittest.TestCase):
             "network": {
                 "status": "collected",
                 "data": {
-                    "default_routes": {
-                        "ipv4": {"status": "observed", "candidate_interface_types": {"tunnel_candidate": 1}},
-                        "ipv6": {"status": "observed", "forwarding_candidate_count": 0, "candidate_interface_types": {}},
-                    },
-                    "split_tunnel_routes": {"ipv4": {"status": "observed", "candidate_interface_types": {}}},
+                    **unix_routes({"tunnel_candidate": 1}, {}),
                     "dns_configuration": {
                         "status": "observed",
                         "source": "systemd_resolved",
@@ -249,6 +250,8 @@ class ReportTests(unittest.TestCase):
                         "claudeDesktopMcpServerCount": 0,
                         "claudeCliMcpConfigured": False,
                         "claudeCliMcpServerCount": 0,
+                        "claudeCliMcpUnreadableConfigCount": 0,
+                        "claudeDesktopMcpUnreadableConfigCount": 0,
                     },
                 },
             },
@@ -256,11 +259,12 @@ class ReportTests(unittest.TestCase):
         }
         summary = build_tri_state_summary(sample)
         checks = {item["id"]: item for item in summary["checks"]}
-        self.assertEqual(checks["routing_and_ipv6_surface"]["status"], "pass")
+        self.assertEqual(checks["routing_and_ipv6_surface"]["status"], "unknown")
+        self.assertIn("actual traffic path", checks["routing_and_ipv6_surface"]["detail"])
         self.assertEqual(checks["system_dns_observations"]["status"], "unknown")
         self.assertEqual(checks["firewall_and_fail_closed"]["status"], "unknown")
         self.assertEqual(checks["host_client_boundary"]["status"], "pass")
-        self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "pass")
+        self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "unknown")
         self.assertEqual(checks["local_mcp_host_bridges"]["status"], "pass")
 
     def test_all_unavailable_subsystems_mark_network_collector_unknown(self):
@@ -306,7 +310,7 @@ class ReportTests(unittest.TestCase):
         rendered = render_html_report(payload)
         self.assertIn("@media print", rendered)
         self.assertIn("window.print()", rendered)
-        self.assertIn("未知盲区", rendered)
+        self.assertIn("待核实（unknown）", rendered)
         self.assertNotIn("<script>alert(1)</script>", rendered)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
         self.assertNotIn("<img src=x>", rendered)
@@ -377,15 +381,21 @@ class ReportTests(unittest.TestCase):
             self.assertIn("Get-NetIPInterface", html)
             self.assertIn("Get-DnsClientDohServerAddress", html)
 
-    def test_network_hints_are_specific_to_windows_and_nonpassing_checks(self):
+    def test_windows_hints_and_share_button_do_not_trust_a_cached_summary(self):
         self.assertNotIn("Get-NetIPInterface", render_html_report({"platform": "Linux"}))
         sample = {"platform": "Windows", "summary": {"checks": [
             {"id": "routing_and_ipv6_surface", "status": "pass"},
             {"id": "system_dns_observations", "status": "pass"},
         ]}}
-        self.assertNotIn("建议排查", render_html_report(sample))
-        sample["summary"]["checks"][0]["status"] = "gap"
-        self.assertIn("Get-NetRoute", render_html_report(sample))
+        page = render_html_report(sample)
+        self.assertIn("建议排查", page)
+        self.assertIn("Get-NetIPInterface", page)
+        self.assertIn("Get-DnsClientDohServerAddress", page)
+        self.assertNotIn("已通过 (pass)", page)
+        self.assertNotIn("存在缺口 (gap)", page)
+        self.assertIn("已通过 (pass)", render_html_report({
+            "platform": "Windows", "liveNetwork": {"schema": 1, "baseline": {"ipv4": "tls", "ipv6": "tls"}},
+        }))
 
     def test_cli_refuses_symlink_html_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -484,6 +494,74 @@ class ReportTests(unittest.TestCase):
 
 
 class RoutingSurfaceTests(unittest.TestCase):
+    def test_unix_routes_require_all_four_observed_tables_and_valid_counts(self):
+        data = unix_routes({"tunnel_candidate": 1}, {})
+        del data["platform"]
+        self.assertEqual(routing_check(data)["status"], "unknown")
+        for table in ("default_routes", "split_tunnel_routes"):
+            for family in ("ipv4", "ipv6"):
+                for replacement in (None, {}, {"status": "observed"}, {"status": "unavailable"}):
+                    data = unix_routes({"tunnel_candidate": 1}, {})
+                    data[table][family] = replacement
+                    with self.subTest(table=table, family=family, entry=replacement):
+                        self.assertEqual(routing_check(data)["status"], "unknown")
+                for value in (None, False, 0.0, -1, "1", []):
+                    with self.subTest(table=table, family=family, value=value):
+                        data = unix_routes({"tunnel_candidate": 1}, {})
+                        data[table][family]["forwarding_candidate_count"] = value
+                        self.assertEqual(routing_check(data)["status"], "unknown")
+                        data = unix_routes({"tunnel_candidate": 1}, {})
+                        data[table][family]["candidate_interface_types"] = {"tunnel_candidate": value}
+                        self.assertEqual(routing_check(data)["status"], "unknown")
+        for change in (
+            {"candidate_interface_types": {}}, {"candidate_interface_types": {"other_or_unknown": 1}},
+            {"forwarding_candidate_count": 0}, {"default_route_count": 0},
+            {"default_route_count": 1, "interface_scoped_route_count": 1},
+        ):
+            with self.subTest(change=change):
+                data = unix_routes({"tunnel_candidate": 1}, {})
+                data["default_routes"]["ipv4"].update(change)
+                self.assertEqual(routing_check(data)["status"], "unknown")
+
+    def test_mixed_ipv4_and_partial_mac_split_coverage_stay_unknown(self):
+        both = {"tunnel_candidate": 1, "wifi_candidate": 1}
+        self.assertEqual(routing_check(unix_routes(both, {}))["status"], "unknown")
+        for prefixes in (["128.0.0.0/1"], ["0.0.0.0/1"], ["0.0.0.0/1", "128.0.0.0/1", "invalid"]):
+            data = unix_routes({"wifi_candidate": 1}, {}, platform_key="macos")
+            data["split_tunnel_routes"]["ipv4"].update(
+                forwarding_candidate_count=len(prefixes), candidate_interface_types={"tunnel_candidate": 1},
+                tunnel_split_prefixes=prefixes,
+            )
+            self.assertEqual(routing_check(data, "Darwin")["status"], "unknown")
+
+    def test_inconsistent_no_ipv6_stack_and_incomplete_split_are_unverified(self):
+        tunnel = {"tunnel_candidate": 1}
+        unsupported = {"status": "unavailable", "reason": "address_family_unsupported"}
+        for data in (
+            unix_routes(tunnel, unsupported, split_ipv6=tunnel),
+            unix_routes(tunnel, {}, split_ipv6=tunnel, platform_key="macos", tunnel_split_prefixes=["8000::/1"]),
+            unix_routes(tunnel, {}, split_ipv6=tunnel),
+        ):
+            self.assertEqual(routing_check(data)["status"], "unknown")
+
+    def test_only_explicit_firewall_states_establish_a_gap_and_saved_flags_cannot_pass(self):
+        def status(rows):
+            report = {"platform": "Windows", "network": {"status": "collected", "data": {
+                "Firewall": {"ActiveStore": "observed", "Profiles": rows},
+                "FailClosedVerified": True,
+            }}}
+            return checks_by_id(report)["firewall_and_fail_closed"]["status"]
+
+        blocked = [{"Profile": name, "Enabled": "True", "DefaultOutboundAction": "Block"}
+                   for name in ("Domain", "Private", "Public")]
+        for rows in (blocked, blocked[:1], [], None, {}, [None], [{}], [blocked[0], blocked[0]],
+                     [dict(blocked[0], Enabled=1)], [dict(blocked[0], Enabled="NotConfigured")],
+                     [dict(blocked[0], DefaultOutboundAction="NotConfigured")]):
+            with self.subTest(profiles=rows):
+                self.assertEqual(status(rows), "unknown")
+        self.assertEqual(status([dict(blocked[1], Enabled=False)]), "gap")
+        self.assertEqual(status([dict(blocked[2], DefaultOutboundAction="Allow")]), "gap")
+
     def test_macos_scoped_tunnel_rows_do_not_hide_native_ipv6_default(self):
         # IPv4-only tunnel, native IPv6 on the physical interface, system utun rows scoped (flag I).
         fixtures = {
@@ -514,8 +592,8 @@ class RoutingSurfaceTests(unittest.TestCase):
             data = inspect_unix_network.collect("Darwin", reader=lambda _: None, run=lambda *args: fixtures.get(args))
             return routing_check(data, "Darwin")
 
-        self.assertEqual(check("2000::/3 link#21 Uc utun4\n")["status"], "pass")
-        self.assertEqual(check("::/1 link#21 Uc utun4\n8000::/1 link#21 Uc utun4\n")["status"], "pass")
+        self.assertEqual(check("2000::/3 link#21 Uc utun4\n")["status"], "unknown")
+        self.assertEqual(check("::/1 link#21 Uc utun4\n8000::/1 link#21 Uc utun4\n")["status"], "unknown")
         half = check("8000::/1 link#21 Uc utun4\n")
         self.assertEqual(half["status"], "unknown")
         self.assertIn("2000::/3", half["detail"])
@@ -528,7 +606,7 @@ class RoutingSurfaceTests(unittest.TestCase):
         }
         data = inspect_unix_network.collect("Darwin", reader=lambda _: None, run=lambda *args: fixtures.get(args))
         check = routing_check(data, "Darwin")
-        self.assertEqual(check["status"], "pass")
+        self.assertEqual(check["status"], "unknown")
         self.assertIn("no forwarding IPv6", check["detail"])
 
     def test_linux_mixed_ipv6_candidates_are_unknown(self):
@@ -553,7 +631,7 @@ class RoutingSurfaceTests(unittest.TestCase):
                 covered = routing_check(unix_routes(
                     tunnel, physical, split_ipv6=tunnel, platform_key="macos", tunnel_split_prefixes=prefixes,
                 ), "Darwin")
-                self.assertEqual(covered["status"], "pass")
+                self.assertEqual(covered["status"], "unknown")
                 self.assertIn("cover global unicast", covered["detail"])
         # 8000::/1 alone leaves 2000::/3 on the physical default route; a saved report
         # without the prefix list cannot show coverage either.
@@ -567,14 +645,14 @@ class RoutingSurfaceTests(unittest.TestCase):
         split_physical = routing_check(unix_routes(tunnel, tunnel, split_ipv6=physical, platform_key="macos"), "Darwin")
         self.assertEqual(split_physical["status"], "gap")
 
-    def test_single_kind_ipv6_candidates_keep_previous_results(self):
+    def test_tunnel_candidates_do_not_prove_the_path(self):
         tunnel = {"tunnel_candidate": 1}
-        self.assertEqual(routing_check(unix_routes(tunnel, tunnel))["status"], "pass")
-        self.assertEqual(routing_check(unix_routes(tunnel, {}))["status"], "pass")
+        self.assertEqual(routing_check(unix_routes(tunnel, tunnel))["status"], "unknown")
+        self.assertEqual(routing_check(unix_routes(tunnel, {}))["status"], "unknown")
         self.assertEqual(routing_check(unix_routes(tunnel, {"wired_or_wifi_candidate": 1}))["status"], "gap")
         self.assertEqual(routing_check(unix_routes({"wifi_candidate": 1}, {}))["status"], "gap")
 
-    def test_unobserved_ipv6_table_is_unknown_unless_kernel_lacks_ipv6(self):
+    def test_running_kernel_without_ipv6_still_does_not_prove_the_ipv4_path(self):
         tunnel = {"tunnel_candidate": 1}
         unreadable = routing_check(unix_routes(tunnel, {"status": "unavailable"}))
         self.assertEqual(unreadable["status"], "unknown")
@@ -584,16 +662,16 @@ class RoutingSurfaceTests(unittest.TestCase):
         no_stack = routing_check(unix_routes(
             tunnel, {"status": "unavailable", "reason": "address_family_unsupported"},
         ))
-        self.assertEqual(no_stack["status"], "pass")
+        self.assertEqual(no_stack["status"], "unknown")
         self.assertIn("no IPv6 support", no_stack["detail"])
         no_tunnel = routing_check(unix_routes({"wifi_candidate": 1}, {"status": "unavailable"}))
         self.assertEqual(no_tunnel["status"], "gap")
 
-    def test_windows_route_pass_says_tunnel_use_was_not_determined(self):
-        check = routing_check({"Routing": {"ActiveStore": "observed", "Candidates": [
+    def test_windows_ipv4_without_tunnel_information_remains_unknown(self):
+        check = routing_check({"Routing": {"ActiveStore": "observed", "Interfaces": "observed", "Candidates": [
             {"DestinationPrefix": "0.0.0.0/0", "AddressFamily": "IPv4", "InterfaceState": "Connected"},
         ]}}, "Windows")
-        self.assertEqual(check["status"], "pass")
+        self.assertEqual(check["status"], "unknown")
         self.assertIn("was not determined", check["detail"])
 
     def test_windows_routes_require_evidence_of_connection(self):
@@ -612,8 +690,8 @@ class RoutingSurfaceTests(unittest.TestCase):
         self.assertEqual(status([v4, None]), "unknown")
         self.assertEqual(status([v4, {"DestinationPrefix": "::/0"}]), "unknown")
         self.assertEqual(status([dict(v4, DestinationPrefix="192.0.2.0/24")]), "unknown")
-        self.assertEqual(status([dict(v4, InterfaceState=None), v6]), "gap")
-        self.assertEqual(status([v4, dict(v6, InterfaceState="Disconnected")]), "pass")
+        self.assertEqual(status([dict(v4, InterfaceState=None), v6]), "unknown")
+        self.assertEqual(status([v4, dict(v6, InterfaceState="Disconnected")]), "unknown")
         self.assertEqual(status([dict(v4, InterfaceState="Disconnected")]), "gap")
         self.assertEqual(status([]), "gap")
 
@@ -630,7 +708,7 @@ class EvidenceCompletenessTests(unittest.TestCase):
             data = audit_client_boundary.collect_boundary_audit(system="Linux", home=tmp, env=env)
             wrapped = boundary_report(data)
             checks = checks_by_id(wrapped)
-            self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "pass")
+            self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "unknown")
             self.assertEqual(checks["cli_content_logging"]["status"], "gap")
             self.assertIn("助手回复", checks["cli_content_logging"]["detail"])
             self.assertIn("另有配置未能确认", checks["cli_content_logging"]["detail"])
@@ -648,11 +726,18 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertEqual(status(None), "unknown")
         self.assertEqual(status({"flags": {}, "projectReadIncomplete": False}), "unknown")
         self.assertEqual(status({"flags": flags, "projectReadIncomplete": True}), "unknown")
-        self.assertEqual(status({"flags": flags, "projectReadIncomplete": False}), "pass")
+        self.assertEqual(status({"flags": flags, "projectReadIncomplete": False}), "unknown")
         for invalid in (0, 1, "false", None, []):
             with self.subTest(invalid=invalid):
                 partial = dict(flags, OTEL_LOG_RAW_API_BODIES=invalid)
                 self.assertEqual(status({"flags": partial, "projectReadIncomplete": False}), "unknown")
+
+    def test_full_static_cli_settings_still_cannot_prove_effective_logging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = audit_client_boundary.collect_boundary_audit(system="Linux", home=tmp, env={})
+            item = checks_by_id(boundary_report(data))["cli_content_logging"]
+            self.assertEqual(item["status"], "unknown")
+            self.assertIn("未见开启", item["detail"])
 
     def test_cli_content_html_separates_project_settings_and_desktop(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -674,18 +759,26 @@ class EvidenceCompletenessTests(unittest.TestCase):
     def _dns(self, rows):
         report = {
             "platform": "Windows",
-            "network": {"status": "collected", "data": {"Dns": {"AdapterResolvers": "observed", "Interfaces": rows}}},
+            "network": {"status": "collected", "data": {"Dns": {
+                "AdapterResolvers": "observed", "SystemRegistrations": "observed", "Interfaces": rows,
+            }}},
         }
         return checks_by_id(report)["system_dns_observations"]
 
-    def test_windows_dns_passes_only_when_every_adapter_row_is_strict(self):
-        strict = {"ResolverCount": 2, "AutoUpgradeCount": 2, "AutoUpgradeWithFallback": 0}
-        empty = {"ResolverCount": 0, "AutoUpgradeCount": 0, "AutoUpgradeWithFallback": 0}
-        self.assertEqual(self._dns([strict, empty])["status"], "pass")
+    def test_windows_dns_strict_registration_still_requires_transport_evidence(self):
+        strict = {"InterfaceIndex": 1, "AddressFamily": "IPv4", "ResolverCount": 2,
+                  "RegisteredDohCount": 2, "AutoUpgradeCount": 2, "AutoUpgradeWithFallback": 0}
+        empty = {"InterfaceIndex": 1, "AddressFamily": "IPv6", "ResolverCount": 0,
+                 "RegisteredDohCount": 0, "AutoUpgradeCount": 0, "AutoUpgradeWithFallback": 0}
+        self.assertEqual(self._dns([strict, empty])["status"], "unknown")
+        self.assertIn("without UDP fallback", self._dns([strict, empty])["detail"])
+        self.assertEqual(self._dns([strict, empty])["evidenceTier"], "static_config")
         cases = {
-            "another adapter is plain": [strict, {"ResolverCount": 1, "AutoUpgradeCount": 0, "AutoUpgradeWithFallback": 0}],
-            "one resolver not upgraded": [{"ResolverCount": 2, "AutoUpgradeCount": 1, "AutoUpgradeWithFallback": 0}],
-            "fallback allowed": [{"ResolverCount": 1, "AutoUpgradeCount": 1, "AutoUpgradeWithFallback": 1}],
+            "another adapter is plain": [strict, dict(empty, ResolverCount=1)],
+            "one resolver not upgraded": [dict(strict, AutoUpgradeCount=1)],
+            "fallback allowed": [dict(strict, AutoUpgradeWithFallback=1)],
+            "duplicate rows": [strict, strict],
+            "conflicting empty row": [strict, dict(empty, RegisteredDohCount=1)],
             "resolver count missing": [{"AutoUpgradeCount": 1, "AutoUpgradeWithFallback": 0}],
             "registrations not observed": [{"ResolverCount": 1, "AutoUpgradeCount": None, "AutoUpgradeWithFallback": None}],
             "no adapter rows": [empty],
@@ -697,7 +790,7 @@ class EvidenceCompletenessTests(unittest.TestCase):
 
     def test_windows_dns_names_the_rows_that_kept_it_from_passing(self):
         rows = [
-            {"InterfaceIndex": 40, "AddressFamily": "IPv4", "ResolverCount": 2, "AutoUpgradeCount": 2,
+            {"InterfaceIndex": 40, "AddressFamily": "IPv4", "ResolverCount": 2, "RegisteredDohCount": 2, "AutoUpgradeCount": 2,
              "AutoUpgradeWithFallback": 0},
             {"InterfaceIndex": 40, "AddressFamily": "IPv6", "ResolverCount": 3, "AutoUpgradeCount": 0,
              "AutoUpgradeWithFallback": 0},
@@ -715,8 +808,15 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertIn("IPv4 #7 and 2 more", self._dns(many)["detail"])
 
     def test_windows_dns_requires_explicit_zero_for_fallback_and_empty_rows(self):
-        row = {"ResolverCount": 1, "AutoUpgradeCount": 1}
+        row = {"InterfaceIndex": 11, "AddressFamily": "IPv4", "ResolverCount": 1,
+               "RegisteredDohCount": 1, "AutoUpgradeCount": 1}
         strict = dict(row, AutoUpgradeWithFallback=0)
+        self.assertEqual(self._dns([strict])["status"], "unknown")
+        self.assertIn("register OS-level", self._dns([strict])["detail"])
+        for key in strict:
+            with self.subTest(missing=key):
+                self.assertEqual(self._dns([{k: v for k, v in strict.items() if k != key}])["status"], "unknown")
+                self.assertNotIn("register OS-level", self._dns([{k: v for k, v in strict.items() if k != key}])["detail"])
         self.assertEqual(self._dns([row])["status"], "unknown")
         for invalid in (None, False, 0.0, -1, "0"):
             with self.subTest(invalid=invalid):
@@ -726,6 +826,8 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertEqual(self._dns([dict(strict, RegisteredDohCount=0)])["status"], "unknown")
         dns = {"AdapterResolvers": "observed", "SystemRegistrations": "unavailable", "Interfaces": [strict]}
         report = {"platform": "Windows", "network": {"status": "collected", "data": {"Dns": dns}}}
+        self.assertEqual(checks_by_id(report)["system_dns_observations"]["status"], "unknown")
+        del dns["SystemRegistrations"]
         self.assertEqual(checks_by_id(report)["system_dns_observations"]["status"], "unknown")
 
     def _mcp(self, **bridges):
@@ -740,10 +842,12 @@ class EvidenceCompletenessTests(unittest.TestCase):
         partial = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=2, claudeCliMcpUnreadableConfigCount=1)
         self.assertEqual(partial["status"], "gap")
         self.assertIn("may be incomplete", partial["detail"])
-        clean = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=0, claudeCliMcpUnreadableConfigCount=0)
+        clean = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=0,
+                          claudeDesktopMcpUnreadableConfigCount=0, claudeCliMcpUnreadableConfigCount=0)
         self.assertEqual(clean["status"], "pass")
         self.assertIn("--project-dir", clean["detail"])
-        inspected = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=0, projectMcpConfigInspected=True)
+        inspected = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=0, projectMcpConfigInspected=True,
+                              claudeDesktopMcpUnreadableConfigCount=0, claudeCliMcpUnreadableConfigCount=0)
         self.assertEqual(inspected["status"], "pass")
         self.assertNotIn("--project-dir", inspected["detail"])
 
@@ -796,14 +900,14 @@ class EvidenceCompletenessTests(unittest.TestCase):
         for state in ("too_large", "invalid_json", "unreadable"):
             with self.subTest(state):
                 self.assertEqual(self._switches(state, False)[0]["status"], "unknown")
-        self.assertEqual(self._switches("read", False)[0]["status"], "gap")
-        self.assertEqual(self._switches("absent", False)[0]["status"], "gap")
-        # A saved report from before the read state was recorded keeps its old result.
-        self.assertEqual(self._switches(None, False)[0]["status"], "gap")
-        self.assertEqual(self._switches(None, True)[0]["status"], "pass")
+        self.assertEqual(self._switches("read", False)[0]["status"], "unknown")
+        self.assertEqual(self._switches("absent", False)[0]["status"], "unknown")
+        # Legacy flags alone do not establish the effective configuration.
+        self.assertEqual(self._switches(None, False)[0]["status"], "unknown")
+        self.assertEqual(self._switches(None, True)[0]["status"], "unknown")
         # Values in an unread settings.json could still change a switch set in the environment.
         self.assertEqual(self._switches("not_regular_file", True)[0]["status"], "unknown")
-        self.assertEqual(self._switches("read", True)[0]["status"], "pass")
+        self.assertEqual(self._switches("read", True)[0]["status"], "unknown")
 
     def test_undetermined_switches_are_unknown_instead_of_pass_or_gap(self):
         for enabled in (True, False):
@@ -811,8 +915,8 @@ class EvidenceCompletenessTests(unittest.TestCase):
                 check, data = self._switches("read", enabled, undetermined=["DISABLE_TELEMETRY"])
                 self.assertEqual(check["status"], "unknown")
                 self.assertIn("could not be determined for: DISABLE_TELEMETRY", check["detail"])
-        self.assertIn("DISABLE_TELEMETRY: 未确定", render_html_report(boundary_report(data)))
-        self.assertEqual(self._switches("read", True, undetermined=[])[0]["status"], "pass")
+        self.assertIn("DISABLE_TELEMETRY: 待核实", render_html_report(boundary_report(data)))
+        self.assertEqual(self._switches("read", True, undetermined=[])[0]["status"], "unknown")
         unread, _ = self._switches("not_regular_file", False, undetermined=["DISABLE_TELEMETRY"])
         self.assertEqual(unread["status"], "unknown")
         self.assertIn("could not be read", unread["detail"])
@@ -826,15 +930,15 @@ class EvidenceCompletenessTests(unittest.TestCase):
             env = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "0"}
             report = audit_client_boundary.collect_boundary_audit(system="Linux", home=root, env=env)
             key = "cli_anti_telemetry_switches"
-            self.assertEqual(checks_by_id(boundary_report(report))[key]["status"], "pass")
+            self.assertEqual(checks_by_id(boundary_report(report))[key]["status"], "unknown")
             self.assertFalse(report["cliPrivacyControls"]["skipWebFetchPreflight"])
             (project / ".claude" / "settings.json").write_text("invalid", encoding="utf-8")
             report = audit_client_boundary.collect_boundary_audit(system="Linux", home=root, env=env, project_dir=project)
             wrapped = boundary_report(report)
             self.assertEqual(checks_by_id(wrapped)[key]["status"], "unknown")
             html = render_html_report(wrapped)
-            self.assertIn("DISABLE_TELEMETRY: 未确定", html)
-            self.assertIn("跳过 WebFetch 域名安全预检（可选）：未确定", html)
+            self.assertIn("DISABLE_TELEMETRY: 待核实", html)
+            self.assertIn("跳过 WebFetch 域名安全预检（可选）：待核实", html)
             self.assertNotIn("are not both enabled", html)
 
     def test_project_settings_do_not_establish_a_host_installation(self):
@@ -876,7 +980,7 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertEqual(skipped["status"], "unknown")
         self.assertIn("--config-dir", skipped["detail"])
         self.assertEqual(inventory(files=3, bytes=10, unsafe_or_unavailable=0)["status"], "pass")
-        self.assertEqual(inventory(files=3, bytes=10)["status"], "pass")
+        self.assertEqual(inventory(files=3, bytes=10)["status"], "unknown")
 
     def test_html_scope_note_names_timezone_and_locale(self):
         rendered = render_html_report({"platform": "Linux"})

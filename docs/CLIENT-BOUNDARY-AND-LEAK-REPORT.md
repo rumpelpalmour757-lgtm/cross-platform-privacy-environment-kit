@@ -25,7 +25,15 @@
 
 体检单把本机观测、静态配置、外部未知项分开记录。`pass` 只表示当前检查条件满足，`gap` 提醒复核，`unknown` 表示证据不足。
 
-### 1.3 使用范围
+### 1.3 当前工具的检查范围
+
+个人报告会保留详细观测。对外分享请点「一键脱敏分享」或用 `--share-out`。导入旧 JSON 后，两种报告都会标明历史复核。工具只根据保存的观察重新判断，只有结论、没有依据的旧记录会标成“待核实”。
+
+自用报告另列用户配置目录下 `telemetry` 第一层的普通文件总数和字节数。工具不读取文件内容，无法从数量判断事件类型或是否已传输。空目录、找不到目录和读取失败会分别显示。统计不会进入分享版，也不会把这批文件加入备份。
+
+默认检查不联网。选择 `--live` 后，DNS 解析与 IPv6 连通性分别记录。换网演练只比较切换前后的连接结果。断网演练要求有正常连接、手动断开后两轮明确拒绝和恢复连接的对照。单次超时不能确认保护生效。新增检查没有复测下文旧客户端的行为，操作步骤和测试站点见[工具包说明](../README.md)。
+
+### 1.4 使用范围
 
 仅检查自己的设备、账号及有权使用的网络。请按服务商的[支持地区](https://www.anthropic.com/legal/supported-regions)与使用条款使用产品。网络检查不能判断服务资格，也不能解释账号处理原因。
 
@@ -105,11 +113,12 @@
 | 网页自检通过能说明原生应用的连接情况吗？ | 浏览器只覆盖本次网页测试，其他程序需分别观察。 |
 | 桌面日志中的 `WebGL blocklisted` 和 `no_tpm` 能说明什么？ | 它们提示当时的图形或 TPM 功能受限。记录时间和对应的客户端，再核查具体故障。 |
 
-### 4.1 三个易被忽略的工程盲区（`v0.4.1` 增补）
+### 4.1 从体检到实际使用还差哪些记录
 
-1. **网络检查的观察范围**限于当时测过的出口、DNS 和断线行为。图形能否正常显示、剪贴板桥接能否读取宿主机内容，都需要对应功能自己的测试。
-2. **本地 MCP 与宿主机工具桥的隐蔽跨界**：凡是运行在宿主机上的 MCP Server 或本地工具桥（例如读取宿主机时钟、剪贴板或本地文件目录的桥接服务），其执行语境都是宿主机本身；若未先盘点就接入隔离会话，会绕过网络隔离把宿主机时区或本机信息带入上下文。自 `v0.4.1` 起，`audit_client_boundary.py` 与 `environment_report.py` 会只读统计本地 Desktop/CLI 的 MCP 配置数量（不输出名称与命令）并在三态摘要中显式提醒复核。
-3. **出口 IP 历史信誉属于离线脚本的永久盲区（`unknown`）**：本地工具能核对路由规则与防漏状态，但不会也无法替用户核验外部商业代理库、住宅代理标记或共享出口的历史滥用记录；统一体检单固定将 `exit_ip_reputation` 标为 `unknown`，避免把“本地全绿”误当作“出口无风险”。
+- 浏览器能正常访问，只说明该次浏览器操作成功。其他应用、网络切换和设备功能需分别检查。
+- 本地 MCP 桥接工具可能把宿主机文件或时间带进会话。体检只统计配置数量，不输出工具命令，是否调用需要另查。
+- 体检不查询外部出口信誉数据库。`exit_ip_reputation` 始终显示“待核实”。
+- Windows 单次连接失败或超时，无法确定是防火墙拒绝、目标不可用还是链路故障。新版 `Test-ProxyState.ps1` 在预期断开的阶段会把这类结果标为 `inconclusive`，退出码为 2。详情见[断线演练说明](../WINDOWS-KILL-SWITCH.md)。
 
 ---
 
@@ -129,14 +138,14 @@
 
 ## 五、既有工具的用途和使用限制
 
-| 实测识别的风险点 | 工具包对应脚本 / 配置 | 必须提前了解的副作用与取舍 |
+| 要核对的问题 | 工具包对应脚本 / 配置 | 必须提前了解的副作用与取舍 |
 | :--- | :--- | :--- |
-| 外围域名出口分裂 & IPv6 502 | `build_routing.py`、`routing-claude-ecosystem.json`、`routing-claude-global.json`、`claude-doh-domains.txt` | **外溢与 HTTP/3 取舍**：分流模式下把 `cdnjs`、`jsdelivr`、`sentry.io`、`stripe.com`、`segment.com`、`recaptcha.net` 等公共域名置顶走代理，会让用到它们的其他网站资源也走代理；此外**分流预设与全局预设均在顶部屏蔽所有经过代理客户端的 `udp/443`（HTTP/3）**，应用能否回退至 TCP/443 需要另测。 |
+| 不同目标的路由与 IPv6 连通性 | `build_routing.py`、`routing-claude-ecosystem.json`、`routing-claude-global.json`、`claude-doh-domains.txt` | **外溢与 HTTP/3 取舍**：分流模式下把 `cdnjs`、`jsdelivr`、`sentry.io`、`stripe.com`、`segment.com`、`recaptcha.net` 等公共域名置顶走代理，会让用到它们的其他网站资源也走代理；此外**分流预设与全局预设均在顶部屏蔽所有经过代理客户端的 `udp/443`（HTTP/3）**，应用能否回退至 TCP/443 需要另测。 |
 | 断开隧道后连接是否仍可用、出站规则是否生效 | `Manage-WindowsKillSwitch.ps1`、`build_kill_switch.py`（显式物理网卡 Block 优先级高于 Allow；IPv6 拆分为 `::/1` + `8000::/1` 兼容 Win11；支持 `Suspend`/`Resume`） | **仅支持固定 IPv4 上游 & DHCP 例外必需**：节点换 IP 或共用 CDN 会把代理自身挡掉；网卡启用 DHCP 时必须指定 `-DhcpServer`；卸载时若同组或同前缀仍有外来/被改写规则，返回 `removed-other-rules-remain`（退出码 2）提示人工清理；新增网卡或换上游须先 `Remove` 再 `Install`。 |
 | 分流模式下程序直查路由器 53 端口旁路 DNS | `Manage-WindowsLanDnsGuard.ps1`、`build_lan_dns_guard.py`（支持 `Suspend`/`Resume`、`-StartSuspended`、`-RequireActiveTunnel`） | **离线解析影响**：单独静态安装后一旦关闭代理或 TUN，系统 DNS 指向家用路由器或公司 `10.x` 内网 DNS 的网络会全部解析失败；请配合 `Watch-WindowsTunnelGuard.ps1` 或在停代理前运行 `-Action Suspend` / `-Action Remove`。 |
 | 任意 Wi-Fi 切换自锁、Captive Portal 死锁与 `WLAN AutoConfig 4003` 重置 | `Watch-WindowsTunnelGuard.ps1`、`Inspect-WindowsFirewall.ps1`（`WLAN 4003` 与 `NcsiActiveProbing` 只读诊断） | **守护退避与探测端点说明**：切换网络或唤醒时应分别确认守护状态和实际连通性，尚未在真实切换场景验证；启用 `-PortalPreset global\|cn` 时会向对应公共 204 端点发起不含凭据的轻量 HTTP 探测；请勿通过设置 `EnableActiveProbing=0` 来躲避 4003。 |
 | 宿主机时区/语言、CLI 防外联漏配与防火墙审计 | `audit_client_boundary.py`、`Inspect-WindowsFirewall.ps1`、`Inspect-WindowsProxy.ps1` | 默认全部只读并自动脱敏个人路径与网卡名；仅反映检查时刻的本机状态，不能替代受控断线演练。 |
-| 体检结果盲区隐匿 & 本地 MCP 跨界 | `environment_report.py`（合并 `audit_client_boundary.py` + 三态摘要 + `--html-out` 离线可打印报告） | 离线报告将外部出口信誉、运行态 GPU/TPM 与平台政策固定标为 `unknown`，**不代表自动通过**；MCP 盘点输出数量，不输出命令和密钥，需人工核对具体桥接用途；体检单不含用户名路径，但带着宿主机时区、UTC 偏移和区域语言。 |
+| 报告范围与本地 MCP 权限 | `environment_report.py`（合并 `audit_client_boundary.py` + 三态摘要 + `--html-out` 离线可打印报告） | 离线报告将外部出口信誉、运行态 GPU/TPM 与平台政策固定标为 `unknown`，**不代表自动通过**；MCP 盘点输出数量，不输出命令和密钥，需人工核对具体桥接用途；体检单不含用户名路径，但带着宿主机时区、UTC 偏移和区域语言。 |
 | Android 规则拼写错漏、后台杀进程与原生边界 | `mobile/android-v2rayng-claude-routing.json`、`mobile/validate_android_v2rayng.py`、`mobile/README.md` | 静态校验脚本不包含 Xray 核心，只做规则结构检查，不逐条比对 13 条规则，改过的文件也可能通过；导入后务必重启 VPN 服务并在真机核对「始终开启 VPN」与电池白名单。 |
 | 客户端配置与本地数据损坏、误删或明文密钥外泄 | `config_snapshot.py`、`claude_local_data.py` | 两者生成的快照均为未加密明文，拒绝网络盘、符号链接与 Windows `OneDrive` 环境变量下的同步目录，Windows 自动设置私有 NTFS ACL。明文密钥检查只有 `claude_local_data.py` 有（仅查配置文件，不扫会话记录；可用 `--exclude-sessions` 排除 `projects/` 与 `history.jsonl` 对话历史）；`config_snapshot.py` 含明文订阅和口令。仍应保存在启用了磁盘加密的本机私人目录中。 |
 

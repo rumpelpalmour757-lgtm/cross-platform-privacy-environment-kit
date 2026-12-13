@@ -47,31 +47,44 @@
 
 本页顶部的下载按钮对应 `v0.4.5` 发布包。这一版修复了守护带 `-ManageKillSwitch` 时自己放开断网开关、退出后不恢复、暂停标记损坏时无限期暂停，以及 `Remove`/`Suspend` 被脚本目录检查挡住的问题（在 Windows Server 2025 云主机上实跑过；Windows 10/11 客户端版、Wi-Fi 切换、睡眠唤醒、真实认证页和隧道在时的行为没有验证，清单见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md)）。包内另有 `v0.4.4` 的任意 Wi-Fi / 认证页自适应守护 [Watch-WindowsTunnelGuard.ps1](Watch-WindowsTunnelGuard.ps1)、Windows 断网开关与 LAN DNS Guard 的 `-Action Suspend`/`Resume`（含 `-RequireActiveTunnel`、`-StartSuspended` 及日志目录失败时的强制解锁修复）、`Inspect-WindowsFirewall.ps1` 的脱隧道 53 端口自锁 / NCSI / `WLAN AutoConfig 4003` 诊断，以及 `v0.4.3` 的 Windows 11 IPv6 拆分与 OneDrive 备份拦截修复，详见 [CHANGELOG.md](CHANGELOG.md)。初次使用建议先只跑只读体检 `environment_report.py`；Windows 防火墙脚本未做代码签名，动手前请先通读源码、每一步先 `-Action Preview`（或 `-Action Evaluate`）、事先存好手工撤销命令，不要在公司管控电脑上尝试。
 
-下载并解压发布包，在包含 `environment_report.py` 的目录打开终端。电脑体检使用 Python 3.10 或更高版本，运行时会在当前目录写入 `env-health.html`。
+### 生成体检单和分享版（当前分支）
+
+下列新选项尚未打进 `v0.4.5` 发布包。请完整解压本分支的源码，在 `environment_report.py` 所在目录打开终端，用 Python 3.10 或更高版本运行。也可先打开 [docs/index.html](docs/index.html)，在「五端检查与报告」中选择系统和检查方式，复制对应命令。
 
 **Windows · PowerShell**
 
 ```powershell
-py -3 .\environment_report.py --html-out .\env-health.html
+py -3 .\environment_report.py --html-out env-health.html --share-out privacy-summary.html --quiet
 ```
 
 **macOS / Linux · 终端**
 
 ```bash
-python3 environment_report.py --html-out ./env-health.html
+python3 environment_report.py --html-out env-health.html --share-out privacy-summary.html --quiet
 ```
 
-用浏览器打开体检单，查看哪些项目已有证据、哪些存在缺口。标为 `unknown` 的项目表示工具未取得足够证据。分享报告前，请检查其中的时区、UTC 偏移和区域语言。
+默认离线。`env-health.html` 是个人体检单，含时间、时区、区域语言、详细状态和嵌入的原始 JSON。要分享，点「一键脱敏分享 · 只导出检查结论」，或直接发送 `privacy-summary.html`。两个入口用同一份固定清单生成独立网页，只列 15 个检查名称、三种状态和合计数，不含原始字段、账户、备注、网络标识、时间或设备资料。请勿把打印的完整体检单当成分享版。
 
-**这次源码更新（尚未打进上方的发布包）**：Windows 体检只把明确显示 `Connected` 的网卡算作已连接。网卡状态缺失、无法判断默认路由时，体检单显示“未知”。如果系统没有明确记录加密 DNS（DoH）是否允许退回普通 DNS，也不能判为通过。报告会在相关项目下给出只读排查命令。体检只检查配置，无法证明流量实际走了哪条路。
+只想生成结论时，保留 `--share-out privacy-summary.html` 即可。此选项也会关闭终端的原始 JSON 输出。要离线复核旧记录，可用 `python3 environment_report.py --from-json env-health.json --share-out privacy-summary.html`。Windows 上将 `python3` 换成 `py -3`。导入后，自用版和分享版都会标明“历史记录复核”。原始时间、版本和导入的附加字段只留在自用报告里。只有旧结论、缺少原始证据的项目会标为“待核实”。输入、个人报告和分享版应使用不同路径。
 
-如果你保存过完整的 JSON 体检单，可以离线按新规则复核。导入前先检查文件内容，生成的网页也会包含导入的 JSON。个人体检单可能含有时区、区域语言等本机信息，公开分享时只摘录需要的结论。下面的命令只读取旧文件，另存一份网页，不采集当前电脑的信息。
+**本机遥测目录**　体检会单独统计用户配置目录下 `telemetry` 第一层的普通文件数和字节数。不会读正文或输出文件名。空目录、目录缺失与读不到会分开显示。遇到链接、子目录、条目超过 4,096 个或不支持的存储位置时，不给出部分数量。统计仅供自查，不计入工作文件总数，不改变备份范围，也不会进入分享版。文件大小不能用来判断上传量。
 
-```powershell
-py -3 .\environment_report.py --from-json .\env-health.json --html-out .\env-health-rechecked.html --quiet
-```
+### 选择联网实测或手动演练
 
-当文件包含网络、客户端边界和本地数据三部分原始记录时，工具会重新计算摘要。只剩摘要的文件保留原结果。旧版采集时已经丢失的细节无法补回，想知道当前状态请重新运行上面的体检命令。
+以下选项加在脚本名后面。只有明确选择时才发起测试。系统解析 `example.com`，每个可用地址族最多选一个公网地址，用 TCP 443 建立 TLS 连接并验证证书。不会发送 HTTP 请求、账号或浏览记录。解析器和测试站点可能分别看到域名与来源 IP。测试使用当前进程的系统网络路径，不加载浏览器代理配置。
+
+| 选项 | 实际检查 | 判定范围 |
+| --- | --- | --- |
+| `--live` | 查询系统域名解析，分别尝试 IPv4 和 IPv6 连接 | 解析可能命中缓存。IPv6 可达只说明本次连接成功。无法证明 DNS 加密、应用流量路径或不存在泄漏 |
+| `--drill wifi` | 按提示手动切换两个不同名称的 Wi-Fi，切换前后分别解析和测试 | 两次关联均稳定、网络确实变化且原可用的地址族恢复连通才通过。无法辨认网络、同名漫游或缺少对照时待核实。未连续监控切网瞬间 |
+| `--drill disconnect` | 隧道连接时记录基线。手动断开隧道后，对相同地址测试两轮，再恢复隧道复测 | 只在识别到隧道状态变化、两种地址族前后均成功、断开时两轮均被本机明确拒绝时通过。仍可完成测试连接则提示缺口。仅有超时、断网、单栈或无法确认隧道状态时待核实 |
+| `--drill both` | 先换网再演练断开 | 每项单独取基线。所有演练均包含 `--live`，需要交互式终端 |
+
+**开始演练前**，暂停敏感业务，确保可以在本机恢复连接。请勿通过远程会话断开隧道。若保护失效，测试连接也可能直接出网。工具不会修改防火墙、主动断线或自动切换网络。按回车确认当前步骤，输入 `q` 可跳过。无论是否中止，均请在恢复业务前确认隧道已重新连接。
+
+Wi-Fi 只在本次进程内比较网络名称，不扫描周边网络，不把名称、地址或比较标识写入实测记录。隧道通过本机接口状态识别，多个隧道或未识别的驱动可能影响判断。实测不代表所有程序、目标或所有时间段。
+
+**“待核实”是什么意思？** 工具分别列出配置记录和联网实测。配置来源不完整、项目设置是否生效不明、计数矛盾或未做演练时，相关项目显示“待核实”。例如，写入退出遥测的开关，无法证明客户端运行时采用了它。历史记录中单独的断网保护标记也不能证明保护生效。
 
 ### 五端隐私复核（2026-12-13，源码版）
 
@@ -104,11 +117,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Inspect-WindowsFirewal
 py -3 .\audit_client_boundary.py
 ```
 
-`environment_report.py` 会调用 `audit_client_boundary.py`，在可离线阅读和打印的 HTML 体检单中标出「已通过」「存在缺口」「未知」。报告会遮盖个人用户名、自定义网卡名和本地 MCP 命令。除了内容日志，还会核对 5 个后台请求开关和本地 MCP 桥接数量。加 `--project-dir <项目目录>` 时也检查项目里的 `.mcp.json`、`.claude/settings.json` 和 `.claude/settings.local.json`。读取失败时标为未知。离线体检无法确认运行中的 CLI 是否信任该项目，或管理员策略是否生效。
+`environment_report.py` 会调用 `audit_client_boundary.py`，在可离线阅读和打印的 HTML 体检单中标出「已通过」「存在缺口」「待核实」。报告会遮盖个人用户名、自定义网卡名和本地 MCP 命令。除了内容日志，还会核对 5 个后台请求开关和本地 MCP 桥接数量。加 `--project-dir <项目目录>` 时也检查项目里的 `.mcp.json`、`.claude/settings.json` 和 `.claude/settings.local.json`。读取失败时标为未知。离线体检无法确认运行中的 CLI 是否信任该项目，或管理员策略是否生效。
 
 桌面端的体检结果只反映本机是否留下了客户端相关文件。要看 Windows 已启用的出站放行规则，运行 [Inspect-WindowsFirewall.ps1](Inspect-WindowsFirewall.ps1)。`MsixClaudeOutboundAllowCount` 用规则名和分组提供线索。`OutboundAllowProgramChecks` 按程序文件名分别统计 `ClaudeExe` 和 `CoworkSvcExe`。如果结果为空，或 `Unavailable` 大于零，就有规则没读全。匹配文件名无法证明安装来源和实际流量。
 
-Windows 的系统 DNS 只有在所有列出解析器的网卡记录都严格启用系统 DoH 自动升级时才算通过。检查范围包括 TUN、虚拟网卡、未连接的网卡和 IPv6 占位解析器。无法确认时会标为 `unknown`，并按「地址族 #接口编号」列出待核对项，可用 `Get-DnsClientServerAddress` 对照。
+即使 Windows 所有网卡都登记了加密 DNS 自动升级，实际是否加密仍标为「待核实」。工具会检查隧道网卡、虚拟网卡、未连接的网卡和 IPv6 占位解析器，按「地址族 #接口编号」列出登记不完整的项目，可用 `Get-DnsClientServerAddress` 对照。只有路由表时也无法确认流量实际经过哪条链路。Windows 上出现 IPv6 默认路由，单凭这一点无法判定泄漏。
 
 > **远程控制要单独确认。** 只设置 `DISABLE_TELEMETRY` 或 `DO_NOT_TRACK` 后，远程控制仍可能可用，取决于客户端版本和组织的受信任设备要求。`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 还会影响自动更新等功能。请按[官方说明](https://code.claude.com/docs/en/remote-control)核对，账号的模型训练偏好另见 [PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)。
 
@@ -180,6 +193,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-ProxyState.ps1 -S
 ```
 
 它只向一个网址发一次 HTTPS `HEAD` 请求，看连没连上，不报告出口 IP；默认探测地址是 `https://example.com/`，会真的向这个站点发请求，可以用 `-ProbeUrl` 换成自己的站点。未检测到活动 TUN 隧道路由时，`-Stage normal` 会默认拒绝发包，防止误用真实 IP 直连测试站点；TUN 只接管 IPv4 时请加 `-AddressFamily ipv4`。`tun-down`、`client-down` 等断线阶段怎么做、结果怎么读，见 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 的「断线演练」一节。
+
+新版脚本在预期断开时遇到连接失败或超时，且未观察到 TCP 连接，会返回 `inconclusive`（待核实），退出码从 0 改为 2。自动化脚本请同时读取 `Verdict`。观察到意外连通也会返回 2。
 
 </details>
 

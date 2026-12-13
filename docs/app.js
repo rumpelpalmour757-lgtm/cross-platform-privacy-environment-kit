@@ -333,6 +333,16 @@
     };
   }
 
+  // Fixed choices only. The workbench never runs commands or sends probes.
+  function buildReportCommand(system, mode) {
+    const python = system === "unix" ? "python3" : "py -3";
+    let probe = "";
+    if (mode === "live") probe = " --live";
+    if (["wifi", "disconnect", "both"].includes(mode)) probe = " --drill " + mode;
+    return python + " environment_report.py" + probe
+      + " --html-out env-health.html --share-out privacy-summary.html --quiet";
+  }
+
   /* ==================== 内容数据 ==================== */
   const PLATFORMS = [
     {
@@ -342,8 +352,8 @@
       summary: "提供只读代理/防火墙/WLAN 4003 体检、客户端边界审计、路由生成与校验、任意 Wi-Fi 自适应防护守护、物理网卡防 DNS 旁路与断网开关（支持挂起/恢复防自锁）及私有 ACL 本地快照备份。",
       files: ["environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "build_routing.py", "Manage-WindowsLanDnsGuard.ps1", "Manage-WindowsKillSwitch.ps1", "Watch-WindowsTunnelGuard.ps1"],
       commands: [
-        "# 1. 一键导出三态体检单与可打印 HTML（含边界与 MCP 盘点）",
-        "py -3 .\\environment_report.py --html-out .\\env-health.html",
+        "# 1. 离线体检。保留完整记录，只分享 privacy-summary.html",
+        buildReportCommand("windows", "offline"),
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Inspect-WindowsFirewall.ps1",
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Watch-WindowsTunnelGuard.ps1 -Action Evaluate",
         "",
@@ -361,8 +371,8 @@
       summary: "支持跨平台网络与客户端边界只读诊断、路由模板生成校验，以及 Claude Code 本地状态备份与恢复校验。",
       files: ["inspect_unix_network.py", "environment_report.py", "audit_client_boundary.py", "claude_local_data.py", "build_routing.py"],
       commands: [
-        "# 1. 一键导出三态体检单与可打印 HTML（含边界与 MCP 盘点）",
-        "python3 environment_report.py --html-out ./env-health.html",
+        "# 1. 离线体检。保留完整记录，只分享 privacy-summary.html",
+        buildReportCommand("unix", "offline"),
         "python3 build_routing.py audit-domains",
         "",
         "# 2. 盘点并备份 Claude 本地数据（备份前检查 settings / .mcp.json 里的明文密钥）",
@@ -428,7 +438,7 @@
       title: "只读体检与客户端边界识别",
       scripts: ["environment_report.py", "audit_client_boundary.py", "Inspect-WindowsProxy.ps1", "Inspect-WindowsFirewall.ps1", "inspect_unix_network.py"],
       solves: "体检单列出路由与 DNS、防火墙、桌面端文件痕迹、CLI 隐私设置、7 项内容日志选项和本地 MCP 桥接数量。Windows 程序出站规则另看 Inspect-WindowsFirewall.ps1。仅凭文件名无法确认程序来源。",
-      tradeoff: "所有输出自动脱敏个人路径、网卡名与 MCP 命令；出口 IP 历史信誉、运行态 GPU/TPM 与平台政策显式标为 unknown，不能替代受控断线演练。"
+      tradeoff: "个人体检单保留时区、区域语言和观测数据。对外只发结论版 privacy-summary.html。联网演练需要另选模式，无法核实的项目会标为待核实。"
     },
     {
       num: 2,
@@ -502,7 +512,7 @@
     { id: "win-dns-guard", cat: "Windows 网络与防火墙", priority: "高", title: "分流模式下已核对物理网卡路由器 53 端口防旁路与防自锁", desc: "运行 Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters 与 Watch-WindowsTunnelGuard.ps1 -Action Evaluate；无 TUN 或连接酒店认证页 Wi-Fi 时使用 -Action Suspend 或 Watch 自适应挂起。" },
     { id: "win-any-wifi-dns", cat: "Windows 网络与防火墙", priority: "高", title: "切 Wi-Fi 与认证页保留 NCSI 探测、直连改用 IP-DoH 并关闭并发 DNS 风暴", desc: "确认 Inspect-WindowsFirewall.ps1 的 CaptivePortalDetectionLikelyEnabled 为 true 且无频繁 WLAN AutoConfig 4003 重置；客户端直连 DNS 可改用 TCP/443 IP 直连 DoH（如 223.5.5.5 / 1.12.12.12）+ UDP 兜底，启用 ServeStale 并关闭 ParallelQuery 并发双发。" },
     { id: "win-killswitch-dhcp", cat: "Windows 网络与防火墙", priority: "高", title: "启用断网开关且使用 DHCP 时已填写 -DhcpServer", desc: "防止 DHCP 续租被阻断导致租约到期突然断网（v0.3.8 起 Install 会自动拦截漏填）。" },
-    { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已复核防火墙放行项与 MSIX 自动放行规则", desc: "用 Inspect-WindowsFirewall.ps1 核对 OutboundAllowProgramChecks 和规则适用范围。读不到应用筛选器时先保留未知。" },
+    { id: "win-fw-msix", cat: "Windows 网络与防火墙", priority: "高", title: "已核对 MSIX 安装声明与本机出站规则", desc: "用 Inspect-WindowsFirewall.ps1 查看 OutboundAllowProgramChecks 和规则适用范围。读取不全时标为待核实。规则匹配不能证明程序已联网。" },
     { id: "win-ipv6-idle", cat: "Windows 网络与防火墙", priority: "中", title: "已检查所有物理网卡（含断开的以太网）的 IPv6 绑定", desc: "避免日后插上有线网线或连接新热点时经物理网卡走原生 IPv6 绕行。" },
     { id: "cli-content-audit", cat: "浏览器与客户端边界", priority: "高", title: "已核对终端的内容日志设置", desc: "查看 cliContentLogging，核对用户输入、助手回复、工具输出和原始请求的记录范围。项目声明和用户设置分开看。" },
     { id: "desktop-consent", cat: "浏览器与客户端边界", priority: "中", title: "已核对 macOS 桌面端授权与启动方式", desc: "复核文件、麦克风、自动化权限。桌面端与独立终端的启动环境可能不同。" },
@@ -576,7 +586,7 @@
     },
     {
       client: "独立终端 · CLI", sample: "2.1.346", evidence: "静态配置项",
-      review: "查看体检单的内容日志项和远程控制提示。下方 2.1.330 的历史实测只适用于当时的样本。"
+      review: "核对内容日志设置和远程控制提示。旧版 2.1.330 的记录只反映当时的连接尝试，无法推断新版行为。"
     }
   ];
 
@@ -622,7 +632,7 @@
     "用 Inspect-WindowsFirewall.ps1 看 OutboundAllowProgramChecks。Unavailable 大于零时，有些规则还没核实。",
     "改完手机 v2rayNG 的 DNS 或路由规则后，光点保存不算生效！一定要回到主页点一次「停止」再「启动」重新加载核心喵。",
     "千万别为了躲 WLAN AutoConfig 4003 把 Windows 的 EnableActiveProbing 关掉！那样酒店/机场 Wi-Fi 弹不出认证页。v0.4.4 起用 Watch-WindowsTunnelGuard.ps1 的 15 秒切网宽限期 + 自动挂起/恢复，设计上兼顾认证页和防旁路（还没在 Windows 真机上验证过）喵！",
-    "v0.4.1 可以直接跑 environment_report.py --html-out ./env-health.html 出一份可打印 PDF 的三态体检单！记住 unknown 代表“本地没测到”，千万别当成通过喵。",
+    "要分享体检结果？请发 privacy-summary.html。完整体检单还会保留本机信息，待核实的项目也不能算通过。",
     "本地 MCP 工具桥跑在宿主机上，需要严格隔离时记得用 environment_report.py 查一眼 localMcpBridges 数量，别让读本机时钟的桥接悄悄跨界啦！",
     "网络隐私工具包帮你把链路卫生、备份和防泄漏做到位，但合规边界还得按官方地区政策实事求是判断——诚实是第一准则！"
   ];
@@ -632,7 +642,7 @@
     routing: "在路由工作台里选好模式，生成的 JSON 跟 build_routing.py 一字不差！如果配合断网开关，记得选「全公网 + 生态置顶」并把 domainStrategy 设为 AsIs。",
     firewall: "规划防火墙规则时别漏填 DHCP 服务器 IPv4 哦！这里只负责本地算区间和生成命令，绝不会偷偷改你的系统防火墙。",
     checklist: "自检清单会自动记住你的勾选进度（纯存在你本机浏览器）。全检完可以一键导出 Markdown 当作验收归档！",
-    report: "先看五端检查，再按用途核对域名。静态清单只能告诉你哪些名字能匹配。"
+    report: "默认离线检查。想实测网络，请选联网模式，先读提示再到电脑上运行命令。"
   };
 
   /* ==================== 状态管理 ==================== */
@@ -699,7 +709,7 @@
     document.body.appendChild(ta);
     ta.select();
     try {
-      document.execCommand("copy");
+      if (!document.execCommand("copy")) throw new Error("Clipboard unavailable");
       showToast(successMsg || "已复制到剪贴板");
     } catch (_err) {
       showToast("复制失败，请手动选中复制");
@@ -1212,6 +1222,36 @@
   }
 
   /* ==================== 渲染 Tab 5: 报告视图 ==================== */
+  function initReportBuilder() {
+    const system = document.getElementById("reportSystem");
+    const mode = document.getElementById("reportMode");
+    const command = document.getElementById("reportCommand");
+    const hint = document.getElementById("reportModeHint");
+    const copy = document.getElementById("copyReportCommand");
+    mode.value = "offline";
+    function update() {
+      const choice = mode.value;
+      const live = ["live", "wifi", "disconnect", "both"].includes(choice);
+      const wifi = choice === "wifi" || choice === "both";
+      const disconnect = choice === "disconnect" || choice === "both";
+      let note = "默认不联网。未实测或无法确认生效的项目标为待核实，不能视作已通过。";
+      if (live) {
+        note = "运行后，系统解析 example.com（可能命中缓存）并直连 443 端口验证 TLS。"
+          + "测试站点可见来源 IP，不发送账号或浏览记录。结果无法证明其他应用经过代理或 DNS 已加密。";
+        if (wifi || disconnect) note += " 请在本机演练，先暂停敏感业务，避免远程操作。";
+        if (wifi) note += " 按提示手动切换 Wi-Fi。";
+        if (disconnect) note += " 按提示手动断开、恢复隧道。若保护失效，测试连接可能直接访问外网。";
+      }
+      hint.textContent = note;
+      hint.classList.toggle("callout-warn", live);
+      command.textContent = buildReportCommand(system.value, choice);
+    }
+    system.addEventListener("change", update);
+    mode.addEventListener("change", update);
+    copy.addEventListener("click", () => copyText(command.textContent, "已复制命令，请在源码目录的终端运行"));
+    update();
+  }
+
   function renderDomainReview() {
     const filters = document.getElementById("auditFilters");
     const list = document.getElementById("auditResults");
@@ -1377,6 +1417,7 @@
     renderDomainExplorer();
     renderFirewallPlanner();
     renderChecklist();
+    initReportBuilder();
     renderReportView();
     initHajimi();
 
@@ -1406,6 +1447,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       KIT_VERSION,
+      buildReportCommand,
       buildRoutingRules,
       auditBundledDomains,
       computeKillSwitchPlan,

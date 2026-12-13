@@ -800,6 +800,35 @@ th {
   white-space: nowrap;
 }
 
+.report-builder .field select {
+  min-width: 0;
+  min-height: 42px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+}
+#reportModeHint { margin: 12px 0; padding: 10px 12px; }
+.report-command-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+#reportCommand {
+  min-width: 0;
+  padding: 11px 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+#copyReportCommand { min-height: 42px; }
+.report-files { margin-top: 12px; font-size: 13.5px; }
+.report-files p { margin: 4px 0 0; }
+.report-files strong { color: var(--accent); }
+@media (max-width: 720px) {
+  .report-command-row { grid-template-columns: minmax(0, 1fr); }
+  .report-builder .field select { font-size: 16px; }
+  .report-files p + p { margin-top: 9px; }
+}
+
 #boundaryTable td, #panel-report code, .audit-group { overflow-wrap: anywhere; }
 #boundaryTable td:first-child { width: 18%; }
 #boundaryTable td:nth-child(3) { width: 24%; }
