@@ -2,7 +2,7 @@
   "use strict";
 
   // 与 environment_report.py 的 KIT_VERSION 保持一致（test_public_release.py 会核对）。
-  const KIT_VERSION = "0.6.0";
+  const KIT_VERSION = "0.6.1";
 
   /* ==================== 与 build_routing.py 严格同步的常量 ==================== */
   const LOCAL_NETWORKS = [
@@ -524,7 +524,7 @@
     { id: "web-integrations", cat: "浏览器与客户端边界", priority: "中", title: "已核对网站权限与第三方连接器", desc: "只核对确实使用的集成。域名对照结果不能证明服务已获授权或发生访问。" },
     { id: "cli-flags", cat: "浏览器与客户端边界", priority: "高", title: "已核对独立 CLI 环境的后台连接配置", desc: "运行 audit_client_boundary.py，检查遥测、错误上报、更新和功能标志等项目。不要把文件读取失败或取决于项目信任的结果勾为通过。" },
     { id: "host-boundary", cat: "浏览器与客户端边界", priority: "高", title: "明确区分隔离浏览器与宿主机原生客户端边界", desc: "不把宿主机原生桌面端与隔离浏览器混用；Web 高敏会话固定在独立隔离浏览器内完成。" },
-    { id: "local-mcp-bridges", cat: "浏览器与客户端边界", priority: "高", title: "已核查本地 MCP 与宿主机桥接插件（localMcpBridges）", desc: "运行 environment_report.py --html-out 或 audit_client_boundary.py 查看本地 Desktop/CLI 的 MCP 配置数量，确认没有无意间把读取宿主机时钟或本地文件的桥接工具带入隔离会话。" },
+    { id: "local-mcp-bridges", cat: "浏览器与客户端边界", priority: "高", title: "已核查本地 MCP 与宿主机桥接插件（localMcpBridges）", desc: "使用 environment_report.py --project-dir <项目目录> 检查指定项目和用户设置中的 MCP 配置。默认检查不包含项目目录。" },
     { id: "vm-runtime-health", cat: "浏览器与客户端边界", priority: "中", title: "能区分虚拟机运行日志、网页验证和账号提示", desc: "WebGL 和 no_tpm 记录桌面端的图形与硬件状态。核对网页或账号问题时，先找提示原文、首次可见时间和时区，再对照同一客户端的记录。" },
     { id: "browser-webrtc", cat: "浏览器与客户端边界", priority: "中", title: "核对浏览器 WebRTC、本地网络权限与同步开关", desc: "关闭不需要访问局域网服务的站点本地访问权限，检查浏览器同步选项，且不手工局部魔改 UA/字体。" },
     { id: "mail-pixel", cat: "浏览器与客户端边界", priority: "中", title: "邮箱客户端已关闭自动加载远程图片", desc: "防止通知邮件内的远程追踪像素在非代理日常环境下自动加载，相关链接只在隔离浏览器中打开。" },
@@ -1246,7 +1246,8 @@
       const disconnect = choice === "disconnect" || choice === "both";
       let note = "默认不联网。未实测或无法确认生效的项目标为待核实，不能视作已通过。";
       if (live) {
-        note = "运行后，系统解析 example.com（可能命中缓存）并直连 443 端口验证 TLS。"
+        const timing = disconnect ? "等你确认并检测到活动隧道后，" : wifi ? "等你确认后，" : "运行后，";
+        note = timing + "系统解析 example.com（可能命中缓存）并直连 443 端口验证 TLS。"
           + "测试站点可见来源 IP，不发送账号或浏览记录。结果无法证明其他应用经过代理或 DNS 已加密。";
         if (monitoring) note += " 采样期间会多次连接。可手动把 --monitor 后的时长改为 10 到 300 之间的整数秒。两次采样之间的短暂中断仍可能漏掉。";
         if (wifi || disconnect) note += " 请在本机演练，先暂停敏感业务，避免远程操作。";

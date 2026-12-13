@@ -265,6 +265,62 @@ class ReportWorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             er.attach_monitor(replay, raw)
 
+    def test_replay_recovers_only_a_valid_first_round_and_preserves_partial_timeout(self):
+        first = {"ipv4": "tls", "ipv6": "tls"}
+        data = evidence()
+        monitor = data["networkMonitor"] = {"schema": 1, "end": "incomplete", "samples": [first] * 3,
+                                             "partial": {"ipv4": "timeout"}, "wifiSeen": 2, "wifiChanges": 1}
+        self.source.write_text(json.dumps(data), encoding="utf-8")
+        with patch.object(live_network, "_resolve", side_effect=AssertionError("offline only")), \
+                patch.object(network_monitor, "collect", side_effect=AssertionError("offline only")):
+            self.invoke("--from-json", self.source, "--share-out", self.share, "--html-out", self.full,
+                        "--json-out", self.out)
+        replay = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(replay["networkMonitor"], monitor)
+        states = checks(replay)
+        self.assertEqual([states[k] for k in ("live_dns", "live_ipv6", "live_monitor")], ["pass", "pass", "unknown"])
+        levels = {x["id"]: x["evidenceTier"] for x in replay["summary"]["checks"]}
+        self.assertEqual(levels["live_ipv6"], "saved_probe")
+        private = self.full.read_text(encoding="utf-8")
+        public = self.share.read_text(encoding="utf-8")
+        self.assertEqual(download(private), public)
+        self.assertIn("IPv4 · 超时<br>IPv6 · 未实测", private)
+        self.assertIn("历史联网记录", private)
+        self.assertIn("实测超时", public)
+        for marker in (PRIVATE, "wifiChanges", "partial", "第 4 轮"):
+            self.assertNotIn(marker, public)
+
+    def test_dns_timeout_does_not_claim_an_ipv6_connection_was_attempted(self):
+        data = evidence()
+        row = {"ipv4": "dns_timeout", "ipv6": "dns_timeout"}
+        er.attach_monitor(data, {"schema": 1, "end": "incomplete", "samples": [row],
+                                 "wifiSeen": 0, "wifiChanges": 0})
+        page = er.render_share_html(data)
+        self.assertRegex(page, r"系统域名解析可用性</th>[^\n]*待核实[^\n]*解析超时")
+        self.assertRegex(page, r"IPv6 连通性</th>[^\n]*待核实[^\n]*未实测")
+        self.assertRegex(page, r"连续网络采样</th>[^\n]*待核实[^\n]*解析超时")
+        self.assertEqual(download(er.render_html_report(data)), page)
+        self.assertNotIn("dns_timeout", page)
+
+    def test_unknown_project_and_impossible_inventory_never_pass_in_share_html(self):
+        data = evidence()
+        data["claudeLocalData"]["data"]["bytes"] = 3024
+        bridges = {"claudeCliMcpServerCount": 0, "claudeDesktopMcpServerCount": 0,
+                   "claudeCliMcpUnreadableConfigCount": 0, "claudeDesktopMcpUnreadableConfigCount": 0}
+        data["clientBoundary"]["data"]["localMcpBridges"] = bridges
+        for value in (False, None, 1, "true", True):
+            with self.subTest(value=value):
+                bridges["projectMcpConfigInspected"] = value
+                page = er.render_share_html(data)
+                self.assertEqual(download(er.render_html_report(data)), page)
+                self.assertRegex(page, r"本地 Claude 数据脱敏盘点</th>[^\n]*待核实")
+                if value is True:
+                    self.assertRegex(page, r"本地 MCP 与宿主机桥接工具</th>[^\n]*已通过")
+                else:
+                    self.assertRegex(page, r"本地 MCP 与宿主机桥接工具</th>[^\n]*待核实[^\n]*未检查项目")
+                self.assertNotIn("3024", page)
+                self.assertNotIn(PRIVATE, page)
+
     def test_explicit_drill_is_replayable_offline_and_never_imports_endpoint_names(self):
         sample = {"ipv4": "tls", "ipv6": "tls"}
         raw = {"schema": 1, "baseline": sample, "wifi": {"changed": True, "before": sample, "after": sample}}

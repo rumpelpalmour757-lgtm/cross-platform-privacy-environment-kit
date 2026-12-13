@@ -17,12 +17,12 @@ import audit_client_boundary
 import live_network
 import network_monitor
 from claude_local_data import MAX_TELEMETRY_FILES
-from share_report import CHECK_LABELS_ZH, render_share_html as _share_from_summary, share_button
+from share_report import CHECK_LABELS_ZH, is_share_page, render_share_html as _share_from_summary, share_button
 from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
 ROOT = Path(__file__).resolve().parent
-KIT_VERSION = "0.6.0"
+KIT_VERSION = "0.6.1"
 
 STATUS_META = {
     "pass": ("已通过", "pass"),
@@ -795,7 +795,7 @@ def build_tri_state_summary(report):
     checks.append(_evaluate_dns_check(network_data))
     checks.append(_evaluate_firewall_check(platform_name, network_data))
 
-    live = report.get("liveNetwork")
+    live = network_monitor.live_observations(report)
     probe_tier = "saved_probe" if report.get("evidenceOrigin") == "saved_report" else "live_probe"
     for key, (status, detail) in live_network.evaluate(live).items():
         checks.append(_make_check(
@@ -910,18 +910,20 @@ def build_tri_state_summary(report):
                     "No MCP server entries were counted, but the local MCP configuration was not fully read."
                     + unreadable_note,
                 ))
+            elif mcp.get("projectMcpConfigInspected") is not True:
+                checks.append(_make_check(
+                    "local_mcp_host_bridges", "client_boundary", "Local MCP / host-tool bridges",
+                    "unknown", "static_config",
+                    "已检查的用户配置中没有发现桥接工具，但未核对项目目录。请用 --project-dir 指定项目检查 .mcp.json。",
+                ))
             else:
-                project_note = (
-                    "" if mcp.get("projectMcpConfigInspected") is True
-                    else " A project's .mcp.json is only inspected when --project-dir is given."
-                )
                 checks.append(_make_check(
                     "local_mcp_host_bridges",
                     "client_boundary",
                     "Local MCP / host-tool bridges",
                     "pass",
                     "static_config",
-                    "No local Claude Desktop or CLI MCP server bridges configured." + project_note,
+                    "用户配置和所选项目均未发现 MCP 桥接工具配置。其他项目未检查。",
                 ))
 
     checks.append(_content_logging_check(boundary_data))
@@ -930,10 +932,11 @@ def build_tri_state_summary(report):
         file_count = int(local_payload.get("files") or 0)
         byte_count = int(local_payload.get("bytes") or 0)
         skipped = _as_count(local_payload.get("unsafe_or_unavailable"))
-        if any(not _count_known(local_payload.get(key)) for key in ("files", "bytes", "unsafe_or_unavailable")):
+        if (any(not _count_known(local_payload.get(key)) for key in ("files", "bytes", "unsafe_or_unavailable"))
+                or (file_count == 0 and byte_count != 0)):
             checks.append(_make_check(
                 "claude_local_data_audit", "local_data", "Local inventory",
-                "unknown", "static_config", "文件数、字节数或未能检查的位置数不完整，请重新盘点。",
+                "unknown", "static_config", "文件数、字节数或未能检查的位置数不完整或相互矛盾，请重新盘点。",
             ))
         elif skipped:
             checks.append(_make_check(
@@ -1021,7 +1024,10 @@ def attach_monitor(report, raw):
     report["summary"] = build_tri_state_summary(report)
 
 
-def build_report(system, config_dir=None, project_dir=None, evidence_directory=None):
+def build_report(system, config_dir=None, project_dir=None, evidence_directory=None, *, cancelled=None):
+    """Stop between local collectors, without starting the next one after cancellation."""
+    if cancelled is not None and cancelled():
+        return None
     report = {
         "schemaVersion": 2,
         "evidenceOrigin": "current_run",
@@ -1063,6 +1069,8 @@ def build_report(system, config_dir=None, project_dir=None, evidence_directory=N
         else:
             report["network"] = capture_json([sys.executable, "-B", str(unix_collector)])
 
+    if cancelled is not None and cancelled():
+        return None
     claude_script = ROOT / "claude_local_data.py"
     if not _ensure_unlinked_script(claude_script):
         report["claudeLocalData"] = {"status": "unavailable", "reason": "collector-script-invalid"}
@@ -1074,7 +1082,11 @@ def build_report(system, config_dir=None, project_dir=None, evidence_directory=N
             local_data.extend(["--project-dir", str(project_dir)])
         report["claudeLocalData"] = capture_json(local_data)
 
+    if cancelled is not None and cancelled():
+        return None
     report["clientBoundary"] = _collect_client_boundary(system, config_dir=config_dir, project_dir=project_dir)
+    if cancelled is not None and cancelled():
+        return None
     report["summary"] = build_tri_state_summary(report)
     return report
 
@@ -1163,6 +1175,7 @@ def _monitor_html(raw, *, saved):
         return ""
     title = "历史连续采样 · 未复测" if saved else "连续网络采样"
     labels = {"tls": "连接成功", "no_address": "无可测地址", "timeout": "超时",
+              "not_measured": "未实测", "dns_timeout": "解析超时",
               "unverified": "证书未验证", "unavailable": "连接未完成", "denied": "本机拒绝"}
     rows = []
     for index, row in enumerate(samples, 1):
@@ -1175,7 +1188,7 @@ def _monitor_html(raw, *, saved):
     return f"""<section class="card">
       <h2>{title}</h2>
       <p>{_escape(detail)}</p>
-      <p class="muted">每轮检查 example.com。首轮用于域名解析和 IPv6 单项判断。
+      <p class="muted">每轮检查 example.com。首个完整轮次用于域名解析和 IPv6 单项判断。
       以下按采样顺序排列，间隔会随网络响应变化。分享版不包含逐轮记录。</p>
       <details><summary>查看 {len(rows)} 轮记录</summary>
         <div class="drill-grid samples">{''.join(rows)}</div>
@@ -1294,6 +1307,8 @@ def render_html_report(report):
         mcp_summary = "待核实（计数缺失或不一致）"
     if mcp_unreadable:
         mcp_summary += f"（另有 {mcp_unreadable} 个配置文件未能读取，数量可能不全）"
+    if mcp and mcp.get("projectMcpConfigInspected") is not True:
+        mcp_summary += "（未检查项目目录）"
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1514,7 +1529,7 @@ def render_html_report(report):
       </div>
     </section>
 
-    {"" if network_monitor.conflicts(report) else _live_html(report.get("liveNetwork"), saved=saved)}
+    {"" if network_monitor.conflicts(report) else _live_html(network_monitor.live_observations(report), saved=saved)}
     {"" if network_monitor.conflicts(report) else _monitor_html(report.get("networkMonitor"), saved=saved)}
     <section class="card">
       <h2>检查结论（通过 / 缺口 / 待核实）</h2>
@@ -1580,7 +1595,7 @@ def render_html_report(report):
 """
 
 
-def _check_output_target(target_path):
+def _check_output_target(target_path, *, private=False):
     destination = Path(target_path)
     if os.path.islink(destination):
         raise ValueError(f"Refusing to write through symbolic link: {destination}")
@@ -1588,11 +1603,17 @@ def _check_output_target(target_path):
         raise ValueError(f"Output path exists and is not a regular file: {destination}")
     if os.path.islink(destination.parent):
         raise ValueError(f"Refusing to write into symbolic link directory: {destination.parent}")
+    if private:
+        # The desktop button and the CLI use the same default filename. A
+        # renamed share page must also stay safe across separate invocations.
+        name = destination.name.rstrip(" .").casefold()
+        if name == "privacy-summary.html" or (destination.is_file() and is_share_page(destination)):
+            raise ValueError("Private output cannot replace a share page. Use a separate private filename.")
     return destination
 
 
-def _write_text_safely(target_path, content):
-    destination = _check_output_target(target_path)
+def _write_text_safely(target_path, content, *, private=False):
+    destination = _check_output_target(target_path, private=private)
     parent = destination.parent
     parent.mkdir(parents=True, exist_ok=True)
     # mkstemp creates an unpredictable file. On macOS and Linux it is owner-only (0600) and the
@@ -1602,6 +1623,7 @@ def _write_text_safely(target_path, content):
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
+        _check_output_target(destination, private=private)
         os.replace(temp_name, destination)
     except BaseException:
         try:
@@ -1645,7 +1667,7 @@ def main(argv=None):
             parser.error("Use separate paths for the input, private outputs and --share-out")
         for destination in (args.html_out, args.json_out, args.share_out):
             if destination is not None:
-                _check_output_target(destination)
+                _check_output_target(destination, private=destination != args.share_out)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"Could not write the report: {exc}")
 
@@ -1668,12 +1690,17 @@ def main(argv=None):
             parser.error("--evidence-directory is only supported on Windows")
         report = build_report(system, args.config_dir, args.project_dir, args.evidence_directory)
         if args.monitor is not None and report.get("status") != "unsupported-platform":
-            print("Monitoring example.com (DNS/TLS). The site sees your IP. Switch Wi-Fi manually if needed. "
+            print("Monitoring example.com (DNS/TLS). The site sees your IP. Wait for a verified connection. "
                   "Keep your tunnel connected. Ctrl+C stops sampling.", file=sys.stderr, flush=True)
+
             def progress(count):
                 if sys.stderr.isatty() and not args.quiet:
                     print(f"Samples: {count}", file=sys.stderr, flush=True)
-            attach_monitor(report, network_monitor.collect(args.monitor, on_sample=progress))
+
+            def ready():
+                print("Connection verified. You can now switch Wi-Fi manually.", file=sys.stderr, flush=True)
+
+            attach_monitor(report, network_monitor.collect(args.monitor, on_sample=progress, on_ready=ready))
         if (args.live or args.drill) and report.get("status") != "unsupported-platform":
             report["liveNetwork"] = live_network.collect(args.drill)
             report["scope"] = "Local observations plus opt-in example.com DNS/TLS samples. No route guarantee."
@@ -1708,9 +1735,9 @@ def main(argv=None):
         parser.error(f"--from-json does not have the shape of an environment report ({type(exc).__name__})")
     try:
         for target, _ in outputs:
-            _check_output_target(target)
+            _check_output_target(target, private=target != args.share_out)
         for target, content in outputs:
-            _write_text_safely(target, content)
+            _write_text_safely(target, content, private=target != args.share_out)
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write the report: {type(exc).__name__}: {exc}")
     if not args.quiet and args.share_out is None:

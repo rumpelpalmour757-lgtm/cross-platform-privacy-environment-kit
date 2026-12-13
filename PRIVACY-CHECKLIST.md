@@ -1,6 +1,6 @@
 # 浏览器、邮箱和 Claude 账号隐私检查
 
-在自己的设备上检查时，先记下客户端版本。下面的样本来自 2026-12-13 的核对。商店披露、安装包声明、系统授权和实际流量要分开看。以下检查适用于 `v0.6.0`。
+在自己的设备上检查时，先记下客户端版本。下面的样本来自 2026-12-13 的核对。商店披露、安装包声明、系统授权和实际流量要分开看。以下检查适用于 `v0.6.1`。
 
 **只发检查结论时**，在桌面窗口点「导出脱敏结论」，或在个人体检单里点「一键脱敏分享 · 只导出检查结论」，或运行 `py -3 environment_report.py --share-out privacy-summary.html`。只发生成的 `privacy-summary.html`，里面只有检查名称、状态、固定依据标签和统计。完整 HTML 内嵌原始 JSON，打印完整报告也可能保留时间、时区和区域语言。两者都留在本机。
 
@@ -13,11 +13,12 @@
 | 浏览器数据同步 | 检查浏览器或配置文件的同步开关、同步项目和可访问该配置的人 | 以实际设置为准。部分浏览器的团队同步会将选定数据存到云端。[AdsPower 数据同步](https://help.adspower.com/docs/global_settings) |
 | 邮件远程图片 | 核对邮件客户端的图片加载和跟踪保护选项。[Proton 跟踪保护](https://proton.me/support/email-tracker-protection) | 邮件截图无法确认图片来自远端，也无法说明打开邮件时是否发出了请求 |
 | 路由器 DNS 旁路防护 | Windows 分流模式运行 `Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters`，核对 `GuardState` 和适用网卡 | 规则状态只说明当前配置。阻止物理网卡访问局域网 53 端口可能影响公司内网解析和酒店登录页，先阅读[影响与恢复步骤](WINDOWS-KILL-SWITCH.md) |
-| 连接中途是否中断 | 在窗口中确认「连续采样 30 秒」，期间可手动换网。命令行用 `--monitor 30` | 连接恢复后，之前的超时仍会计入结论。不能排除两轮之间的短暂异常 |
+| 连接中途是否中断 | 在窗口中确认「连续采样 30 秒」，等出现换网提示再切换。命令行用 `--monitor 30` | 连接恢复后，之前的超时仍会计入结论。不能排除两轮之间的短暂异常 |
 | Wi-Fi 切换与隧道断开 | 需要实测时，按[演练说明](README.md#选择联网实测或手动演练)分别选择 `--drill wifi` 或 `--drill disconnect` | 切网前后都能连接，无法说明切换过程中一直在线。仅凭断开时的连接超时，也不能认定防火墙已经拦截 |
 | 断网开关 DHCP 例外 | 网卡用 DHCP 时，`Manage-WindowsKillSwitch.ps1` 已带 `-DhcpServer` | 缺少例外可能影响续租。v0.3.8 起 `Install` 会拒绝安装 |
 | 宿主机与网页 | 运行 `py -3 environment_report.py --html-out env-health.html --quiet`，另查浏览器的站点授权 | 桌面端内置网页资源无法代表登录后的网页会话。本机有配置或缓存，也无法据此确认服务端收到了内容 |
 | macOS 桌面权限 | 在“隐私与安全性”里检查麦克风、摄像头、文件与自动化授权 | `19.9903.1` 只查看了包内权限声明，没有实测访问或传输 |
+| 项目中的 MCP 桥接 | 在 `environment_report.py` 后加 `--project-dir <项目目录>`，核对该项目的 `.mcp.json` | 桌面窗口只查默认位置。未指定项目时，即使没有发现桥接，也不能据此判为通过 |
 | CLI 隐私开关 | 运行 `py -3 audit_client_boundary.py` 查看 `cliPrivacyControls` 和 `cliAntiTelemetryFlags`。远程控制另按[官方说明](https://code.claude.com/docs/en/remote-control)核对版本和组织要求 | 11 月的 `2.1.330` 冷启动记录里，代理拒绝了连接尝试。缓存大小只反映本地文件，不能用作上传量。`2.1.346` 只检查了静态配置 |
 | CLI 内容日志 | 查看 `cliContentLogging.flags` 与 `cliContentLoggingUndetermined`，使用 `--project-dir` 时另查 `projectKeys` 和 `projectReadIncomplete` | 原始开关只反映当前终端和用户设置。项目里出现的键名不能确认已经生效。工具不读取日志正文，也不验证实际传输 |
 | 域名清单 | 运行 `py -3 build_routing.py audit-domains`，离线对照 24 个主机名与现有 30 条规则 | 默认清单直接匹配 4 个，父域覆盖 3 个，未列入 17 个。命令不改路由，不测真实流量 |

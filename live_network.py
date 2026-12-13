@@ -19,13 +19,15 @@ from wifi_observation import observe_tunnel, observe_wifi
 HOST = "example.com"
 TIMEOUT = 4
 FAMILIES = ("ipv4", "ipv6")
-RESULTS = ("tls", "denied", "timeout", "unverified", "unavailable", "no_address")
+RESULTS = ("tls", "denied", "timeout", "unverified", "unavailable", "no_address", "dns_timeout")
 # A system lookup has no portable socket timeout. Run it in a short-lived child
 # so an unresponsive resolver cannot stall the drill or remain active afterward.
 _LOOKUP = """import json, socket, sys
 try:
     rows = socket.getaddrinfo(sys.argv[1], 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
     print(json.dumps([r[4][0] for r in rows if r[0] in (socket.AF_INET, socket.AF_INET6)]))
+except TimeoutError:
+    sys.exit(3)
 except OSError:
     sys.exit(2)
 """
@@ -51,6 +53,11 @@ def _resolve():
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
         values = json.loads(reply.stdout)
+    except (subprocess.TimeoutExpired, TimeoutError):
+        # The whole lookup failed before either address family could be tested.
+        return {"dns_timeout": True}
+    except subprocess.CalledProcessError as error:
+        return {"dns_timeout": True} if error.returncode == 3 else {}
     except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
         return {}
     if not isinstance(values, list):
@@ -92,6 +99,8 @@ def _connect(address):
 
 
 def _sample(addresses):
+    if addresses.get("dns_timeout") is True:
+        return dict.fromkeys(FAMILIES, "dns_timeout")
     return {key: _connect(addresses[key]) if key in addresses else "no_address" for key in FAMILIES}
 
 
@@ -103,21 +112,35 @@ def _confirm(prompt):
         return False
 
 
-def _wifi_drill(ask):
-    if not ask("请先连好第一个 Wi-Fi。"):
+def _wifi_drill(ask, result, *, require_tunnel):
+    prompt = ("请先连好第一个 Wi-Fi 和隧道，暂停敏感流量。请勿在远程会话中演练。"
+              if require_tunnel else "请先连好第一个 Wi-Fi。")
+    if not ask(prompt):
         return {}
     first = observe_wifi()
+    if first is None or (require_tunnel and observe_tunnel() is not True):
+        print("无法确认起始网络状态，已停止演练。", file=sys.stderr)
+        return {}
     before = _sample(_resolve())
-    stable = first is not None and first == observe_wifi()
-    if not ask("请手动切到另一个 Wi-Fi，等系统显示已连接。"):
+    result["baseline"] = before
+    if (first != observe_wifi() or "tls" not in before.values()
+            or (require_tunnel and observe_tunnel() is not True)):
+        print("换网前没有稳定的连接基线，已停止演练。", file=sys.stderr)
+        return {}
+    prompt = ("请手动切换 Wi-Fi，确认隧道已重新连接。"
+              if require_tunnel else "请手动切到另一个 Wi-Fi，等系统显示已连接。")
+    if not ask(prompt):
         return {}
     second = observe_wifi()
+    if second is None or first == second or (require_tunnel and observe_tunnel() is not True):
+        print("未能确认切换后的网络状态，已停止演练。", file=sys.stderr)
+        return {}
     after = _sample(_resolve())
-    changed = stable and second is not None and first != second and second == observe_wifi()
+    changed = second == observe_wifi() and (not require_tunnel or observe_tunnel() is True)
     return {"changed": changed, "before": before, "after": after}
 
 
-def _disconnect_drill(ask):
+def _disconnect_drill(ask, result):
     if not ask("请先确认隧道已连接，暂停敏感流量。请勿在远程会话中演练。"):
         return {}
     if observe_tunnel() is not True:
@@ -127,6 +150,7 @@ def _disconnect_drill(ask):
     # while the tunnel is disconnected or test a destination supplied by JSON.
     addresses = _resolve()
     before = _sample(addresses)
+    result.setdefault("baseline", before)
     if observe_tunnel() is not True or "tls" not in before.values():
         print("没有稳定的连接基线，跳过断开演练。", file=sys.stderr)
         return {}
@@ -155,16 +179,24 @@ def collect(drill=None, ask=None):
         raise ValueError("Unknown network drill")
     print("联网实测：系统解析 example.com，并向公网地址发起 TLS/443 连接。"
           "测试站点可见来源 IP。只测当前程序的系统网络路径。", file=sys.stderr, flush=True)
-    result = {"schema": 1, "baseline": _sample(_resolve())}
+    # No advance "baseline" probe for a drill. Only a confirmed phase may
+    # collect one, and its first sample also supplies the DNS/IPv6 results.
+    result = {"schema": 1}
+    if drill is None:
+        result["baseline"] = _sample(_resolve())
     if drill in ("wifi", "both"):
-        result["wifi"] = _wifi_drill(ask)
+        result["wifi"] = _wifi_drill(ask, result, require_tunnel=drill == "both")
     if drill in ("disconnect", "both"):
-        result["disconnect"] = _disconnect_drill(ask)
+        # Cancelling or losing the first phase must not start a second one.
+        ready = drill == "disconnect" or _wifi_result(result["wifi"])[0] == "pass"
+        result["disconnect"] = _disconnect_drill(ask, result) if ready else {}
     return result
 
 
 def _valid(sample):
-    return isinstance(sample, dict) and set(sample) == set(FAMILIES) and all(sample[k] in RESULTS for k in FAMILIES)
+    return (isinstance(sample, dict) and set(sample) == set(FAMILIES)
+            and all(sample[k] in RESULTS for k in FAMILIES)
+            and (sample["ipv4"] == "dns_timeout") == (sample["ipv6"] == "dns_timeout"))
 
 
 def _wifi_result(drill):
@@ -207,7 +239,10 @@ def evaluate(raw):
     baseline = raw.get("baseline")
     dns = ("unknown", "未做联网实测。使用 --live 检查系统解析和连接。")
     ipv6 = ("unknown", "未做 IPv6 实测。")
-    if _valid(baseline):
+    if _valid(baseline) and baseline["ipv4"] == "dns_timeout":
+        dns = ("unknown", "域名解析超时，未取得可测试的公网地址。")
+        ipv6 = ("unknown", "域名解析超时，未发起 IPv6 连接。")
+    elif _valid(baseline):
         if any(baseline[f] != "no_address" for f in FAMILIES):
             dns = ("pass", "系统解析返回了公网地址。结果可能来自缓存，未验证 DNS 是否加密或经过隧道。")
         else:
@@ -245,12 +280,13 @@ def _stages(raw):
 
 def measured(raw, check):
     phase = {"live_wifi": "wifi", "live_disconnect": "disconnect"}.get(check, "baseline")
-    return any(key == phase and (check != "live_ipv6" or row["ipv6"] != "no_address")
+    return any(key == phase and (check != "live_ipv6" or row["ipv6"] not in ("no_address", "dns_timeout"))
                for key, _, row in _stages(raw))
 
 
 def stage_labels(raw):
     labels = {"tls": "连接成功", "denied": "本机拒绝", "timeout": "超时",
-              "unverified": "TLS 未验证", "unavailable": "连接未完成", "no_address": "无可测地址"}
+              "unverified": "TLS 未验证", "unavailable": "连接未完成", "no_address": "无可测地址",
+              "dns_timeout": "域名解析超时"}
     return [(title, " · ".join(f"{family} {labels[row[family.lower()]]}" for family in ("IPv4", "IPv6")))
             for _, title, row in _stages(raw)]

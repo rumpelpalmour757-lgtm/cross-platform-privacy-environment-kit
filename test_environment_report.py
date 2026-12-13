@@ -131,6 +131,16 @@ class ReportTests(unittest.TestCase):
         with patch("environment_report.subprocess.run", side_effect=subprocess.TimeoutExpired("collector", 70)):
             self.assertEqual(capture_json(["collector"])["reason"], "collector-start-or-timeout")
 
+    def test_cancellation_prevents_subsequent_collectors(self):
+        for allowed in (0, 1, 2):
+            with self.subTest(allowed=allowed), \
+                    patch("environment_report.capture_json", return_value={"status": "unavailable"}) as collector, \
+                    patch("environment_report._collect_client_boundary") as boundary:
+                report = build_report("Linux", cancelled=lambda: collector.call_count >= allowed)
+                self.assertIsNone(report)
+                self.assertEqual(collector.call_count, allowed)
+                boundary.assert_not_called()
+
     def test_build_report_merges_client_boundary_and_tri_state_summary(self):
         with patch("environment_report.capture_json", return_value={"status": "collected"}):
             report = build_report("Linux")
@@ -265,7 +275,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(checks["firewall_and_fail_closed"]["status"], "unknown")
         self.assertEqual(checks["host_client_boundary"]["status"], "pass")
         self.assertEqual(checks["cli_anti_telemetry_switches"]["status"], "unknown")
-        self.assertEqual(checks["local_mcp_host_bridges"]["status"], "pass")
+        self.assertEqual(checks["local_mcp_host_bridges"]["status"], "unknown")
+        self.assertIn("--project-dir", checks["local_mcp_host_bridges"]["detail"])
 
     def test_all_unavailable_subsystems_mark_network_collector_unknown(self):
         sample = {
@@ -844,7 +855,7 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertIn("may be incomplete", partial["detail"])
         clean = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=0,
                           claudeDesktopMcpUnreadableConfigCount=0, claudeCliMcpUnreadableConfigCount=0)
-        self.assertEqual(clean["status"], "pass")
+        self.assertEqual(clean["status"], "unknown")
         self.assertIn("--project-dir", clean["detail"])
         inspected = self._mcp(claudeDesktopMcpServerCount=0, claudeCliMcpServerCount=0, projectMcpConfigInspected=True,
                               claudeDesktopMcpUnreadableConfigCount=0, claudeCliMcpUnreadableConfigCount=0)
@@ -864,9 +875,16 @@ class EvidenceCompletenessTests(unittest.TestCase):
             project = root / "project"
             project.mkdir()
             (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"a": server}}), encoding="utf-8")
+            without_project = audit_client_boundary.collect_boundary_audit(system="Linux", home=root, env={})
             with_project = audit_client_boundary.collect_boundary_audit(
                 system="Linux", home=root, env={}, project_dir=project,
             )
+            (project / ".mcp.json").unlink()
+            checked_empty = audit_client_boundary.collect_boundary_audit(
+                system="Linux", home=root, env={}, project_dir=project,
+            )
+        self.assertEqual(checks_by_id(boundary_report(without_project))["local_mcp_host_bridges"]["status"], "unknown")
+        self.assertEqual(checks_by_id(boundary_report(checked_empty))["local_mcp_host_bridges"]["status"], "pass")
         self.assertEqual(checks_by_id(boundary_report(counted))["local_mcp_host_bridges"]["status"], "gap")
         self.assertEqual(checks_by_id(boundary_report(unreadable))["local_mcp_host_bridges"]["status"], "unknown")
         self.assertEqual(checks_by_id(boundary_report(with_project))["local_mcp_host_bridges"]["status"], "gap")
@@ -980,6 +998,9 @@ class EvidenceCompletenessTests(unittest.TestCase):
         self.assertEqual(skipped["status"], "unknown")
         self.assertIn("--config-dir", skipped["detail"])
         self.assertEqual(inventory(files=3, bytes=10, unsafe_or_unavailable=0)["status"], "pass")
+        self.assertEqual(inventory(files=0, bytes=3024, unsafe_or_unavailable=0)["status"], "unknown")
+        self.assertEqual(inventory(files=0, bytes=0, unsafe_or_unavailable=0)["status"], "pass")
+        self.assertEqual(inventory(files=1, bytes=0, unsafe_or_unavailable=0)["status"], "pass")
         self.assertEqual(inventory(files=3, bytes=10)["status"], "unknown")
 
     def test_html_scope_note_names_timezone_and_locale(self):

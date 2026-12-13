@@ -14,7 +14,7 @@ import desktop_check as app
 SECRET = "private-probe-fixture"
 
 
-def observation(*args):
+def observation(*args, cancelled=None):
     report = {
         "platform": "Linux",
         "network": {"status": "collected", "data": {}},
@@ -26,11 +26,13 @@ def observation(*args):
     return report
 
 
-def synthetic_monitor(seconds, *, on_sample, cancelled):
+def synthetic_monitor(seconds, *, on_sample, cancelled, on_ready=None):
     assert seconds == 30 and not cancelled()
     rows = [{"ipv4": "tls", "ipv6": status} for status in ("tls", "timeout", "tls")]
     for i in range(len(rows)):
         on_sample(i + 1)
+        if i == 0 and on_ready is not None:
+            on_ready()
     return {"schema": 1, "samples": rows, "end": "complete", "wifiSeen": 3, "wifiChanges": 1}
 
 
@@ -40,6 +42,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
         self.output = self.folder / "分享 结论.html"
+        self.sample_loop = app.network_monitor.collect
         build = patch.object(app.er, "build_report", side_effect=observation)
         collect = patch.object(app.network_monitor, "collect", side_effect=synthetic_monitor)
         self.build = build.start()
@@ -57,6 +60,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(result.rows), 16)
         self.assertEqual([row[0] for row in result.rows], list(app.share_report.CHECK_LABELS_ZH))
         self.assertIn(("live_monitor", "unknown", "未实测"), result.rows)
+        self.assertIn("不检查项目目录", result.note)
         self.assertNotIn(SECRET, repr(result))
         self.assertNotIn("privateMemo", result.share_html)
         self.assertEqual(result.share_html, app.er.render_share_html(observation()))
@@ -74,14 +78,70 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn(SECRET, repr(result))
         self.assertNotIn("中途异常", result.share_html)
 
+    def test_worker_waits_for_a_completed_success_before_suggesting_switch(self):
+        monitor = app.network_monitor
+        self.collect.side_effect = self.sample_loop
+        now = 0.0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        with patch.object(monitor, "monotonic", side_effect=lambda: now), \
+                patch.object(monitor, "sleep", side_effect=advance), \
+                patch.object(monitor, "observe_wifi", return_value=None), \
+                patch.object(monitor.live, "_resolve", return_value={"ipv4": "fixture"}), \
+                patch.object(monitor.live, "_connect") as connect:
+            for success_round in (1, 3, None):
+                messages = SimpleQueue()
+                connect.side_effect = (["timeout"] * ((success_round or 11) - 1) + ["tls"] * 10)
+                app.worker(True, Event(), messages)
+                notes = []
+                while True:
+                    kind, message = messages.get_nowait()
+                    if kind != "progress":
+                        self.assertEqual(kind, "finished")
+                        break
+                    notes.append(message)
+                self.assertIn("请先保持", notes[0])
+                prompts = [text for text in notes if "切换" in text]
+                if success_round:
+                    self.assertIn(f"已完成 {success_round} 轮", prompts[0])
+                else:
+                    self.assertEqual(prompts, [])
+
+    def test_disclose_incomplete_collection_even_if_sampling_succeeds(self):
+        data = observation()
+        data["network"] = {"status": "unavailable", "reason": SECRET}
+        data["summary"] = app.er.build_tri_state_summary(data)
+        self.build.side_effect = None
+        self.build.return_value = data
+        partial = self.offline()
+        self.assertIn("本机体检不完整", partial.note)
+        self.assertIn("网络设置", partial.note)
+        self.assertNotIn("本地数据盘点", partial.note)
+        self.assertNotIn(SECRET, partial.note)
+        for key in ("clientBoundary", "claudeLocalData"):
+            data[key] = {"status": "unavailable", "reason": SECRET}
+        data["summary"] = app.er.build_tri_state_summary(data)
+        for monitor in (False, True):
+            result = app.run_check(monitor, cancelled=lambda: False, progress=lambda _: None)
+            self.assertIn("本机体检不完整", result.note)
+            self.assertIn("客户端设置", result.note)
+            self.assertNotIn("体检完成", result.note)
+            self.assertNotIn(SECRET, repr(result))
+            if not monitor:
+                self.assertTrue(all(row[1] == "unknown" for row in result.rows))
+
     def test_cancel_suppresses_new_requests_and_discards_in_flight_results(self):
         stopped = Event()
         stopped.set()
         self.assertIsNone(app.run_check(True, cancelled=stopped.is_set, progress=self.fail))
         self.build.assert_not_called()
         stopped.clear()
-        self.build.side_effect = lambda system: (stopped.set(), observation())[1]
+        self.build.side_effect = lambda system, *, cancelled: (stopped.set(), None)[1]
         self.assertIsNone(app.run_check(True, cancelled=stopped.is_set, progress=self.fail))
+        self.assertTrue(self.build.call_args.kwargs["cancelled"]())
         self.collect.assert_not_called()
         stopped.clear()
         self.build.side_effect = observation

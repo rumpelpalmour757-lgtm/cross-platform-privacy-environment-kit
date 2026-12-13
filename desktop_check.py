@@ -15,11 +15,12 @@ from config_snapshot import SnapshotError, check_ancestors
 
 
 SAMPLE_SECONDS = 30
-BASICS = "离线体检只读本机设置。联网项默认未实测，配置记录无法证明保护已生效。"
+SCOPE = "桌面体检不检查项目目录。要核对项目配置，请在命令行指定 --project-dir。"
+BASICS = "离线体检只读本机设置。联网项默认未实测，配置记录无法证明保护已生效。" + SCOPE
 CONSENT = (
     "先做只读体检，再用系统 DNS 解析 example.com，重复发起加密连接。"
     "测试站点可以看到你的来源 IP。\n\n"
-    "采样约 30 秒，可手动切换 Wi-Fi。请先暂停敏感业务，保持隧道连接。"
+    "采样约 30 秒。请先暂停敏感业务，保持隧道连接。想切换 Wi-Fi 时，请等待窗口提示。"
     "结果只能说明采样时的连通情况。\n\n现在开始联网采样吗？"
 )
 
@@ -32,32 +33,65 @@ class Results:
     share_html: str
 
 
-def run_check(monitor=False, *, cancelled, progress):
+def _local_note(report):
+    missing = []
+    for key, label in (("network", "网络设置"), ("claudeLocalData", "本地数据盘点"),
+                       ("clientBoundary", "客户端设置")):
+        section = report.get(key)
+        if (not isinstance(section, dict) or section.get("status") != "collected"
+                or not isinstance(section.get("data"), dict)):
+            missing.append(label)
+    if missing:
+        return "本机体检不完整，未能采集" + "、".join(missing) + "。请检查文件和读取权限后重试。"
+    return ""
+
+
+def run_check(monitor=False, *, cancelled, progress, ready=None):
     """Return only the fixed public conclusions and a local, aggregate status note."""
     if cancelled():
         return None
-    report = er.build_report(platform.system())
-    if cancelled():
+    report = er.build_report(platform.system(), cancelled=cancelled)
+    if cancelled() or report is None:
         return None
     if report.get("status") == "unsupported-platform":
         raise ValueError("Unsupported desktop")
-    note = "离线体检完成。联网采样可检查连通性，断网保护和 Wi-Fi 切换演练需在终端单独运行。"
+    note = _local_note(report)
     if monitor:
         progress(0)
-        raw = network_monitor.collect(SAMPLE_SECONDS, on_sample=progress, cancelled=cancelled)
+        raw = network_monitor.collect(SAMPLE_SECONDS, on_sample=progress, on_ready=ready, cancelled=cancelled)
         if cancelled():
             return None
         er.attach_monitor(report, raw)
-        note = "域名解析和 IPv6 取首轮结果。" + network_monitor.evaluate(raw)[1]
+        note += "域名解析和 IPv6 取首个完整轮次的结果。" + network_monitor.evaluate(raw)[1]
+    elif not note:
+        note = "离线体检完成。断网保护和 Wi-Fi 切换演练需在终端单独运行。"
     statuses = share_report._conclusions(report)
     rows = tuple((key, status, share_report.evidence_label(report, key)) for key, status in statuses.items())
-    return Results(rows, note, er.render_share_html(report))
+    return Results(rows, note + SCOPE, er.render_share_html(report))
 
 
 def worker(monitor, stop, messages):
+    completed = 0
+    connected = False
+
+    def progress(count):
+        nonlocal completed
+        completed = count
+        if not count:
+            text = "正在采集首轮结果，请先保持当前网络。"
+        elif connected:
+            text = f"已完成 {count} 轮。已记录成功连接，需要时可以手动切换一次 Wi-Fi。"
+        else:
+            text = f"已完成 {count} 轮，尚未确认连接成功，请保持当前网络。"
+        messages.put(("progress", text))
+
+    def ready():
+        nonlocal connected
+        connected = True
+        progress(completed)
+
     try:
-        result = run_check(monitor, cancelled=stop.is_set,
-                           progress=lambda count: messages.put(("progress", count)))
+        result = run_check(monitor, cancelled=stop.is_set, progress=progress, ready=ready)
     except Exception:
         # Do not print or show collector output, file paths or user data on errors.
         messages.put(("error", None))
@@ -233,7 +267,7 @@ class DesktopCheck:
                 kind, data = self.messages.get_nowait()
                 if kind == "progress":
                     if not self.stop_event.is_set():
-                        self.note.configure(text=f"联网采样中，已完成 {data} 轮。现在可以手动切换 Wi-Fi。")
+                        self.note.configure(text=data)
                     continue
                 self.bar.stop()
                 self.bar.grid_remove()

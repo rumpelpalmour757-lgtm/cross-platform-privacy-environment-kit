@@ -99,7 +99,7 @@ class LiveNetworkTests(unittest.TestCase):
                    "100.64.0.1", "224.0.0.1", "::", "::1", "fc00::1", "fe80::1%3", "ff02::1",
                    "::ffff:" + V4, V6 + "%zone"]
         for item in (lookup(*invalid), lookup(), subprocess.CompletedProcess([], 0, b"{}"),
-                     subprocess.CompletedProcess([], 0, b"\xff"), subprocess.TimeoutExpired(PRIVATE, 2),
+                     subprocess.CompletedProcess([], 0, b"\xff"),
                      subprocess.CalledProcessError(2, PRIVATE), OSError(PRIVATE)):
             with self.subTest(kind=type(item).__name__):
                 self.run.side_effect = [item]
@@ -110,6 +110,26 @@ class LiveNetworkTests(unittest.TestCase):
                 self.assert_redacted(result)
         for value in invalid:
             self.assertEqual(live._connect(value), "no_address")
+        self.create_socket.assert_not_called()
+
+    def test_resolver_timeout_is_not_a_missing_address_or_a_connection(self):
+        for timeout in (subprocess.TimeoutExpired(PRIVATE, 2), TimeoutError(PRIVATE),
+                        subprocess.CalledProcessError(3, PRIVATE)):
+            self.run.side_effect = timeout
+            result = live.collect()
+            self.assertEqual(result["baseline"], sample("dns_timeout", "dns_timeout"))
+            self.assertIn("解析超时", live.evaluate(result)["live_dns"][1])
+            self.assertIn("解析超时", live.stage_labels(result)[0][1])
+            self.assertTrue(live.measured(result, "live_dns"))
+            self.assertFalse(live.measured(result, "live_ipv6"))
+            self.assertEqual(state(result, "dns"), "unknown")
+            self.assertEqual(state(result, "ipv6"), "unknown")
+            self.assert_redacted(result)
+        for partial in (sample("dns_timeout"), sample("tls", "dns_timeout")):
+            self.assertFalse(live._valid(partial))
+            raw = {"schema": 1, "baseline": partial}
+            self.assertEqual(state(raw, "dns"), "unknown")
+            self.assertEqual(state(raw, "ipv6"), "unknown")
         self.create_socket.assert_not_called()
 
     def test_only_explicit_local_connect_denials_count_as_denied(self):
@@ -144,8 +164,10 @@ class LiveNetworkTests(unittest.TestCase):
         prompts = Mock(return_value=True)
         result = live.collect("wifi", ask=prompts)
         self.assertEqual(prompts.call_count, 2)
-        self.assertEqual(self.run.call_count, 3)
+        self.assertEqual(self.run.call_count, 2)
         self.assertEqual(self.wifi.call_count, 4)
+        self.tunnel.assert_not_called()
+        self.assertEqual(result["baseline"], result["wifi"]["before"])
         self.assertEqual(result["wifi"], {"changed": True, "before": sample(), "after": sample()})
         self.assertEqual(state(result, "wifi"), "pass")
         self.assert_redacted(result)
@@ -169,14 +191,16 @@ class LiveNetworkTests(unittest.TestCase):
     def test_disconnect_uses_pinned_addresses_and_requires_recovery(self):
         self.tunnel.side_effect = [True, True, False, False, True, True]
         denied = PermissionError(errno.EACCES, PRIVATE)
-        self.sock.connect.side_effect = [None] * 4 + [denied] * 4 + [None] * 2
+        self.sock.connect.side_effect = [None] * 2 + [denied] * 4 + [None] * 2
         # A new lookup during the outage or recovery would exhaust the side effect.
-        self.run.side_effect = [lookup(V4, V6), lookup(V4, V6)]
+        self.run.side_effect = [lookup(V4, V6)]
         prompts = Mock(return_value=True)
         result = live.collect("disconnect", ask=prompts)
         self.assertEqual(state(result, "disconnect"), "pass")
         self.assertEqual(result["disconnect"]["attempts"], [sample("denied", "denied")] * 2)
-        self.assertEqual(self.sock.connect.call_args_list, [call((V4, 443)), call((V6, 443))] * 5)
+        self.assertEqual(self.sock.connect.call_args_list, [call((V4, 443)), call((V6, 443))] * 4)
+        self.assertEqual(result["baseline"], result["disconnect"]["before"])
+        self.run.assert_called_once()
         self.assertEqual(self.tunnel.call_count, 6)
         self.assertEqual(prompts.call_count, 3)
         self.assertIn("恢复隧道", self.output.getvalue())
@@ -187,9 +211,9 @@ class LiveNetworkTests(unittest.TestCase):
 
     def test_disconnect_skips_unsafe_or_inconsistent_stages(self):
         for links, expected_connections, expected_questions in (
-            ([None], 2, 1), ([False], 2, 1), ([True, False], 4, 1),
-            ([True, True, None, True, True], 6, 3), ([True, True, True, None], 4, 3),
-            ([True, True, False, None, False], 8, 3),
+            ([None], 0, 1), ([False], 0, 1), ([True, False], 2, 1),
+            ([True, True, None, True, True], 4, 3), ([True, True, True, None], 2, 3),
+            ([True, True, False, None, False], 6, 3),
         ):
             prompts = Mock(return_value=True)
             self.sock.connect.reset_mock()
@@ -229,7 +253,7 @@ class LiveNetworkTests(unittest.TestCase):
         self.output.truncate(0)
         self.output.seek(0)
         self.tunnel.side_effect = [True, True, False]
-        self.sock.connect.side_effect = [None] * 4 + [KeyboardInterrupt()]
+        self.sock.connect.side_effect = [None] * 2 + [KeyboardInterrupt()]
         with self.assertRaises(KeyboardInterrupt):
             live.collect("disconnect", ask=lambda _: True)
         self.assertIn("恢复隧道", self.output.getvalue())
@@ -238,13 +262,101 @@ class LiveNetworkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.collect("invalid")
         self.run.assert_not_called()
-        self.read.side_effect = [EOFError(), KeyboardInterrupt()]
-        result = live.collect("both")
-        self.assertEqual(result["wifi"], {})
-        self.assertEqual(result["disconnect"], {})
+        for drill in ("wifi", "disconnect", "both"):
+            for response in (EOFError(), KeyboardInterrupt(), "q", "skip"):
+                with self.subTest(drill=drill, response=response):
+                    self.read.side_effect = [response]
+                    result = live.collect(drill)
+                    self.assertNotIn("baseline", result)
+                    self.assertEqual(result.get("wifi", {}), {})
+                    self.assertEqual(result.get("disconnect", {}), {})
+                    self.assertEqual(state(result, "dns"), "unknown")
+                    self.assertFalse(live.measured(result, "live_ipv6"))
         self.tunnel.assert_not_called()
         self.wifi.assert_not_called()
+        self.run.assert_not_called()
+        self.create_socket.assert_not_called()
+
+    def test_absent_tunnel_or_unobservable_association_never_triggers_lookup(self):
+        for link in (False, None, 1):
+            self.tunnel.return_value = link
+            self.wifi.return_value = PRIVATE
+            for drill in ("disconnect", "both"):
+                prompts = Mock(return_value=True)
+                result = live.collect(drill, ask=prompts)
+                self.assertNotIn("baseline", result)
+                prompts.assert_called_once()
+        self.wifi.return_value = None
+        self.assertNotIn("baseline", live.collect("wifi", ask=lambda _: True))
+        self.run.assert_not_called()
+        self.create_socket.assert_not_called()
+
+    def test_confirm_and_verify_before_first_dns_then_reuse_baseline_in_both(self):
+        sequence = []
+        def confirm(_):
+            sequence.append("confirm")
+            return True
+
+        def tunnel():
+            sequence.append("tunnel")
+            return next(links)
+
+        def resolve(*args, **kwargs):
+            sequence.append("dns")
+            return lookup(V4, V6)
+
+        self.tunnel.side_effect = tunnel
+        self.run.side_effect = resolve
+        links = iter([True] * 6 + [False, False, True, True])
+        self.wifi.side_effect = [PRIVATE, PRIVATE, PRIVATE + "-two", PRIVATE + "-two"]
+        denied = PermissionError(errno.EACCES, PRIVATE)
+        self.sock.connect.side_effect = [None] * 6 + [denied] * 4 + [None] * 2
+        result = live.collect("both", ask=confirm)
+        self.assertEqual(sequence[:9], ["confirm", "tunnel", "dns", "tunnel", "confirm",
+                                        "tunnel", "dns", "tunnel", "confirm"])
+        self.assertEqual(sequence[9:12], ["tunnel", "dns", "tunnel"])
+        self.assertEqual(self.run.call_count, 3)
+        self.assertEqual(result["baseline"], result["wifi"]["before"])
+        self.assertEqual(state(result, "wifi"), "pass")
+        self.assertEqual(state(result, "disconnect"), "pass")
+        self.assert_redacted(result)
+
+    def test_both_stops_on_cancellation_and_rechecks_tunnel_after_handoff(self):
+        for observations, answers in (([True, True], [True, False]),
+                                      ([True, True, None], [True, True]),
+                                      ([True, True, False], [True, True])):
+            self.tunnel.side_effect = observations
+            self.wifi.side_effect = ["one", "one", "two"]
+            self.run.reset_mock()
+            self.create_socket.reset_mock()
+            result = live.collect("both", ask=Mock(side_effect=answers))
+            self.assertEqual(result, {"schema": 1, "baseline": sample(), "wifi": {}, "disconnect": {}})
+            self.run.assert_called_once()
+            self.assertEqual(self.create_socket.call_count, 2)
+
+    def test_both_skips_disconnect_after_a_failed_wifi_check(self):
+        self.tunnel.return_value = True
+        self.wifi.side_effect = ["one", "one", "two", "two"]
+        self.run.side_effect = [lookup(V4, V6), subprocess.TimeoutExpired(PRIVATE, 4)]
+        result = live.collect("both", ask=Mock(side_effect=[True, True]))
+        self.assertEqual(state(result, "wifi"), "unknown")
+        self.assertEqual(result["wifi"]["after"], sample("dns_timeout", "dns_timeout"))
+        self.assertEqual(result["disconnect"], {})
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.create_socket.call_count, 2)
+
+    def test_disconnect_requires_confirmation_and_tunnel_before_dns(self):
+        sequence = Mock()
+        self.tunnel.side_effect = [True, True]
+        sequence.attach_mock(self.tunnel, "tunnel")
+        sequence.attach_mock(self.run, "resolve")
+        sequence.attach_mock(self.create_socket, "connect")
+        sequence.ask.side_effect = [True, False]
+        result = live.collect("disconnect", ask=sequence.ask)
+        self.assertEqual([item[0] for item in sequence.mock_calls[:4]], ["ask", "tunnel", "resolve", "connect"])
+        self.assertEqual(result["baseline"], sample())
         self.run.assert_called_once()
+        self.assert_redacted(result)
 
     def test_evaluation_ignores_cached_verdicts_and_never_touches_network(self):
         for observation in (None, [], {}, {"schema": True, "baseline": sample()},

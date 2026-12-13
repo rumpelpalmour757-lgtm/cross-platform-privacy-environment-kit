@@ -27,6 +27,22 @@ CHECK_LABELS_ZH = {
     "runtime_environment_and_policy_boundaries": "运行态图形 / TPM 健康度与平台合规边界",
 }
 _STATUS_LABELS = {"pass": "已通过", "gap": "存在缺口", "unknown": "待核实"}
+_SHARE_MARKER = '<meta name="privacy-kit-report" content="share">'
+_SHARE_TITLE = '<title>网络环境检查结论 · 脱敏分享版</title>'
+
+
+def is_share_page(path):
+    """Recognize a renamed share page, including pre-marker versions 0.5 and 0.6.0."""
+    with path.open("rb") as handle:
+        header = handle.read(8192)
+    return _SHARE_MARKER.encode() in header or _SHARE_TITLE.encode() in header
+
+
+def _project_unchecked(report):
+    boundary = report.get("clientBoundary")
+    data = boundary.get("data") if isinstance(boundary, dict) and boundary.get("status") == "collected" else None
+    bridges = data.get("localMcpBridges") if isinstance(data, dict) else None
+    return isinstance(bridges, dict) and bridges.get("projectMcpConfigInspected") is not True
 
 
 def _conclusions(report):
@@ -56,7 +72,9 @@ def _conclusions(report):
         seen.add(key)
     # Even a complete-looking report must not get a green live result from
     # a cached summary alone. Neither evaluator performs any network calls.
-    for key, (observed, _) in live_network.evaluate(report.get("liveNetwork")).items():
+    if statuses["local_mcp_host_bridges"] == "pass" and _project_unchecked(report):
+        statuses["local_mcp_host_bridges"] = "unknown"
+    for key, (observed, _) in live_network.evaluate(network_monitor.live_observations(report)).items():
         if statuses[key] != observed:
             statuses[key] = "unknown"
     if (statuses["live_monitor"] != "unknown" and
@@ -74,7 +92,7 @@ def _probe_label(report, key, status):
         return "仍可连接" if key == "live_disconnect" else "本机拒绝"
     if status == "pass":
         return "联网实测"
-    raw = report.get("liveNetwork")
+    raw = network_monitor.live_observations(report)
     if raw is None:
         return "未实测"
     if not isinstance(raw, dict) or type(raw.get("schema")) is not int or raw["schema"] != 1:
@@ -88,6 +106,8 @@ def _probe_label(report, key, status):
         if not live_network.measured(raw, "live_dns"):
             return "证据不足"
         row = raw["baseline"]
+        if row["ipv4"] == "dns_timeout":
+            return "解析超时" if key == "live_dns" else "未实测"
         if key == "live_dns":
             return "无可测地址" if all(v == "no_address" for v in row.values()) else "证据不足"
         return {"no_address": "未实测", "timeout": "实测超时", "denied": "本机拒绝",
@@ -98,6 +118,8 @@ def _probe_label(report, key, status):
     if not isinstance(drill, dict) or not live_network._valid(drill.get("before")):
         return "证据不足"
     before, after = drill["before"], drill.get("after")
+    if before["ipv4"] == "dns_timeout" or (live_network._valid(after) and after["ipv4"] == "dns_timeout"):
+        return "解析超时"
     if phase == "wifi" and drill.get("changed") is True and live_network._valid(after):
         if any(before[f] == "tls" and after[f] == "timeout" for f in live_network.FAMILIES):
             return "实测超时"
@@ -121,12 +143,14 @@ def _label(report, key, status):
         if status == "pass":
             return "连续采样"
         reason = network_monitor.reason(raw)
-        return {"not_measured": "未实测", "timeout": "实测超时", "cancelled": "已取消",
+        return {"not_measured": "未实测", "timeout": "实测超时", "dns_timeout": "解析超时", "cancelled": "已取消",
                 "unavailable": "连接未完成"}.get(reason, "证据不足")
     if key.startswith("live_"):
         return _probe_label(report, key, status)
     if key in ("exit_ip_reputation", "runtime_environment_and_policy_boundaries"):
         return "需另行核实"
+    if key == "local_mcp_host_bridges" and status == "unknown" and _project_unchecked(report):
+        return "未检查项目"
     if status == "unknown":
         return "证据不足"
     if key in ("network_collector", "routing_and_ipv6_surface", "system_dns_observations",
@@ -163,9 +187,10 @@ def render_share_html(report: dict) -> str:
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+{_SHARE_MARKER}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>网络环境检查结论 · 脱敏分享版</title>
+{_SHARE_TITLE}
 <style>
 * {{ box-sizing: border-box; }}
 body {{ margin: 0; background: #f3f6f7; color: #183347;

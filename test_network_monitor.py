@@ -41,7 +41,7 @@ class MonitorTests(unittest.TestCase):
         for invalid in (None, False, True, 9, 301, -30, "10", 30.0, [], {}):
             with self.subTest(value=invalid), self.assertRaises(ValueError):
                 monitor.collect(invalid)
-        for kwargs in ({"on_sample": 0}, {"cancelled": "stop"}):
+        for kwargs in ({"on_sample": 0}, {"cancelled": "stop"}, {"on_ready": 1}):
             with self.assertRaises(ValueError):
                 monitor.collect(30, **kwargs)
         self.wifi.assert_not_called()
@@ -92,7 +92,10 @@ class MonitorTests(unittest.TestCase):
     def test_no_new_connection_after_cancel_or_deadline(self):
         raw = monitor.collect(30, cancelled=lambda: self.connect.called)
         self.assertEqual(self.connect.call_count, 1)
-        self.assertEqual(raw, record(end="cancelled"))
+        self.assertEqual(raw, dict(record(end="cancelled"), partial={"ipv4": "tls"}))
+        self.assertTrue(monitor.measured(raw))
+        self.assertIsNone(monitor.baseline(raw))
+        self.assertEqual(monitor.reason(raw), "cancelled")
 
         def delayed_lookup():
             self.advance(12)
@@ -103,6 +106,103 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.connect.call_count, 1)
         self.assertEqual(raw, record(end="incomplete"))
         self.assertEqual(monitor.reason(raw), "insufficient")
+
+    def test_deadline_retains_last_ipv4_without_fabricating_ipv6(self):
+        for value, status, reason in (("timeout", "unknown", "timeout"),
+                                      ("denied", "gap", "denied"),
+                                      ("tls", "unknown", "insufficient")):
+            with self.subTest(value=value):
+                self.now = 0
+                self.connect.reset_mock()
+                progress = []
+
+                def late(address):
+                    if self.now >= 9:
+                        self.assertEqual(address, "test-target-a")
+                        self.advance(4)
+                        return value
+                    return "tls"
+
+                self.connect.side_effect = late
+                raw = monitor.collect(10, on_sample=progress.append)
+                self.assertEqual(self.connect.call_count, 7)
+                self.assertEqual(progress, [1, 2, 3])
+                self.assertEqual(raw, dict(record(row(), row(), row(), end="incomplete"),
+                                           partial={"ipv4": value}))
+                restored = json.loads(json.dumps(raw))
+                self.assertEqual(monitor.samples(restored)[-1], row(value, "not_measured"))
+                self.assertEqual(monitor.baseline(restored), row())
+                self.assertEqual(monitor.reason(restored), reason)
+                verdict, detail = monitor.evaluate(restored)
+                self.assertEqual(verdict, status)
+                self.assertIn("IPv6 未实测", detail)
+                self.assertIn("IPv6 3/3", detail)
+                self.assertNotIn("test-target", json.dumps(raw))
+                if value == "timeout":
+                    self.assertIn("IPv4 3/4 轮连接成功，超时 1 轮", detail)
+
+    def test_partial_first_round_never_becomes_baseline_or_ready(self):
+        def late(_address):
+            self.advance(11)
+            return "timeout"
+
+        self.connect.side_effect = late
+        raw = monitor.collect(10, on_ready=self.fail, on_sample=self.fail)
+        self.assertTrue(monitor.measured(raw))
+        self.assertIsNone(monitor.live_observations({"networkMonitor": raw}))
+        self.assertIsNone(monitor.baseline(raw))
+        self.assertEqual(monitor.reason(raw), "timeout")
+        self.assertEqual(monitor.samples(raw), [row("timeout", "not_measured")])
+        self.assertEqual(self.connect.call_count, 1)
+
+    def test_interruption_during_ipv6_retains_ipv4_result_only(self):
+        self.connect.side_effect = ["denied", KeyboardInterrupt()]
+        raw = monitor.collect(30, on_sample=self.fail, on_ready=self.fail)
+        self.assertEqual(raw, dict(record(end="cancelled"), partial={"ipv4": "denied"}))
+        self.assertEqual(monitor.reason(raw), "cancelled")
+        self.assertIn("本机拒绝 1 轮", monitor.evaluate(raw)[1])
+        self.assertEqual(self.connect.call_count, 2)
+
+    def test_resolution_timeout_cannot_look_like_an_empty_lookup(self):
+        def late():
+            self.advance(11)
+            return {"dns_timeout": True}
+
+        self.resolve.side_effect = late
+        raw = monitor.collect(10, on_ready=self.fail)
+        self.assertEqual(raw, record(row("dns_timeout", "dns_timeout"), end="incomplete"))
+        self.assertEqual(monitor.reason(raw), "dns_timeout")
+        status, detail = monitor.evaluate(raw)
+        self.assertEqual(status, "unknown")
+        self.assertIn("解析超时", detail)
+        self.connect.assert_not_called()
+
+    def test_ready_after_first_reachable_complete_round_only(self):
+        target = {"ipv4": "target"}
+        self.resolve.side_effect = [{"dns_timeout": True}, target, target, target]
+        self.connect.side_effect = ["timeout", "tls", "tls"]
+        events = []
+        raw = monitor.collect(10, on_sample=events.append, on_ready=lambda: events.append("ready"))
+        self.assertEqual(events, [1, 2, 3, "ready", 4])
+        self.assertEqual(monitor.evaluate(raw)[0], "unknown")
+        self.assertEqual(self.connect.call_count, 3)
+
+    def test_cancel_on_first_completed_sample_suppresses_ready(self):
+        counts = []
+        raw = monitor.collect(10, on_sample=counts.append, on_ready=self.fail, cancelled=lambda: bool(counts))
+        self.assertEqual(raw, record(row(), end="cancelled"))
+        self.assertEqual(counts, [1])
+        self.assertEqual(self.resolve.call_count, 1)
+
+    def test_missing_copy_uses_only_a_valid_first_complete_round(self):
+        raw = record(row(), row(), row())
+        source = {"networkMonitor": raw}
+        self.assertEqual(monitor.live_observations(source), {"schema": 1, "baseline": row()})
+        self.assertNotIn("liveNetwork", source)
+        for invalid in (None, False, {}, {"schema": 1, "baseline": row("timeout")}):
+            source["liveNetwork"] = invalid
+            self.assertIs(monitor.live_observations(source), invalid)
+            self.assertTrue(monitor.conflicts(source))
 
     def test_cancel_after_successful_rounds_never_gives_a_pass(self):
         self.wifi.side_effect = ["fixed"] * 3 + [KeyboardInterrupt()]
@@ -174,6 +274,13 @@ class MonitorTests(unittest.TestCase):
             dict(base, samples=[row()] * 101), record(None), record([]), record({"ipv4": "tls"}),
             record(row(), row("private-string"), row()), record(row(), row(v6=[]), row()),
             record(row(), dict(row(), extra="private-string"), row()),
+            record(row("dns_timeout")), dict(base, partial={"ipv4": "timeout"}),
+            dict(base, end="incomplete", partial={}), dict(base, end="incomplete", partial=[]),
+            dict(base, end="incomplete", partial={"ipv6": "tls"}),
+            dict(base, end="incomplete", partial={"ipv4": "dns_timeout"}),
+            dict(base, end="incomplete", partial={"ipv4": "private-string"}),
+            dict(base, end="incomplete", partial={"ipv4": "tls", "extra": "private-string"}),
+            dict(base, end="incomplete", samples=[row()] * 100, partial={"ipv4": "timeout"}),
         ):
             with self.subTest(bad=bad):
                 self.assertFalse(monitor.measured(bad))

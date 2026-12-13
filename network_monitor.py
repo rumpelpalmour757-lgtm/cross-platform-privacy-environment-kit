@@ -16,21 +16,25 @@ MAX_SECONDS = 300
 INTERVAL = 3
 MAX_SAMPLES = MAX_SECONDS // INTERVAL
 _FIELDS = {"schema", "end", "samples", "wifiSeen", "wifiChanges"}
+_PARTIAL_FIELDS = _FIELDS | {"partial"}
 
 
-def collect(seconds, *, on_sample=None, cancelled=None):
+def collect(seconds, *, on_sample=None, cancelled=None, on_ready=None):
     """Sample explicitly. Caller discloses the network request before opting in.
 
-    Notify on_sample(count) with a number only. Poll cancelled() between
+    Notify on_sample(count) with a number only. Call on_ready() once after
+    a complete round with at least one verified TLS connection. Poll cancelled() between
     bounded I/O calls and while waiting. Never catch up with a burst of probes.
     An operation already in progress may finish after the sampling deadline.
     """
     if (type(seconds) is not int or not MIN_SECONDS <= seconds <= MAX_SECONDS
             or (on_sample is not None and not callable(on_sample))
+            or (on_ready is not None and not callable(on_ready))
             or (cancelled is not None and not callable(cancelled))):
         raise ValueError("Invalid network monitoring duration or callback")
     raw = {"schema": 1, "end": "complete", "samples": [], "wifiSeen": 0, "wifiChanges": 0}
     previous = None
+    row = {}
     next_start = monotonic()
     deadline = next_start + seconds
 
@@ -54,10 +58,17 @@ def collect(seconds, *, on_sample=None, cancelled=None):
                 break
             addresses = live._resolve()
             row = {}
-            for family in live.FAMILIES:
-                if stop():
-                    return raw
-                row[family] = live._connect(addresses[family]) if family in addresses else "no_address"
+            if addresses.get("dns_timeout") is True:
+                # Resolution has already finished. This is evidence even if its
+                # timeout used up the remaining time. No address can be probed.
+                row = dict.fromkeys(live.FAMILIES, "dns_timeout")
+            else:
+                for family in live.FAMILIES:
+                    if stop():
+                        break
+                    row[family] = live._connect(addresses[family]) if family in addresses else "no_address"
+                if len(row) < len(live.FAMILIES):
+                    break
             raw["samples"].append(row)
             if wifi is not None:
                 raw["wifiSeen"] += 1
@@ -68,13 +79,22 @@ def collect(seconds, *, on_sample=None, cancelled=None):
                 raw["end"] = "complete"
             if on_sample is not None:
                 on_sample(len(raw["samples"]))
+            if on_ready is not None and "tls" in row.values():
+                if stop():
+                    break
+                on_ready()
+                on_ready = None
     except KeyboardInterrupt:
         raw["end"] = "cancelled"
+    # Keep the finished IPv4 outcome even if the cutoff occurs before IPv6
+    # or the user cancels during IPv6. Do not count a partial round as complete.
+    if len(row) == 1:
+        raw["partial"] = row
     return raw
 
 
 def _valid(raw):
-    if not isinstance(raw, dict) or len(raw) != len(_FIELDS) or set(raw) != _FIELDS:
+    if not isinstance(raw, dict) or raw.keys() not in (_FIELDS, _PARTIAL_FIELDS):
         return False
     rows, seen, changes = raw["samples"], raw["wifiSeen"], raw["wifiChanges"]
     if (type(raw["schema"]) is not int or raw["schema"] != 1
@@ -83,21 +103,40 @@ def _valid(raw):
             or type(seen) is not int or not 0 <= seen <= len(rows)
             or type(changes) is not int or not 0 <= changes <= max(0, seen - 1)):
         return False
+    if "partial" in raw:
+        part = raw["partial"]
+        if (raw["end"] == "complete" or len(rows) >= MAX_SAMPLES
+                or not isinstance(part, dict) or part.keys() != {"ipv4"}
+                or part["ipv4"] not in live.RESULTS or part["ipv4"] == "dns_timeout"):
+            return False
     return all(isinstance(row, dict) and len(row) == 2 and live._valid(row) for row in rows)
 
 
 def measured(raw):
-    return _valid(raw) and bool(raw["samples"])
+    return _valid(raw) and bool(raw["samples"] or raw.get("partial"))
 
 
 def samples(raw):
     """Bounded, ordered, private status strips with no clocks or identifiers."""
-    return [dict(row) for row in raw["samples"]] if _valid(raw) else []
+    if not _valid(raw):
+        return []
+    result = [dict(row) for row in raw["samples"]]
+    if "partial" in raw:
+        result.append(dict(raw["partial"], ipv6="not_measured"))
+    return result
 
 
 def baseline(raw):
     """Reuse the first observation for the ordinary DNS/IPv6 checks."""
-    return dict(raw["samples"][0]) if measured(raw) else None
+    return dict(raw["samples"][0]) if _valid(raw) and raw["samples"] else None
+
+
+def live_observations(report):
+    """Restore a missing first-sample copy, without overriding contradictory evidence."""
+    if "liveNetwork" in report:
+        return report["liveNetwork"]
+    first = baseline(report.get("networkMonitor"))
+    return {"schema": 1, "baseline": first} if first else None
 
 
 def conflicts(report):
@@ -111,6 +150,11 @@ def conflicts(report):
             or "wifi" in raw or "disconnect" in raw)
 
 
+def _observations(raw):
+    """All actual outcomes in order, never a fabricated IPv6 result."""
+    return raw["samples"] + [raw["partial"]] if "partial" in raw else raw["samples"]
+
+
 def reason(raw):
     """Fixed codes for the separate share sheet. Saved verdicts are never inputs."""
     if raw is None:
@@ -119,11 +163,13 @@ def reason(raw):
         return "insufficient"
     if raw["end"] == "cancelled":
         return "cancelled"
-    rows = raw["samples"]
+    rows = _observations(raw)
     states = set()
     for family in live.FAMILIES:
         worked = False
         for row in rows:
+            if family not in row:
+                continue
             value = row[family]
             if worked and value == "denied":
                 return "denied"
@@ -132,6 +178,8 @@ def reason(raw):
             states.add(value)
     if "timeout" in states:
         return "timeout"
+    if "dns_timeout" in states:
+        return "dns_timeout"
     if states - {"tls"}:
         return "unavailable"
     if len(rows) < 3 or raw["end"] != "complete":
@@ -140,13 +188,19 @@ def reason(raw):
 
 
 def _family_summary(rows, family):
-    values = [row[family] for row in rows]
+    values = [row[family] for row in rows if family in row]
+    if not values:
+        return "未实测"
     successes = values.count("tls")
     if all(value == "no_address" for value in values):
         return "无可测地址"
-    result = f"{successes}/{len(rows)} 轮连接成功"
+    result = f"{successes}/{len(values)} 轮连接成功"
     if "timeout" in values:
         result += f"，超时 {values.count('timeout')} 轮"
+    if "denied" in values:
+        result += f"，本机拒绝 {values.count('denied')} 轮"
+    if "dns_timeout" in values:
+        result += f"，解析超时 {values.count('dns_timeout')} 轮"
     if values[0] == values[-1] == "tls" and successes < len(values):
         result += "，中途异常，末轮恢复"
     return result
@@ -159,17 +213,20 @@ def evaluate(raw):
         return "unknown", "未启用持续网络体检。"
     if not _valid(raw):
         return "unknown", "持续体检记录不完整或相互矛盾。"
-    rows = raw["samples"]
+    rows = _observations(raw)
     status, explanation = {
         "cancelled": ("unknown", "已取消持续体检。"),
         "insufficient": ("unknown", "未完成至少三轮采样，或到期时仍有未完成的探测。"),
         "timeout": ("unknown", "采样出现超时，无法确认原因。"),
+        "dns_timeout": ("unknown", "域名解析超时，该轮没有发起连接。"),
         "unavailable": ("unknown", "未能在每轮确认 IPv4 和 IPv6 均可用。"),
         "denied": ("gap", "此前可用的连接在后续采样中被本机明确拒绝。"),
         "stable": ("pass", "各轮 IPv4 和 IPv6 均完成了加密连接。"),
     }[code]
     if not rows:
         return status, explanation
+    if "partial" in raw:
+        explanation += "末轮未完成，IPv6 未实测。"
     counts = "。".join(
         f"{label} {_family_summary(rows, family)}" for label, family in zip(("IPv4", "IPv6"), live.FAMILIES)
     )
