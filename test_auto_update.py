@@ -685,6 +685,9 @@ class NewFileTests(SandboxTestCase):
         local_output = [
             "env-health.html", "mobile/env-health.html", "env-health.json", "mobile/env-health-today.json",
             "evidence/routes.json", "evidence/dns.txt",
+            ".cppek-review-fixture.json", "nested/.cppek-review-fixture.json",
+            "clash-guard-backup/fixture/manifest.json", ".v2rayn-restore-test/previous/local.json",
+            ".v2rayn-backup-test/data/local.json",
             "CPPEK-LanDnsGuard-before-20260105.wfw", "CPPEK-KillSwitch-20260105.jsonl",
             "notes/scratch.bak", ".DS_Store", ".vscode/settings.json", ".venv/pyvenv.cfg", ".env",
             "guiConfigs/guiNConfig.json", "sources/article.md", "research-reports/a.md",

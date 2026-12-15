@@ -571,7 +571,10 @@ console.log(JSON.stringify(results));
         self.assertIn(f"## v{version}", changelog)
         # Spots that went stale before: badge, download link, page title, page script, cover image.
         self.assertTrue(f'alt="版本 v{version}"' in readme, "README version badge is stale")
-        self.assertTrue(f"/releases/tag/v{version}" in readme, "README download link is stale")
+        self.assertTrue(f"/releases/tag/v{version}" in readme, "README version check is stale")
+        for page in (readme, ui_html):
+            self.assertIn('href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/latest"', page)
+            self.assertIn("查看最新正式版", page)
         title = re.search(r"<title>(.*?)</title>", ui_html, re.S).group(1)
         self.assertIn(f"v{version}", title)
         app_js = (REPO / "docs" / "app.js").read_text(encoding="utf-8")

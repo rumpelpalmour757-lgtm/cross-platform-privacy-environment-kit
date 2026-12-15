@@ -33,3 +33,9 @@ guiNConfig.json
 research-reports/
 sources/
 THIRD-PARTY-NOTICE.md
+
+# 双账户本机复测记录及离线恢复目录
+.cppek-review-*.json
+.v2rayn-restore-*/
+.v2rayn-backup-*/
+clash-guard-backup/

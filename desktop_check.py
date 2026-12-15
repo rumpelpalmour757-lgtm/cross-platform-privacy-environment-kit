@@ -177,6 +177,8 @@ class DesktopCheck:
         self.offline.pack(side="left")
         self.online = ttk.Button(controls, text="连续采样 30 秒…", command=self.confirm_sample)
         self.online.pack(side="left", padx=10)
+        self.review = ttk.Button(controls, text="恢复与验收…", command=self.open_review)
+        self.review.pack(side="left")
         self.stop = ttk.Button(controls, text="停止", command=self.cancel, state="disabled")
         self.stop.pack(side="right")
         self.bar = ttk.Progressbar(body, mode="indeterminate")
@@ -232,6 +234,11 @@ class DesktopCheck:
                               if result else f"共 {len(rows)} 项检查")
         self.export.configure(state="normal" if result else "disabled")
 
+    def open_review(self):
+        from review_window import ReviewWindow
+        if not self.busy:
+            ReviewWindow(self.root)
+
     def confirm_sample(self):
         from tkinter import messagebox
         if not self.busy and messagebox.askyesno("允许本次联网采样？", CONSENT, default="no", parent=self.root):
@@ -245,6 +252,7 @@ class DesktopCheck:
         self.show_results(None)
         self.offline.configure(state="disabled")
         self.online.configure(state="disabled")
+        self.review.configure(state="disabled")
         self.stop.configure(state="normal")
         self.note.configure(text="正在读取本机设置，请稍候…")
         self.bar.grid()
@@ -274,6 +282,7 @@ class DesktopCheck:
                 self.busy = False
                 self.offline.configure(state="normal")
                 self.online.configure(state="normal")
+                self.review.configure(state="normal")
                 self.stop.configure(state="disabled")
                 if self.stop_event.is_set():
                     self.note.configure(text="已停止，本次结果未保留。")

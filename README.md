@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/tag/v0.6.1"><img alt="版本 v0.6.1" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.7.0" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -35,7 +35,7 @@
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/"><img alt="打开交互式工作台（GitHub Pages）" src="docs/images/home/cta-workbench.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/download/v0.6.1/cross-platform-privacy-environment-kit-v0.6.1.zip"><img alt="下载发布包（v0.6.1）" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases/latest"><img alt="查看最新正式版" src="docs/images/home/cta-download.svg" width="171" height="38"></a>
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
@@ -45,7 +45,9 @@
 
 ## 快速开始
 
-**v0.6.1** 修复了演练提前联网、个人报告误覆盖分享版和采样不完整时的判定问题。默认离线，只读检查本机设置。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
+**v0.7.0** 在桌面新增「恢复与验收」。可先检查客户端冲突、对比新旧规则、查看双账户验收命令和离线急救说明。默认不联网，不改变系统网络。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
+
+[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.7.0 发布包时，确认页面路径以 `/releases/tag/v0.7.0` 结尾，并查看程序窗口中的版本。若尚未发布，可使用上面的主分支源码。
 
 升级时请解压到新目录，保留旧目录里的个人配置和历史报告。不要把旧版脚本和新文件混在一起。Windows 自动化若调用 `Test-ProxyState.ps1`，请先看[断线结果与退出码变化](WINDOWS-KILL-SWITCH.md#断线结果与退出码变化)。在预期断开的阶段，未观察到连接的失败或超时现在返回 2，表示需要复核。
 
@@ -58,6 +60,19 @@
 3. 点「导出脱敏结论」，选一个新的 HTML 文件名。**对外只发分享版**，默认名为 `privacy-summary.html`。桌面窗口不会覆盖同名文件。
 
 「连续采样 30 秒」会在确认后联网，测试站点能看到来源 IP。等窗口提示后再手动切换 Wi-Fi，确保换网前有可用的连接记录。点「停止」后，当前检查可能还需片刻才能返回。手机上的网页工作台只提供说明和命令，不能直接读取你的设备。
+
+### 主账户要保持联网时
+
+**不要直接安装按网卡生效的断网规则。** 这类规则可能连带影响同机的主账户。先点「恢复与验收」里的「客户端检查」，核对多个程序、DNS 和 Windows 网卡规则的线索。检查结果只在本机显示，原有脱敏分享版保持不变。
+
+| 需要做的事 | 从哪里开始 |
+| --- | --- |
+| 复查客户端和主账户风险 | 运行 [client_review.py](client_review.py)，不会启动或停止客户端 |
+| 更新前对比两份规则 | 打开「规则对比」，或运行 [routing_review.py](routing_review.py)，只显示变更数量、顺序和动作 |
+| 断网、重启、唤醒或换网后复测 | 两个账户分别运行 [account_review.py](account_review.py)。每次确认后才联网，需在同一账户保留本轮复测码 |
+| 恢复配置 | 新的 v2rayN 快照自带「断网急救.txt」。仅 Windows 可在明确授权后替换原配置，替换或复核失败时尝试撤回 |
+
+[查看离线急救、恢复范围与双账户操作指南](RECOVERY.md)。这套工具不负责安装、切换或移除账户级网络限制。
 
 ### 生成体检单和分享版
 
@@ -125,7 +140,7 @@ Wi-Fi 只在本次进程内比较网络名称，不扫描周边网络，不把�
 
 ### Windows 常用命令（默认先只读）
 
-修改防火墙前请先读[使用限制与回退说明](WINDOWS-KILL-SWITCH.md)。脚本未做代码签名。先预览或评估规则，保留恢复步骤，避免在受管设备上擅自更改配置。
+**以下按网卡生效的规则会影响使用该网卡的其他账户。** 修改防火墙前请先读[使用限制与回退说明](WINDOWS-KILL-SWITCH.md)。脚本未做代码签名。先预览或评估规则，保留恢复步骤，避免在受管设备上擅自更改配置。
 
 <details>
 <summary>只读体检与结果判读</summary>

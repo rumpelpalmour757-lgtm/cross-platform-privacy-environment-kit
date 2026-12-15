@@ -49,7 +49,7 @@ AUTO_COMMIT_PREFIX = "auto-update: "
 REPO_ONLY = {
     ".git", ".gitignore", ".gitattributes", ".github",
     "LICENSE", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md",
-    "README.md", "CLAUDE-PROXY-OPTIMIZATION-GUIDE.md", "PRIVACY-CHECKLIST.md",
+    "README.md", "RECOVERY.md", "CLAUDE-PROXY-OPTIMIZATION-GUIDE.md", "PRIVACY-CHECKLIST.md",
     "docs", "tools", "AUTO-UPDATE.md", "test_public_release.py", "test_auto_update.py",
 }
 EXCLUDED_NAMES = {
@@ -284,6 +284,9 @@ def is_excluded(rel):
     """Private mirrors, caches and local tool output never take part in the sync."""
     name = rel.name.casefold()
     return (any(part in EXCLUDED_NAMES or part in LOCAL_OUTPUT_NAMES for part in rel.parts)
+            or (name.startswith(".cppek-review-") and name.endswith(".json"))
+            or any(part.casefold() == "clash-guard-backup" or part.casefold().startswith(
+                (".v2rayn-backup-", ".v2rayn-restore-")) for part in rel.parts)
             or rel.suffix.lower() in LOCAL_OUTPUT_SUFFIXES
             or (name.startswith("env-health") and name.endswith((".html", ".json"))))
 

@@ -20,7 +20,9 @@ from uuid import uuid4
 CONFIG_NAME = "guiNConfig.json"
 MANIFEST_NAME = "manifest.json"
 PAYLOAD_NAME = "data"
-LAUNCHER_FILES = ("restore.py", "config_snapshot.py")
+FIRST_AID_NAME = "断网急救.txt"
+LEGACY_LAUNCHER_FILES = ("restore.py", "config_snapshot.py")
+LAUNCHER_FILES = (*LEGACY_LAUNCHER_FILES, FIRST_AID_NAME)
 DEFAULT_BACKUP_DIR_NAME = "clash-guard-backup"
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 NETWORK_FS_TYPES = {
@@ -168,6 +170,12 @@ def _windows_current_user_sid():
         kernel32.CloseHandle(token)
 
 
+def _require_private_windows_volume(target):
+    root = ntpath.splitdrive(os.fspath(target))[0] + "\\"
+    if not _windows_volume_supports_acls(root):
+        raise SnapshotError("Cannot verify persistent Windows access controls. Choose a private local NTFS volume.")
+
+
 def restrict_private_permissions(path, *, is_dir=False):
     """Restrict newly created snapshot directories/files to the current user."""
     target = Path(path)
@@ -176,9 +184,7 @@ def restrict_private_permissions(path, *, is_dir=False):
         return
     if sys.platform != "win32" or not isinstance(os, types.ModuleType):
         return
-    root = ntpath.splitdrive(os.fspath(target))[0] + "\\"
-    if not _windows_volume_supports_acls(root):
-        return
+    _require_private_windows_volume(target)
 
     import ctypes
     import ctypes.wintypes as wt
@@ -502,21 +508,70 @@ def ensure_distinct(left, right):
         raise SnapshotError("The snapshot and data directory must not overlap.")
 
 
+def first_aid_text():
+    """Fixed offline instructions. Never interpolate a user path, config or credential."""
+    return """断网急救 · v2rayN 配置快照
+
+先暂停联网任务，确认主账户是否也受影响。在本机处理，避免通过远程桌面操作。
+本工具只恢复配置文件，不修改系统代理、DNS、路由或防火墙，也不会自动启动客户端。
+若系统有独立的网络限制，请由原管理工具的负责人核对。不要清空全机规则。
+
+一、先核对备份
+选择发生故障前已知正常的那一份。本目录包含 data、manifest.json、
+config_snapshot.py、restore.py 和断网急救.txt。快照是明文，可能含口令，勿上传或转发。
+只用自己生成、保存在可信本机目录里的快照。校验值无法证明来源，怀疑被改动时不要运行。
+在这份快照目录打开普通权限的终端，使用本机可信的 Python 3.10 或更高版本。
+
+二、Windows 先校验，再预览
+py -3 -I -B config_snapshot.py verify .
+py -3 -I -B restore.py
+
+确认第一条显示的原目录确实是要恢复的目录，且第二条显示 Restore preview validated。
+退出 v2rayN、托盘程序与代理内核。确认要替换原目录才运行下面这条。
+py -3 -I -B restore.py --apply --client-stopped
+
+三、缺少原目录标记或只想提取副本
+上一级目录必须是可信的本机私有目录。下列命令只创建新副本，原目录保持不动。
+Windows
+py -3 -I -B config_snapshot.py recover . --destination ..
+macOS / Linux 仅提取副本
+python3 -I -B config_snapshot.py recover . --destination ..
+
+四、确认结果
+看到 Config-only restore completed 才表示原位恢复并通过文件复核。手动重开客户端，
+分别复查两个账户的联网情况。文件一致不保证网络恢复。
+如有旧目录，成功时会提示保留路径。替换或复核出错时程序会尝试回滚。
+如提示 Automatic recovery failed 或中途断电，停止重试，勿启动客户端。保留快照、
+原配置目录及其旁边的 .v2rayn-restore-* 目录。previous 是原配置，failed 是待检查的
+替换副本（如有）。请管理员先核对本机文件，再决定如何处理。
+"""
+
+
 def write_restore_launcher(stage, original_source):
     shutil.copyfile(Path(__file__).resolve(), stage / "config_snapshot.py")
+    helper_record = hash_regular_file(stage / "config_snapshot.py")
+    (stage / FIRST_AID_NAME).write_text(first_aid_text(), encoding="utf-8")
     launcher = f'''"""Offline, config-only restore for this snapshot."""
+import hashlib
 from pathlib import Path
+import stat
 import sys
 
 sys.dont_write_bytecode = True
 SNAPSHOT_DIR = Path(__file__).absolute().parent
-ALLOWED_ENTRIES = {{"data", "manifest.json", "config_snapshot.py", "restore.py"}}
+ALLOWED_ENTRIES = {(*LAUNCHER_FILES, PAYLOAD_NAME, MANIFEST_NAME)!r}
 unexpected = sorted(entry.name for entry in SNAPSHOT_DIR.iterdir() if entry.name not in ALLOWED_ENTRIES)
 if unexpected:
     sys.exit("Refusing to run: unexpected files are present in the snapshot directory: "
              + ", ".join(repr(name) for name in unexpected[:5]) + ". Remove them and retry.")
-if str(SNAPSHOT_DIR) not in sys.path:
-    sys.path.insert(0, str(SNAPSHOT_DIR))
+helper = SNAPSHOT_DIR / "config_snapshot.py"
+info = helper.lstat()
+if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or info.st_size != {helper_record["size"]!r}
+        or hashlib.sha256(helper.read_bytes()).hexdigest() != {helper_record["sha256"]!r}):
+    sys.exit("Refusing to run: local restore helper changed.")
+sys.path.insert(0, str(SNAPSHOT_DIR))
 from config_snapshot import main
 
 flags = sys.argv[1:]
@@ -593,13 +648,14 @@ def verify_snapshot(snapshot):
     launcher_record = manifest.get("launcher")
     has_launcher_files = bool(present_entries & set(LAUNCHER_FILES))
     if launcher_record is not None or has_launcher_files:
+        required = LAUNCHER_FILES if FIRST_AID_NAME in present_entries else LEGACY_LAUNCHER_FILES
         if (
             not isinstance(launcher_record, dict)
-            or set(launcher_record.keys()) != set(LAUNCHER_FILES)
-            or not set(LAUNCHER_FILES) <= present_entries
+            or set(launcher_record.keys()) != set(required)
+            or not set(required) <= present_entries
         ):
             raise SnapshotError("The snapshot restore launcher metadata is missing or incomplete.")
-        actual_launcher = {name: hash_regular_file(snapshot / name) for name in LAUNCHER_FILES}
+        actual_launcher = {name: hash_regular_file(snapshot / name) for name in required}
         if actual_launcher != launcher_record:
             raise SnapshotError("The snapshot restore launcher does not match its manifest.")
     payload = snapshot / PAYLOAD_NAME
@@ -688,6 +744,40 @@ def ensure_v2rayn_stopped():
         raise SnapshotError("v2rayN or its proxy core is running, or its state could not be confirmed.")
 
 
+def _directory_id(path):
+    """Track directories across renames. Unreadable is never treated as absent."""
+    check_ancestors(path.parent)
+    try:
+        entry = checked_stat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(entry.st_mode) or not entry.st_ino:
+        raise SnapshotError("Could not establish a stable directory identity for restore.")
+    return entry.st_dev, entry.st_ino
+
+
+def _rollback_restore(target, stage, old_id, old_inventory, new_id):
+    # A rename can finish even if the caller gets interrupted. Inspect actual
+    # directory identities rather than guessing how far promotion got.
+    previous, failed = stage / "previous", stage / "failed"
+    current = _directory_id(target)
+    if current not in (None, old_id, new_id):
+        raise SnapshotError("An unrelated directory appeared at the target.")
+    if old_id is not None and current != old_id:
+        if _directory_id(previous) != old_id or inventory(previous) != old_inventory:
+            raise SnapshotError("The prior directory could not be verified.")
+    if current == new_id:
+        if _directory_id(failed) is not None or _directory_id(target) != new_id:
+            raise SnapshotError("The failed promotion cannot be safely set aside.")
+        target.rename(failed)  # Preserve even unexpected data in a failed publication.
+    if old_id is not None and current != old_id:
+        if _directory_id(target) is not None or _directory_id(previous) != old_id:
+            raise SnapshotError("The rollback destination or source changed.")
+        previous.rename(target)
+    if _directory_id(target) != old_id or (old_id is not None and inventory(target) != old_inventory):
+        raise SnapshotError("Could not verify recovery of the original state.")
+
+
 def restore_snapshot(snapshot, target, *, apply=False, client_stopped=False):
     snapshot, target = local_path(snapshot), local_path(target)
     original_source, expected = verify_snapshot(snapshot)
@@ -695,10 +785,11 @@ def restore_snapshot(snapshot, target, *, apply=False, client_stopped=False):
         raise SnapshotError("The target does not match the data directory recorded in the snapshot.")
     ensure_distinct(snapshot, target)
     check_ancestors(target.parent)
-    had_target = os.path.lexists(target)
-    if had_target:
+    old_id = _directory_id(target)
+    old_inventory = None
+    if old_id is not None:
         require_data_directory(target)
-        inventory(target)
+        old_inventory = inventory(target)
     if not apply:
         return None
     if not client_stopped:
@@ -708,34 +799,55 @@ def restore_snapshot(snapshot, target, *, apply=False, client_stopped=False):
     stage = Path(tempfile.mkdtemp(prefix=".v2rayn-restore-", dir=target.parent))
     prepared = stage / "prepared"
     previous = stage / "previous"
+    stage_id, new_id = _directory_id(stage), None
     try:
         restrict_private_permissions(stage, is_dir=True)
         copy_tree(snapshot / PAYLOAD_NAME, prepared, expected)
-        if had_target != os.path.lexists(target):
-            raise SnapshotError("The target appeared or disappeared during preparation.")
-        if had_target:
-            require_data_directory(target)
-            inventory(target)
+        new_id = _directory_id(prepared)
+        if new_id is None or new_id == old_id:
+            raise SnapshotError("Could not confirm the prepared directory.")
         ensure_v2rayn_stopped()
+        if old_id is not None and inventory(target) != old_inventory:
+            raise SnapshotError("The original files changed during preparation.")
+        if _directory_id(stage) != stage_id or _directory_id(prepared) != new_id or _directory_id(target) != old_id:
+            raise SnapshotError("A directory changed during preparation.")
+        if _directory_id(previous) is not None:
+            raise SnapshotError("The prior data destination is already occupied.")
         try:
-            if had_target:
+            if old_id is not None:
                 target.rename(previous)
+                if _directory_id(previous) != old_id:
+                    raise SnapshotError("The original directory changed during promotion.")
+            if _directory_id(target) is not None:
+                raise SnapshotError("Restore destination appeared during promotion.")
             prepared.rename(target)
-        except (OSError, KeyboardInterrupt) as primary_error:
-            if os.path.lexists(previous):
-                try:
-                    if os.path.lexists(target):
-                        raise OSError("Restore destination appeared during promotion.")
-                    previous.rename(target)
-                except OSError as rollback_error:
-                    raise SnapshotError(
-                        f"Automatic recovery failed. The prior data is still in {previous}."
-                    ) from rollback_error
-            raise SnapshotError("Promotion failed. The prior data remains at its original path if it existed.") from primary_error
-        return previous if had_target else None
+            if _directory_id(target) != new_id or inventory(target) != expected:
+                raise SnapshotError("The installed configuration did not verify.")
+        except (Exception, KeyboardInterrupt) as primary_error:
+            try:
+                if _directory_id(stage) != stage_id:
+                    raise SnapshotError("The restore staging directory changed.")
+                _rollback_restore(target, stage, old_id, old_inventory, new_id)
+            except (Exception, KeyboardInterrupt) as rollback_error:
+                raise SnapshotError(
+                    f"Automatic recovery failed. Keep the target and {stage.name} beside it. "
+                    "Check the previous and failed subdirectories before retrying."
+                ) from rollback_error
+            raise SnapshotError(
+                "Promotion or verification failed. The prior data remains at its original path if it existed. "
+                f"Check {stage.name}/failed beside the target if present."
+            ) from primary_error
+        return previous if old_id is not None else None
     finally:
-        if not os.path.lexists(previous):
-            safe_rmtree(stage)
+        # The live configuration, previous, failed and any unknown entries must
+        # never be recursively removed, including during failed rollback.
+        try:
+            if stage_id is not None and _directory_id(stage) == stage_id:
+                if new_id and _directory_id(prepared) == new_id and inventory(prepared) == expected:
+                    safe_rmtree(prepared)
+                stage.rmdir()  # Empty directories only.
+        except (OSError, RuntimeError, SnapshotError):
+            pass  # A partial or externally changed staging area requires manual review.
 
 
 def main(argv=None):
