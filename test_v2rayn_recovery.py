@@ -219,7 +219,7 @@ class RecoveryTests(TestCase):
             self.assertIn('网页是否可用还需复测',out.getvalue())
 
     def test_controller_scope(self):
-        for marker in ('GetOwnerSid','SessionId','menuReload','togEnableTun','ToggleState]::On','HasExited'):
+        for marker in ('GetOwnerSid','OperationTimeoutSec','SessionId','menuReload','togEnableTun','ToggleState]::On','HasExited'):
             self.assertIn(marker,rec._RELOAD)
         for marker in ('Stop-Process','SendKeys','Start-Process','Set-Dns','Set-Net','Disable-Net','Restart-Net'):
             self.assertNotIn(marker,rec._RELOAD+rec._FLUSH)

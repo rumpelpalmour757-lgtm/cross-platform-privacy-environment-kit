@@ -309,6 +309,14 @@ Emit @{results=$results;other=$other;rejected=$rejected}
             self.assertEqual(self.read(STUBS + watch.SLOW, "slow", timeout=37)[0],
                              {"dns": 1, "kill": 0, "events": 2})
 
+            empty_routes = STUBS + "\nfunction Get-NetRoute { Write-Error -Category ObjectNotFound -Message 'empty' -ErrorAction Stop }\n"
+            fast_empty = self.read(empty_routes + watch.FAST, "fast", timeout=22)[0]
+            self.assertEqual(fast_empty["routes"], [])
+
+            cancelled_routes = STUBS + "\nfunction Get-NetRoute { throw 'WBEM_E_CALL_CANCELLED' }\n"
+            fast_cancelled = self.read(cancelled_routes + watch.FAST, "fast", timeout=22)[0]
+            self.assertIsNone(fast_cancelled["routes"])
+
     @unittest.skipUnless(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true",
                          "read-only smoke test on the Windows CI runner")
     def test_windows_ci_reads_real_adapter_and_policy_pipes(self):

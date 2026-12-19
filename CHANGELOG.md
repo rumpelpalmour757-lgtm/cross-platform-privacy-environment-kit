@@ -1,5 +1,12 @@
 # 版本记录
 
+## v0.8.2 — Windows WMI 瞬时中断容错与假死恢复指引（2026-12-20）
+
+- `Watch-WindowsTunnelGuard.ps1` 将睡眠唤醒或提供程序重启时的瞬时 WMI/CIM 错误（如 `WBEM_E_CALL_CANCELLED` /「调用已取消」）与真实空结果（`ObjectNotFound`）分开处理：`Get-NetIPAddress` 读取失败不再被当作空地址拼入网络签名，避免误判换网并错误挂起 `CPPEK-LanDnsGuard-v1`；空路由表（`ObjectNotFound`）明确归为 `WaitingForNetwork`。
+- `Watch-WindowsTunnelGuard.ps1` 写日志受阻时仅在标准错误输出提示，不再中断本轮防护对账或累计数次导致守护退出。
+- `v2rayn_watch.py` 将空路由表（`ObjectNotFound`）与 WMI 读取失败分开输出（`[]` 与 `null`），`v2rayn_recovery.py` 的 WMI 进程核验补充 3 秒超时限制（`-OperationTimeoutSec 3`）。
+- [RECOVERY.md](RECOVERY.md) 与 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 补充核心在场但隧道假死的排查与恢复说明，以及睡眠唤醒后 WMI 瞬时中断的处理边界。
+
 ## v0.8.1 — Windows 断线监控与恢复稳定性修复（2026-12-20）
 
 - 自动恢复会核对当前客户端的代理进程组合。部分进程或部分路由消失时先提醒，其他虚拟网卡接管路由时暂停自动重启。

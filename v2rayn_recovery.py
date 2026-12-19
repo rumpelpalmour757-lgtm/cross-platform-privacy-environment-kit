@@ -25,7 +25,7 @@ function Request-Reload {
     $list = @(Get-Process -Name v2rayN -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $self.SessionId })
     if ($list.Count -ne 1 -or $list[0].Id -ne $expected) { return 'changed' }
     $app = $list[0]
-    $instance = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId=' + $expected)
+    $instance = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId=' + $expected) -OperationTimeoutSec 3
     $who = Invoke-CimMethod -InputObject $instance -MethodName GetOwnerSid
     if ($who.ReturnValue -ne 0 -or $who.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return 'owner' }
     if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return 'hidden' }

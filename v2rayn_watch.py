@@ -142,7 +142,10 @@ while ([Console]::In.ReadLine() -eq 'tick') {
             $k = $prefix[[string]$r.DestinationPrefix]
             if ($k -and [string]$r.State -ne 'Dead') { @{id=[int]$r.InterfaceIndex;route=$k} }
         })
-    } catch { $d.routes=$null }
+    } catch {
+        if ($_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound) { $d.routes=@() }
+        else { $d.routes=$null }
+    }
     try { $d.proxy = ProxyState } catch { $d.proxy='unknown' }
     Emit $d
 }

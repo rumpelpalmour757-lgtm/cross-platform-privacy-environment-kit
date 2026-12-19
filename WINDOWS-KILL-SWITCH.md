@@ -269,6 +269,8 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 ## 任意 Wi-Fi 自适应与防自锁：Watch-WindowsTunnelGuard.ps1
 
+从 v0.8.2 起，`Watch-WindowsTunnelGuard.ps1` 将睡眠唤醒或 WMI 提供程序重启引起的瞬时网络查询失败（如 `WBEM_E_CALL_CANCELLED` /「调用已取消」）与真实空对象（`ObjectNotFound`）分开处理：`Get-NetIPAddress` 瞬时失败会归入 `ObservationUnknown` 保持现有规则不变，不再当作空地址拼入网络签名而误判换网或误挂起 `CPPEK-LanDnsGuard-v1`；路由表确实为空（`ObjectNotFound`）则归入 `WaitingForNetwork`。日志写入受阻时仅在标准错误输出警告，不再中止本轮规则同步。
+
 从 v0.8.1 起，启用 `-ManageKillSwitch` 且由持续守护持有本次暂停时，暂停标记到期后即使尚无上游路由，守护也会在下一次成功检查时恢复自己的严格规则。轮询之间仍有间隔。未由本轮持有的手动暂停不会在无上游时被接管。网络切换检查增加繁体中文的 Wi-Fi 连接状态识别。
 
 v0.8.0 的连续 `Watch` 模式会在同一 Wi-Fi 下丢失又重新出现隧道路由时重新等待，默认 15 秒。隧道网卡、地址族变化和长时间没有采样（例如睡眠）也会重新计时。两条半边默认路由必须属于同一张网卡。可加 `-TunnelAlias` 指定完整网卡名称。读取网卡或路由失败、多条候选隧道都符合且没有指定目标时，状态为 `ObservationUnknown`。本轮保持局域网 DNS 规则不变，已委托守护管理的严格断网保护仍按武装处理。退出时最后一次观测不明也保留 DNS 规则。宽限期只适用于持续守护，单次 Evaluate 仅给出快照。脚本不会自行重启 v2rayN。客户端恢复和记录详见 [RECOVERY.md](RECOVERY.md)。

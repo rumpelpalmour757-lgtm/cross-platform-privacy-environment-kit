@@ -300,6 +300,20 @@ function Get-AdapterIndexSafe {
     $null
 }
 
+function Read-NetCimQuery {
+    # Distinguish genuine ObjectNotFound (e.g. no IPv6 addresses or empty route table)
+    # from transient WMI/CIM failures such as WBEM_E_CALL_CANCELLED on sleep/resume.
+    param([scriptblock]$Query)
+    try {
+        return @(& $Query)
+    } catch {
+        if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
+            return @()
+        }
+        throw
+    }
+}
+
 function Get-GuardObservation {
     # One adapter and route inventory per check. Avoid joining a route from one
     # poll to an interface from another (e.g. while a driver is being rebuilt).
@@ -310,7 +324,7 @@ function Get-GuardObservation {
     try {
         $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
         if ($adapters.Count -eq 0) { throw 'Empty adapter inventory.' }
-        $table = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+        $table = @(Read-NetCimQuery { Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop } | Where-Object {
             $state = $_.PSObject.Properties['State']
             $null -eq $state -or [string]$state.Value -ne 'Dead'
         })
@@ -391,7 +405,7 @@ function Get-UpstreamNetworkState {
     $primaryIf = if ($v4Routes.Count -gt 0) { [int]$v4Routes[0].InterfaceIndex } else { [int]$routes[0].InterfaceIndex }
 
     $localIPs = @(
-        Get-NetIPAddress -InterfaceIndex $primaryIf -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Read-NetCimQuery { Get-NetIPAddress -InterfaceIndex $primaryIf -AddressFamily IPv4 -ErrorAction Stop } |
             Where-Object {
                 $stProp = $_.PSObject.Properties['AddressState']
                 $null -eq $stProp -or [string]$stProp.Value -eq 'Preferred'
@@ -400,7 +414,7 @@ function Get-UpstreamNetworkState {
     )
 
     $global6 = @(
-        Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue |
+        Read-NetCimQuery { Get-NetIPAddress -AddressFamily IPv6 -ErrorAction Stop } |
             Where-Object {
                 $stProp = $_.PSObject.Properties['AddressState']
                 $stOk = ($null -eq $stProp -or [string]$stProp.Value -eq 'Preferred')
@@ -899,12 +913,16 @@ function Sync-OwnedGroupState {
 function Write-WatcherLog {
     param([object]$Writer, [string]$Event, $Data)
     if ($null -eq $Writer) { return }
-    $Writer.WriteLine(([ordered]@{
-        Utc    = [DateTime]::UtcNow.ToString('o')
-        Event  = $Event
-        Action = $Action
-        Data   = $Data
-    } | ConvertTo-Json -Depth 6 -Compress))
+    try {
+        $Writer.WriteLine(([ordered]@{
+            Utc    = [DateTime]::UtcNow.ToString('o')
+            Event  = $Event
+            Action = $Action
+            Data   = $Data
+        } | ConvertTo-Json -Depth 6 -Compress))
+    } catch {
+        Write-WatcherWarning "Could not write watcher log entry '$Event' ($($_.Exception.Message))."
+    }
 }
 
 function Write-WatcherWarning {

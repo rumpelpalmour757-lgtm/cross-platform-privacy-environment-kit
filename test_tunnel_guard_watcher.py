@@ -729,6 +729,84 @@ function Get-NetFirewallRule {
         self.assertNotEqual(code, 0)
         self.assertIn("Stopping: 5 failed checks in a row", err)
 
+    def test_wmi_ip_error_preserves_guard_while_object_not_found_is_empty(self):
+        # Transient WMI/CIM errors (e.g. WBEM_E_CALL_CANCELLED on wake) during Get-NetIPAddress
+        # must produce ObservationUnknown instead of flipping NetworkSignature and suspending
+        # LanDnsGuard. Genuine ObjectNotFound on IPv6 or an empty route table is an empty result.
+        ip_cim_error = r"""
+$script:ipStep = 0
+$script:realGetNetIPAddress = ${function:Get-NetIPAddress}
+function Get-NetIPAddress {
+    param($InterfaceIndex, $AddressFamily)
+    if ($AddressFamily -eq 'IPv4') {
+        $script:ipStep += 1
+        if ($script:ipStep -eq 2) { throw 'Simulated WBEM_E_CALL_CANCELLED' }
+    }
+    & $script:realGetNetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily
+}
+"""
+        code, out, err, calls, _ = self.run_watcher(
+            ["-Action", "Watch", "-GraceSeconds", "0", "-PollIntervalSeconds", "2",
+             "-MaxIterations", "3", "-PortalPreset", "global", "-KeepStateOnExit"],
+            extra_mock=ip_cim_error,
+            env_overrides={"WATCH_LAN_INIT": "armed", "WATCH_PROBE_SEQ": "204,302,302"},
+        )
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["LastDecision"]["State"], "Armed")
+        self.assertEqual(data["FinalLanDnsState"]["GuardState"], "armed")
+        self.assertEqual(calls, [])
+
+        no_v6 = r"""
+$script:realGetNetIPAddress = ${function:Get-NetIPAddress}
+function Get-NetIPAddress {
+    param($InterfaceIndex, $AddressFamily)
+    if ($AddressFamily -eq 'IPv6') {
+        Write-Error -Category ObjectNotFound -Message 'No MSFT_NetIPAddress objects found' -ErrorAction Stop
+    }
+    & $script:realGetNetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily $AddressFamily
+}
+"""
+        code, out, err, _, _ = self.run_watcher(["-Action", "Evaluate"], extra_mock=no_v6)
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertTrue(data["HasUpstream"])
+        self.assertEqual(data["RecommendedDecision"]["State"], "Armed")
+
+        no_routes = r"""
+function Get-NetRoute {
+    param($PolicyStore)
+    Write-Error -Category ObjectNotFound -Message 'No MSFT_NetRoute objects found' -ErrorAction Stop
+}
+"""
+        code, out, err, _, _ = self.run_watcher(["-Action", "Evaluate"], extra_mock=no_routes)
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertFalse(data["HasUpstream"])
+        self.assertEqual(data["RecommendedDecision"]["State"], "WaitingForNetwork")
+
+    def test_log_write_failure_warns_without_aborting_watch(self):
+        broken_log = r"""
+$script:origLog = ${function:Write-WatcherLog}
+function Write-WatcherLog {
+    param([object]$Writer, [string]$Event, $Data)
+    $failing = [pscustomobject]@{}
+    $failing | Add-Member -MemberType ScriptMethod -Name WriteLine -Value { throw [IO.IOException]::new('log locked') }
+    & $script:origLog -Writer $failing -Event $Event -Data $Data
+}
+"""
+        code, out, err, _, _ = self.run_watcher(
+            ["-Action", "Watch", "-GraceSeconds", "0", "-PollIntervalSeconds", "2",
+             "-MaxIterations", "2", "-KeepStateOnExit"],
+            extra_mock=broken_log,
+            env_overrides={"WATCH_LAN_INIT": "suspended"},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Could not write watcher log entry", err)
+        data = json.loads(out)
+        self.assertEqual(data["LastDecision"]["State"], "Armed")
+        self.assertEqual(data["FinalLanDnsState"]["GuardState"], "armed")
+
     # --- review fixes: one-shot runs, suppression, links, time zones --------------------------
 
     RECORD = "CPPEK-TunnelGuard-KillSwitchSuspended.json"
