@@ -70,7 +70,7 @@ def _resolve():
     return addresses
 
 
-def _connect(address):
+def _connect(address, *, alert_on_tls_error=False):
     """No HTTP body, cookies, redirects, client certificates or proxy credentials."""
     ip = _public_ip(address)
     if ip is None:
@@ -92,16 +92,21 @@ def _connect(address):
                 return "tls"
     except TimeoutError:
         return "timeout"
-    except ssl.SSLError:
+    except ssl.SSLCertVerificationError:
         return "unverified"
+    except ssl.SSLError:
+        # Other TLS failures, including abrupt EOF, do not prove a bad certificate.
+        # A restricted account must still warn that TCP may have succeeded.
+        return "unverified" if alert_on_tls_error else "unavailable"
     except OSError:
         return "unavailable"
 
 
-def _sample(addresses):
+def _sample(addresses, *, alert_on_tls_error=False):
     if addresses.get("dns_timeout") is True:
         return dict.fromkeys(FAMILIES, "dns_timeout")
-    return {key: _connect(addresses[key]) if key in addresses else "no_address" for key in FAMILIES}
+    flags = {"alert_on_tls_error": True} if alert_on_tls_error else {}
+    return {key: _connect(addresses[key], **flags) if key in addresses else "no_address" for key in FAMILIES}
 
 
 def _confirm(prompt):

@@ -150,7 +150,7 @@ def _run(role, stage):
         return 2
     # Recheck age and binding after a potentially long interactive pause.
     targets = live._resolve() if before else _load(path, key, role, _identity())
-    rows = [live._sample(targets) for _ in range(2 if restricted else 1)]
+    rows = [live._sample(targets, alert_on_tls_error=restricted) for _ in range(2 if restricted else 1)]
     if not before and _load(path, key, role, _identity()) != targets:
         raise ValueError
     for i, row in enumerate(rows, 1):

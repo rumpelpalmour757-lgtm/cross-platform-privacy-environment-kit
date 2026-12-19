@@ -113,7 +113,7 @@ function Assert-ProbeUrl {
 }
 
 function Test-ActiveTunnelRoutePresent {
-    $tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
+    $tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
     try {
         $tunnelIndexes = @(
             Get-NetAdapter -IncludeHidden -ErrorAction Stop |
@@ -136,7 +136,17 @@ function Test-ActiveTunnelRoutePresent {
                     ([int]$_.InterfaceIndex) -in $tunnelIndexes
                 }
         )
-        return ($tunnelRoutes.Count -gt 0)
+        # Never combine split defaults from different tunnels or address families.
+        foreach ($index in $tunnelIndexes) {
+            $onInterface = @($tunnelRoutes | Where-Object { [int]$_.InterfaceIndex -eq $index } |
+                ForEach-Object { [string]$_.DestinationPrefix })
+            if ('0.0.0.0/0' -in $onInterface -or '::/0' -in $onInterface -or '2000::/3' -in $onInterface -or
+                ('0.0.0.0/1' -in $onInterface -and '128.0.0.0/1' -in $onInterface) -or
+                ('::/1' -in $onInterface -and '8000::/1' -in $onInterface)) {
+                return $true
+            }
+        }
+        return $false
     } catch {
         return $false
     }

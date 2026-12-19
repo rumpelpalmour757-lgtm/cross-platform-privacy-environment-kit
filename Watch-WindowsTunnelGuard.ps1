@@ -7,6 +7,10 @@ Prevents static physical-NIC port-53 DNS blocks from locking out DNS resolution 
 WLAN AutoConfig 4003 driver resets when switching Wi-Fi networks, waking from sleep, logging into
 captive-portal Wi-Fi, or running without an active tunnel route.
 Evaluate runs without administrator privileges and emits redacted JSON.
+-TunnelAlias selects one non-hardware adapter by its literal name when several VPNs coexist.
+Watch starts a fresh LAN DNS grace period after the selected route returns, its interface
+changes, or observations have a long gap. Route presence is not a connectivity test.
+Failed adapter/route reads and conflicting routes leave the LAN DNS state unchanged.
 SyncOnce and Watch require an elevated local Windows console, validate script and log directory
 permissions, and toggle only rules owned by CPPEK-LanDnsGuard-v1 (plus CPPEK-KillSwitch-v1 when
 -ManageKillSwitch is passed).
@@ -17,7 +21,8 @@ portal. In Watch a portal suspension ends after -PortalSuspendMaxSeconds. SyncOn
 the kill switch for a portal, because a one-shot run cannot end that suspension later; to log in
 with SyncOnce, use a pause marker (-PauseFilePath) with an expiresAt time.
 When Watch exits through its finally block (end of -MaxIterations, Ctrl+C, too many failed checks)
-it suspends CPPEK-LanDnsGuard-v1 unless -KeepStateOnExit is set, and re-arms CPPEK-KillSwitch-v1
+it suspends CPPEK-LanDnsGuard-v1 unless -KeepStateOnExit is set or the last observation was
+unknown, and re-arms CPPEK-KillSwitch-v1
 if this watcher had suspended it (regardless of -KeepStateOnExit). If the process is killed or the
 console window is closed, the finally block and the PowerShell.Exiting handler may not run; the
 watcher leaves a record in -LogDirectory while it holds the kill switch suspended, and the next
@@ -59,7 +64,10 @@ param(
 
     [switch]$KeepStateOnExit,
 
-    [string]$LogDirectory = $env:LOCALAPPDATA
+    [string]$LogDirectory = $env:LOCALAPPDATA,
+
+    [ValidateNotNullOrEmpty()]
+    [string]$TunnelAlias
 )
 
 Set-StrictMode -Version Latest
@@ -74,7 +82,7 @@ try {
     # Output may not be attached to a console.
 }
 
-$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
+$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
 $WatcherGroup = 'CPPEK-TunnelGuard-v1'
 
 $LanDnsGroup = 'CPPEK-LanDnsGuard-v1'
@@ -292,43 +300,67 @@ function Get-AdapterIndexSafe {
     $null
 }
 
-function Get-TunnelAdapterIndexes {
-    param([switch]$UpOnly)
-    @(
-        Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
-            $descProp = $_.PSObject.Properties['InterfaceDescription']
-            $desc = if ($null -ne $descProp) { [string]$descProp.Value } else { '' }
-            $statusOk = if ($UpOnly) { [string]$_.Status -eq 'Up' } else { $true }
-            $_.HardwareInterface -eq $false -and $statusOk -and
-            ([string]$_.Name -match $tunnelPattern -or $desc -match $tunnelPattern)
-        } | ForEach-Object {
-            $idx = Get-AdapterIndexSafe $_
-            if ($null -ne $idx) { $idx }
-        }
-    )
-}
-
-function Test-ActiveTunnelRoutePresent {
-    param([string]$Family = 'auto')
-    try {
-        $tunnelIndexes = @(Get-TunnelAdapterIndexes -UpOnly)
-        if ($tunnelIndexes.Count -eq 0) { return $false }
-        $prefixes = switch ($Family) {
-            'ipv4' { @('0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1') }
-            'ipv6' { @('::/0', '::/1', '8000::/1', '2000::/3') }
-            default { @('0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '::/0', '::/1', '8000::/1', '2000::/3') }
-        }
-        $routes = @(
-            Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
-                $stateProp = $_.PSObject.Properties['State']
-                $stateOk = ($null -eq $stateProp -or [string]$stateProp.Value -ne 'Dead')
-                $stateOk -and $_.DestinationPrefix -in $prefixes -and ([int]$_.InterfaceIndex) -in $tunnelIndexes
-            }
-        )
-        return ($routes.Count -gt 0)
-    } catch {
-        return $false
+function Get-GuardObservation {
+    # One adapter and route inventory per check. Avoid joining a route from one
+    # poll to an interface from another (e.g. while a driver is being rebuilt).
+    $sample = [pscustomobject]@{
+        HasUpstream = $null; NetworkSignature = $null; HasWlan = $null
+        TunnelActive = $null; RouteKey = $null; Issue = ''
     }
+    try {
+        $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
+        if ($adapters.Count -eq 0) { throw 'Empty adapter inventory.' }
+        $table = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+            $state = $_.PSObject.Properties['State']
+            $null -eq $state -or [string]$state.Value -ne 'Dead'
+        })
+        $tunnels = @($adapters | Where-Object {
+            $desc = $_.PSObject.Properties['InterfaceDescription']
+            $_.HardwareInterface -eq $false -and (
+                [string]$_.Name -match $tunnelPattern -or
+                ($null -ne $desc -and [string]$desc.Value -match $tunnelPattern) -or
+                ($TunnelAlias -and [string]$_.Name -eq $TunnelAlias)
+            )
+        })
+        $indexes = @($tunnels | ForEach-Object { Get-AdapterIndexSafe $_ })
+        $uplink = Get-UpstreamNetworkState -Table $table -AllTunnelIndexes $indexes
+        $sample.HasUpstream = $uplink.HasUpstream
+        $sample.NetworkSignature = $uplink.NetworkSignature
+        $sample.HasWlan = $uplink.HasWlan
+        foreach ($adapter in $tunnels) {
+            if ([string]$adapter.Status -ne 'Up') { continue }
+            if ($TunnelAlias -and [string]$adapter.Name -ne $TunnelAlias) { continue }
+            $index = Get-AdapterIndexSafe $adapter
+            if ($null -eq $index -or $index -le 0) { throw 'Missing interface index.' }
+            # A pair of /1 routes is only a default when both belong to this adapter.
+            $prefixes = @($table | Where-Object {
+                $routeAlias = $_.PSObject.Properties['InterfaceAlias']
+                [int]$_.InterfaceIndex -eq $index -and
+                ($null -eq $routeAlias -or -not $routeAlias.Value -or [string]$routeAlias.Value -eq [string]$adapter.Name)
+            } | ForEach-Object { [string]$_.DestinationPrefix })
+            $v4 = $AddressFamily -ne 'ipv6' -and (
+                '0.0.0.0/0' -in $prefixes -or ('0.0.0.0/1' -in $prefixes -and '128.0.0.0/1' -in $prefixes))
+            $v6 = $AddressFamily -ne 'ipv4' -and (
+                '::/0' -in $prefixes -or '2000::/3' -in $prefixes -or
+                ('::/1' -in $prefixes -and '8000::/1' -in $prefixes))
+            if (-not ($v4 -or $v6)) { continue }
+            if ($null -ne $sample.RouteKey) {
+                $sample.Issue = 'multiple-tunnel-routes'
+                $sample.RouteKey = $null
+                return $sample
+            }
+            # Internal only. The index may be reused for another adapter after a restart.
+            $guid = $adapter.PSObject.Properties['InterfaceGuid']
+            $identity = if ($null -ne $guid) { [string]$guid.Value } else { [string]$adapter.Name }
+            $sample.RouteKey = '{0}/{1}/{2}/{3}' -f $index, $identity, $v4, $v6
+        }
+        $sample.TunnelActive = ($null -ne $sample.RouteKey)
+    } catch {
+        $sample.Issue = 'network-inventory-unavailable'
+        $sample.RouteKey = $null
+        $sample.TunnelActive = $null
+    }
+    $sample
 }
 
 function Invoke-WlanInterfaceQuery {
@@ -342,25 +374,15 @@ function Invoke-WlanInterfaceQuery {
 }
 
 function Get-UpstreamNetworkState {
-    try {
-        $allTunnelIndexes = @(Get-TunnelAdapterIndexes)
-    } catch {
-        $allTunnelIndexes = @()
-    }
-    try {
-        $routes = @(
-            Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
-                $stateProp = $_.PSObject.Properties['State']
-                $stateOk = ($null -eq $stateProp -or [string]$stateProp.Value -ne 'Dead')
-                $aliasProp = $_.PSObject.Properties['InterfaceAlias']
-                $alias = if ($null -ne $aliasProp) { [string]$aliasProp.Value } else { '' }
-                $notTunnel = (([int]$_.InterfaceIndex) -notin $allTunnelIndexes) -and ($alias -notmatch $tunnelPattern)
-                $stateOk -and $_.DestinationPrefix -in @('0.0.0.0/0', '::/0') -and $notTunnel
-            } | Sort-Object InterfaceIndex, DestinationPrefix, NextHop
-        )
-    } catch {
-        return [pscustomobject]@{ HasUpstream = $false; NetworkSignature = $null; HasWlan = $false }
-    }
+    param([object[]]$Table, [object[]]$AllTunnelIndexes)
+    $routes = @(
+        $Table | Where-Object {
+            $aliasProp = $_.PSObject.Properties['InterfaceAlias']
+            $alias = if ($null -ne $aliasProp) { [string]$aliasProp.Value } else { '' }
+            $notTunnel = (([int]$_.InterfaceIndex) -notin $AllTunnelIndexes) -and ($alias -notmatch $tunnelPattern)
+            $_.DestinationPrefix -in @('0.0.0.0/0', '::/0') -and $notTunnel
+        } | Sort-Object InterfaceIndex, DestinationPrefix, NextHop
+    )
     if ($routes.Count -eq 0) {
         return [pscustomobject]@{ HasUpstream = $false; NetworkSignature = $null; HasWlan = $false }
     }
@@ -368,49 +390,41 @@ function Get-UpstreamNetworkState {
     $v4Routes = @($routes | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
     $primaryIf = if ($v4Routes.Count -gt 0) { [int]$v4Routes[0].InterfaceIndex } else { [int]$routes[0].InterfaceIndex }
 
-    $localIPs = @()
-    try {
-        $localIPs = @(
-            Get-NetIPAddress -InterfaceIndex $primaryIf -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                Where-Object {
-                    $stProp = $_.PSObject.Properties['AddressState']
-                    $null -eq $stProp -or [string]$stProp.Value -eq 'Preferred'
-                } |
-                ForEach-Object { [string]$_.IPAddress } | Sort-Object
-        )
-    } catch {
-        $localIPs = @()
-    }
+    $localIPs = @(
+        Get-NetIPAddress -InterfaceIndex $primaryIf -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $stProp = $_.PSObject.Properties['AddressState']
+                $null -eq $stProp -or [string]$stProp.Value -eq 'Preferred'
+            } |
+            ForEach-Object { [string]$_.IPAddress } | Sort-Object
+    )
 
-    $global6 = $false
-    try {
-        $global6 = @(
-            Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue |
-                Where-Object {
-                    $stProp = $_.PSObject.Properties['AddressState']
-                    $stOk = ($null -eq $stProp -or [string]$stProp.Value -eq 'Preferred')
-                    $aliasProp = $_.PSObject.Properties['InterfaceAlias']
-                    $alias = if ($null -ne $aliasProp) { [string]$aliasProp.Value } else { '' }
-                    $idxProp = $_.PSObject.Properties['InterfaceIndex']
-                    $idx = if ($null -ne $idxProp) { [int]$idxProp.Value } else { -1 }
-                    $stOk -and [string]$_.IPAddress -match '^[23]' -and
-                    ($idx -notin $allTunnelIndexes) -and ($alias -notmatch $tunnelPattern)
-                }
-        ).Count -gt 0
-    } catch {
-        $global6 = $false
-    }
+    $global6 = @(
+        Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $stProp = $_.PSObject.Properties['AddressState']
+                $stOk = ($null -eq $stProp -or [string]$stProp.Value -eq 'Preferred')
+                $aliasProp = $_.PSObject.Properties['InterfaceAlias']
+                $alias = if ($null -ne $aliasProp) { [string]$aliasProp.Value } else { '' }
+                $idxProp = $_.PSObject.Properties['InterfaceIndex']
+                $idx = if ($null -ne $idxProp) { [int]$idxProp.Value } else { -1 }
+                $stOk -and [string]$_.IPAddress -match '^[23]' -and
+                ($idx -notin $allTunnelIndexes) -and ($alias -notmatch $tunnelPattern)
+            }
+    ).Count -gt 0
 
     $ssid = ''
     $wlanConnected = $false
     $zhState = "$([char]0x72B6)$([char]0x6001)"
     $zhConnected = "$([char]0x5DF2)$([char]0x8FDE)$([char]0x63A5)"
-    $stateRegex = "^\s*(?:State|$zhState)\s*:\s*(.+)$"
-    $connectedRegex = "^(?:connected|$zhConnected)$"
+    $twState = "$([char]0x72C0)$([char]0x614B)"
+    $twConnected = "$([char]0x5DF2)$([char]0x9023)[$([char]0x7DDA)$([char]0x63A5)]"
+    $stateRegex = "^\s*(?:State|$zhState|$twState)\s*[:\uFF1A]\s*(.+)$"
+    $connectedRegex = "^(?:connected|$zhConnected|$twConnected)$"
     foreach ($line in @(Invoke-WlanInterfaceQuery)) {
         if ($line -match $stateRegex) {
             if ($Matches[1].Trim() -match $connectedRegex) { $wlanConnected = $true }
-        } elseif ($line -match '^\s*SSID\s*:\s*(.+)$') {
+        } elseif ($line -match '^\s*SSID\s*[:\uFF1A]\s*(.+)$') {
             $ssid = $Matches[1].Trim()
         }
     }
@@ -651,7 +665,8 @@ function Resolve-GuardDecision {
         [bool]$TunnelActive,
         [double]$SecondsSinceSettle,
         [int]$GraceSeconds,
-        [bool]$ManageKillSwitch
+        [bool]$ManageKillSwitch,
+        [string]$ObservationIssue = ''
     )
     if ($PauseActive) {
         return [pscustomobject][ordered]@{
@@ -659,6 +674,15 @@ function Resolve-GuardDecision {
             DesiredLanDnsGuard    = 'Suspended'
             DesiredKillSwitch     = if ($ManageKillSwitch) { 'Suspended' } else { 'Unchanged' }
             Reason                = 'pause-marker-active'
+            GraceSecondsRemaining = 0
+        }
+    }
+    if ($ObservationIssue) {
+        return [pscustomobject][ordered]@{
+            State                 = 'ObservationUnknown'
+            DesiredLanDnsGuard    = 'Unchanged'
+            DesiredKillSwitch     = if ($ManageKillSwitch) { 'Armed' } else { 'Unchanged' }
+            Reason                = $ObservationIssue
             GraceSecondsRemaining = 0
         }
     }
@@ -1098,18 +1122,18 @@ $probeUrls = @(Resolve-PortalProbeUrls -Preset $PortalPreset -CustomUrls $Portal
 
 if ($Action -eq 'Evaluate') {
     $pauseActive = Test-PauseMarkerActive -Path $PauseFilePath -ReadOnly
-    $upstream = Get-UpstreamNetworkState
-    $portalStatus = if ($upstream.HasUpstream -and $probeUrls.Count -gt 0 -and -not $pauseActive) {
+    $upstream = Get-GuardObservation
+    $portalStatus = if ($upstream.HasUpstream -and -not $upstream.Issue -and $probeUrls.Count -gt 0 -and -not $pauseActive) {
         Test-CaptivePortal204 -ProbeUrls $probeUrls
     } else {
         'Skipped'
     }
-    $tunnelActive = Test-ActiveTunnelRoutePresent -Family $AddressFamily
+    $tunnelActive = $upstream.TunnelActive
     $decision = Resolve-GuardDecision `
         -PauseActive $pauseActive `
-        -HasUpstream $upstream.HasUpstream `
+        -ObservationIssue $upstream.Issue -HasUpstream ([bool]$upstream.HasUpstream) `
         -PortalStatus $portalStatus `
-        -TunnelActive $tunnelActive `
+        -TunnelActive ([bool]$tunnelActive) `
         -SecondsSinceSettle $GraceSeconds `
         -GraceSeconds $GraceSeconds `
         -ManageKillSwitch $ManageKillSwitch.IsPresent
@@ -1198,18 +1222,18 @@ try {
     if ($Action -eq 'SyncOnce') {
         $staleResult = Resolve-StaleKillSwitchSuspension -State $killSwitchState -Adopt $ManageKillSwitch.IsPresent -Writer $logWriter
         $pauseActive = Test-PauseMarkerActive -Path $PauseFilePath
-        $upstream = Get-UpstreamNetworkState
-        $portalStatus = if ($upstream.HasUpstream -and $probeUrls.Count -gt 0 -and -not $pauseActive) {
+        $upstream = Get-GuardObservation
+        $portalStatus = if ($upstream.HasUpstream -and -not $upstream.Issue -and $probeUrls.Count -gt 0 -and -not $pauseActive) {
             Test-CaptivePortal204 -ProbeUrls $probeUrls
         } else {
             'Skipped'
         }
-        $tunnelActive = Test-ActiveTunnelRoutePresent -Family $AddressFamily
+        $tunnelActive = $upstream.TunnelActive
         $decision = Resolve-GuardDecision `
             -PauseActive $pauseActive `
-            -HasUpstream $upstream.HasUpstream `
+            -ObservationIssue $upstream.Issue -HasUpstream ([bool]$upstream.HasUpstream) `
             -PortalStatus $portalStatus `
-            -TunnelActive $tunnelActive `
+            -TunnelActive ([bool]$tunnelActive) `
             -SecondsSinceSettle $GraceSeconds `
             -GraceSeconds $GraceSeconds `
             -ManageKillSwitch $ManageKillSwitch.IsPresent
@@ -1310,6 +1334,9 @@ try {
 
     $lastSignature = $null
     $networkSettledAt = Get-WatcherUtcNow
+    $lastRouteKey = $null
+    $lastObservationAt = $null
+    $maxObservationGap = [Math]::Max(15, 3 * $PollIntervalSeconds)
     $portalHijackStreak = 0
     $lastPortalRecheckAt = [DateTimeOffset]::MinValue
     $inCaptivePortal = $false
@@ -1337,6 +1364,7 @@ try {
                 }
                 $pauseActive = Test-PauseMarkerActive -Path $PauseFilePath
                 if ($pauseActive) {
+                    $lastRouteKey = $null
                     $lastSignature = $null
                     $portalHijackStreak = 0
                     $inCaptivePortal = $false
@@ -1354,15 +1382,22 @@ try {
                     $portalForLog = 'Skipped'
                     $tunnelForLog = $false
                 } else {
-                    $upstream = Get-UpstreamNetworkState
-                    if (-not $upstream.HasUpstream) {
-                        $lastSignature = $null
+                    $upstream = Get-GuardObservation
+                    if ($upstream.Issue -or -not $upstream.HasUpstream) {
+                        if (-not $upstream.Issue) {
+                            $lastRouteKey = $null
+                            $lastSignature = $null
+                        } elseif ($null -ne $lastDecision -and $lastDecision.State -eq 'Settling') {
+                            # An unreadable sample cannot count as part of a stable grace period.
+                            $lastRouteKey = $null
+                        }
                         $portalHijackStreak = 0
                         $inCaptivePortal = $false
                         $portalForLog = 'Skipped'
-                        $tunnelForLog = $false
+                        $tunnelForLog = $upstream.TunnelActive
                         $sigForLog = 'none'
                         $decision = Resolve-GuardDecision `
+                            -ObservationIssue $upstream.Issue `
                             -PauseActive $false `
                             -HasUpstream $false `
                             -PortalStatus 'Skipped' `
@@ -1370,6 +1405,11 @@ try {
                             -SecondsSinceSettle 0 `
                             -GraceSeconds $GraceSeconds `
                             -ManageKillSwitch $ManageKillSwitch.IsPresent
+                        # The pause is over. Restore only a suspension held by this
+                        # watcher before connectivity returns between polls.
+                        if ($ManageKillSwitch -and $killSwitchState.Suspended -and $decision.DesiredKillSwitch -eq 'Unchanged') {
+                            $decision.DesiredKillSwitch = 'Armed'
+                        }
                         $ksSync = Sync-WatcherKillSwitch $decision.DesiredKillSwitch $decision.Reason $killSwitchState
                         $lanSync = Sync-OwnedGroupState $LanDnsGroup $LanDnsOwner $LanDnsKnownNames $decision.DesiredLanDnsGuard
                     } else {
@@ -1436,7 +1476,7 @@ try {
                                 $inCaptivePortal = $false
                             }
                         } else {
-                            $tunnelNow = Test-ActiveTunnelRoutePresent -Family $AddressFamily
+                            $tunnelNow = $upstream.TunnelActive
                             if ($probeUrls.Count -gt 0 -and $tunnelNow -and
                                 $portalSuppressedSignature -ne $upstream.NetworkSignature -and
                                 (((Get-WatcherUtcNow) - $lastPortalRecheckAt).TotalSeconds -ge $PortalRecheckSeconds)) {
@@ -1457,9 +1497,20 @@ try {
                             }
                         }
 
-                        $tunnelForLog = if ($inCaptivePortal) { $false } else { Test-ActiveTunnelRoutePresent -Family $AddressFamily }
+                        $tunnelForLog = $upstream.TunnelActive
                         $portalForLog = $portalStatus
-                        $sinceSettle = ((Get-WatcherUtcNow) - $networkSettledAt).TotalSeconds
+                        # A stable Wi-Fi route does not imply the TUN stayed up. Start
+                        # the clock on its first complete sample, including after a
+                        # long sampling gap (e.g. sleep) or a backwards clock jump.
+                        $observedAt = Get-WatcherUtcNow
+                        $gap = if ($null -eq $lastObservationAt) { 0 } else { ($observedAt - $lastObservationAt).TotalSeconds }
+                        $routeKey = if ($inCaptivePortal) { $null } else { $upstream.RouteKey }
+                        if ($routeKey -ne $lastRouteKey -or $gap -lt 0 -or $gap -gt $maxObservationGap) {
+                            $networkSettledAt = $observedAt
+                        }
+                        $lastRouteKey = $routeKey
+                        $lastObservationAt = $observedAt
+                        $sinceSettle = ($observedAt - $networkSettledAt).TotalSeconds
                         $decision = Resolve-GuardDecision `
                             -PauseActive $false `
                             -HasUpstream $true `
@@ -1536,7 +1587,7 @@ try {
         }
         $killSwitchState.Done = $true
         $exitLanSync = $null
-        if (-not $KeepStateOnExit) {
+        if (-not $KeepStateOnExit -and ($null -eq $lastDecision -or $lastDecision.State -ne 'ObservationUnknown')) {
             try {
                 $exitLanSync = Sync-OwnedGroupState $LanDnsGroup $LanDnsOwner $LanDnsKnownNames 'Suspended'
                 Write-WatcherLog $logWriter 'exit-suspended-lan-dns-guard' @{ Result = $exitLanSync.Result; ToggledCount = $exitLanSync.ToggledCount }

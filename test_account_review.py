@@ -56,7 +56,9 @@ class AccountTests(unittest.TestCase):
         self.connect.return_value = "tls"
         self.assertEqual(self.phase("after"), 0)
         self.dns.assert_called_once_with()
-        self.assertEqual(self.connect.call_args_list, [call(addr) for addr in TARGETS.values()] * 6)
+        baseline = [call(addr) for addr in TARGETS.values()]
+        restricted = [call(addr, alert_on_tls_error=True) for addr in TARGETS.values()]
+        self.assertEqual(self.connect.call_args_list, baseline + restricted * 4 + baseline)
         for private in (OWNER, KEY.hex(), *TARGETS.values(), str(self.home), self.path.name):
             self.assertNotIn(private, self.out.getvalue())
         for private in (OWNER, KEY.hex()):
@@ -97,7 +99,8 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.phase("before"), 2)
         self.assertEqual(self.phase("during"), 2)
         self.assertEqual(self.phase("after"), 2)
-        self.assertEqual(self.connect.call_args_list[2:], [call(TARGETS["ipv6"])] * 3)
+        self.assertEqual(self.connect.call_args_list[2:],
+                         [call(TARGETS["ipv6"], alert_on_tls_error=True)] * 2 + [call(TARGETS["ipv6"])])
         for state in ("timeout", "unavailable", "no_address"):
             row = {"ipv4": "denied", "ipv6": state}
             self.assertEqual(review._verdict([row, row], True), 2)

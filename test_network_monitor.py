@@ -27,7 +27,9 @@ class MonitorTests(unittest.TestCase):
         stack.enter_context(patch("sys.stdout", self.output))
         stack.enter_context(patch.object(monitor, "monotonic", side_effect=lambda: self.now))
         stack.enter_context(patch.object(monitor, "sleep", side_effect=self.advance))
+        self.interim = stack.enter_context(patch.object(monitor, "windows_tunnel_unchanged", return_value=True))
         self.wifi = stack.enter_context(patch.object(monitor, "observe_wifi", return_value=None))
+        self.tunnel = stack.enter_context(patch.object(monitor, "observe_tunnel_token", return_value=b""))
         self.resolve = stack.enter_context(patch.object(
             monitor.live, "_resolve", return_value=row("test-target-a", "test-target-b")))
         self.connect = stack.enter_context(patch.object(monitor.live, "_connect", return_value="tls"))
@@ -45,6 +47,7 @@ class MonitorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 monitor.collect(30, **kwargs)
         self.wifi.assert_not_called()
+        self.tunnel.assert_not_called()
         self.resolve.assert_not_called()
         self.connect.assert_not_called()
 
@@ -76,6 +79,59 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(raw["samples"]), 100)
         self.assertGreaterEqual(min(b - a for a, b in zip(starts, starts[1:])), 3)
         self.assertLess(starts[-1], 300)
+
+    def test_tunnel_changes_end_sampling_before_another_lookup_despite_three_good_rounds(self):
+        initial = b"private-tunnel-a"
+        for changed in (b"", b"private-tunnel-b", None):
+            with self.subTest(changed=changed):
+                self.now = 0
+                self.resolve.reset_mock()
+                self.connect.reset_mock()
+                self.tunnel.side_effect = [initial] * 6 + [changed]
+                raw = monitor.collect(10)
+                self.assertEqual(raw, record(row(), row(), row(), end="incomplete"))
+                self.assertEqual(self.resolve.call_count, 3)
+                self.assertEqual(self.connect.call_count, 6)
+                self.assertEqual(monitor.reason(raw), "insufficient")
+                self.assertEqual(monitor.evaluate(json.loads(json.dumps(raw)))[0], "unknown")
+                self.assertNotIn("private-tunnel", repr(raw) + self.output.getvalue())
+
+    def test_windows_one_second_drop_inside_three_second_interval(self):
+        self.tunnel.return_value = b"active"
+        self.interim.side_effect = lambda key: not 1 <= self.now < 2
+        raw = monitor.collect(30)
+        self.assertEqual(raw, record(row(), end="incomplete"))
+        self.assertEqual(monitor.evaluate(raw)[0], "unknown")
+        self.assertEqual(self.resolve.call_count, 1)
+        self.assertLess(self.now, 2)
+
+    def test_tunnel_replaced_during_last_tls_is_not_a_stable_sample(self):
+        self.tunnel.side_effect = [b"first"] * 7 + [b"second"]
+        raw = monitor.collect(10)
+        self.assertEqual(raw, record(*([row()] * 4), end="incomplete"))
+        self.assertEqual(monitor.evaluate(raw)[0], "unknown")
+        self.assertIn("隧道", monitor.evaluate(raw)[1])
+
+    def test_stable_set_no_tunnel_and_unobservable_set_are_distinct(self):
+        for token, expected in ((b"private-token", "stable"), (b"", "stable"), (None, "insufficient")):
+            with self.subTest(token=token):
+                self.now = 0
+                self.tunnel.return_value = token
+                raw = monitor.collect(10)
+                self.assertEqual(len(raw["samples"]), 4)
+                self.assertEqual(monitor.reason(raw), expected)
+                self.assertNotIn("private-token", json.dumps(raw))
+                self.assertIn("轮次之间可能漏测", monitor.evaluate(raw)[1])
+
+    def test_tunnel_observation_cannot_start_a_lookup_after_cutoff(self):
+        def delayed():
+            self.advance(11)
+            return b"first"
+
+        self.tunnel.side_effect = delayed
+        self.assertEqual(monitor.collect(10), record(end="incomplete"))
+        self.resolve.assert_not_called()
+        self.connect.assert_not_called()
 
     def test_cancel_during_sleep_or_before_first_round(self):
         raw = monitor.collect(30, cancelled=lambda: True)

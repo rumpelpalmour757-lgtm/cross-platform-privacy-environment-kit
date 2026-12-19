@@ -32,7 +32,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Group = 'CPPEK-KillSwitch-v1'
 $Owner = 'Cross-platform privacy environment kit: managed uplink guard v1'
-$tunnelRegex = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
+$tunnelRegex = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
 $NonTcpUdpProtocols = @(
     [pscustomobject]@{ Suffix = 'ExceptionProtoICMPv4'; Protocol = 'ICMPv4' }
     [pscustomobject]@{ Suffix = 'ExceptionProtoIGMP'; Protocol = '2' }
@@ -585,7 +585,17 @@ function Test-ActiveTunnelRoutePresent {
                 ([int]$_.InterfaceIndex) -in $tunnelIndexes
             }
         )
-        return ($routes.Count -gt 0)
+        # Never combine split defaults from different tunnels or address families.
+        foreach ($index in $tunnelIndexes) {
+            $onInterface = @($routes | Where-Object { [int]$_.InterfaceIndex -eq $index } |
+                ForEach-Object { [string]$_.DestinationPrefix })
+            if ('0.0.0.0/0' -in $onInterface -or '::/0' -in $onInterface -or '2000::/3' -in $onInterface -or
+                ('0.0.0.0/1' -in $onInterface -and '128.0.0.0/1' -in $onInterface) -or
+                ('::/1' -in $onInterface -and '8000::/1' -in $onInterface)) {
+                return $true
+            }
+        }
+        return $false
     } catch {
         return $false
     }

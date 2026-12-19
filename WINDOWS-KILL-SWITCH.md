@@ -269,6 +269,10 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
 
 ## 任意 Wi-Fi 自适应与防自锁：Watch-WindowsTunnelGuard.ps1
 
+从 v0.8.1 起，启用 `-ManageKillSwitch` 且由持续守护持有本次暂停时，暂停标记到期后即使尚无上游路由，守护也会在下一次成功检查时恢复自己的严格规则。轮询之间仍有间隔。未由本轮持有的手动暂停不会在无上游时被接管。网络切换检查增加繁体中文的 Wi-Fi 连接状态识别。
+
+v0.8.0 的连续 `Watch` 模式会在同一 Wi-Fi 下丢失又重新出现隧道路由时重新等待，默认 15 秒。隧道网卡、地址族变化和长时间没有采样（例如睡眠）也会重新计时。两条半边默认路由必须属于同一张网卡。可加 `-TunnelAlias` 指定完整网卡名称。读取网卡或路由失败、多条候选隧道都符合且没有指定目标时，状态为 `ObservationUnknown`。本轮保持局域网 DNS 规则不变，已委托守护管理的严格断网保护仍按武装处理。退出时最后一次观测不明也保留 DNS 规则。宽限期只适用于持续守护，单次 Evaluate 仅给出快照。脚本不会自行重启 v2rayN。客户端恢复和记录详见 [RECOVERY.md](RECOVERY.md)。
+
 静态物理网卡 53 端口阻断在单一固定家用路由器、TUN 常驻的场景有效，但在笔记本频繁切换 Wi-Fi、睡眠唤醒或接入需要网页认证（Captive Portal）的酒店/机场/校园无线网时，会出现三类真实问题：
 
 1. **代理未运行或已暂停时的全机 DNS 自锁**：隧道没建立或客户端退出后，物理网卡发往路由器的 53 端口仍被静态规则挡死，连国内站点或代理节点域名都解析不了。
@@ -290,7 +294,7 @@ Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action SyncOnce -PortalPreset global
   ```
 
-- **持续自适应守护（管理员 PowerShell）**：切换 Wi-Fi / 上游签名立即先挂起 53 端口阻断并给出 `-GraceSeconds`（默认 `15` 秒）宽限期，让物理网卡 DHCP 与 NCSI 完成探测再重新武装；启用 `-PortalPreset`（`global` 探测 `cp.cloudflare.com` / `connectivitycheck.gstatic.com`，`cn` 探测 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com`，或自定义 `-PortalProbeUrl http://...`）时，只有探测拿到 `200` 或跳转（`301`/`302`/`303`/`307`/`308`）而不是 `204`，才算认证页（`PortalStatus = Portal`）并挂起规则；探测全部失败（`000`：超时、被拦、解析失败，或系统里没有 `curl.exe`）记为 `Unknown`，**不挂起任何规则**——断网开关已武装、隧道还没起来时，探测本来就会被断网开关拦下。已连通后的巡检要连续两次确认被认证页劫持才退避放行。每次认证页挂起最长 `-PortalSuspendMaxSeconds`（默认 `300` 秒，可设 `30`–`3600`）。到时不再按认证页处理，改按隧道状态决定：带 `-ManageKillSwitch` 时断网开关重新武装；`CPPEK-LanDnsGuard-v1` 要等隧道起来、过了宽限期才武装，隧道没起来时仍是挂起。之后守护在看到另一个网络之前，不再把这个网络当作认证页（中途短暂断网、暂停后回到同一网络都不算换网）。这个时限只在 `Watch` 里有：`SyncOnce` 跑一次就退出，没法到时收回，所以 `SyncOnce` 遇到认证页**不挂起断网开关**（只挂起 `CPPEK-LanDnsGuard-v1`，下一次运行再按当时情况决定），用 `SyncOnce` 登录认证页请用下文的暂停标记。带 `-ManageKillSwitch` 时，断网开关武装期间探测发不出去，守护看不到认证页，也就不会自动放开断网开关；要登录认证页，用下文的暂停标记。守护运行时不要用 `Manage-WindowsKillSwitch.ps1 -Action Suspend`：带 `-ManageKillSwitch` 的守护每次检查只要判断应当武装，就会重新启用断网开关，不管是谁关掉的，几秒内手工挂起就会被撤回；要用 `-Action Suspend`，先停掉守护。默认退出守护时会自动挂起 `CPPEK-LanDnsGuard-v1`（需保留状态才加 `-KeepStateOnExit`）。
+- **持续自适应守护（管理员 PowerShell）**：切换 Wi-Fi / 上游签名立即先挂起 53 端口阻断并给出 `-GraceSeconds`（默认 `15` 秒）宽限期，让物理网卡 DHCP 与 NCSI 完成探测再重新武装；启用 `-PortalPreset`（`global` 探测 `cp.cloudflare.com` / `connectivitycheck.gstatic.com`，`cn` 探测 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com`，或自定义 `-PortalProbeUrl http://...`）时，只有探测拿到 `200` 或跳转（`301`/`302`/`303`/`307`/`308`）而不是 `204`，才算认证页（`PortalStatus = Portal`）并挂起规则；探测全部失败（`000`：超时、被拦、解析失败，或系统里没有 `curl.exe`）记为 `Unknown`，**不挂起任何规则**——断网开关已武装、隧道还没起来时，探测本来就会被断网开关拦下。已连通后的巡检要连续两次确认被认证页劫持才退避放行。每次认证页挂起最长 `-PortalSuspendMaxSeconds`（默认 `300` 秒，可设 `30`–`3600`）。到时不再按认证页处理，改按隧道状态决定：带 `-ManageKillSwitch` 时断网开关重新武装；`CPPEK-LanDnsGuard-v1` 要等隧道起来、过了宽限期才武装，隧道没起来时仍是挂起。之后守护在看到另一个网络之前，不再把这个网络当作认证页（中途短暂断网、暂停后回到同一网络都不算换网）。这个时限只在 `Watch` 里有：`SyncOnce` 跑一次就退出，没法到时收回，所以 `SyncOnce` 遇到认证页**不挂起断网开关**（只挂起 `CPPEK-LanDnsGuard-v1`，下一次运行再按当时情况决定），用 `SyncOnce` 登录认证页请用下文的暂停标记。带 `-ManageKillSwitch` 时，断网开关武装期间探测发不出去，守护看不到认证页，也就不会自动放开断网开关；要登录认证页，用下文的暂停标记。守护运行时不要用 `Manage-WindowsKillSwitch.ps1 -Action Suspend`：带 `-ManageKillSwitch` 的守护每次检查只要判断应当武装，就会重新启用断网开关，不管是谁关掉的，几秒内手工挂起就会被撤回；要用 `-Action Suspend`，先停掉守护。除最后观测不明外，默认退出守护时会自动挂起 `CPPEK-LanDnsGuard-v1`（需保留状态才加 `-KeepStateOnExit`）。
 
   ```powershell
   # 通用/海外网络环境：

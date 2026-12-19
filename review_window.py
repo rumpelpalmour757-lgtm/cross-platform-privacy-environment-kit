@@ -75,6 +75,7 @@ class ReviewWindow:
                       "规则对比  ·  先选旧规则，再选新规则。只比较本地 JSON，不会导入。\n"
                       "双账户验收  ·  查看两个账户的终端命令。\n"
                       "断网急救  ·  查看 v2rayN 快照的离线恢复步骤。\n\n"
+                      "Windows 网页卡住时，在解压目录双击 Start-Recovery.cmd。只记录掉线请用 Start-Record.cmd。\n\n"
                       "按网卡阻断可能让主账户一起离线。需要保留主账户网络时，请勿叠加网卡断网规则。")
         self.out = SimpleQueue()
         self.pending = None

@@ -39,3 +39,4 @@ THIRD-PARTY-NOTICE.md
 .v2rayn-restore-*/
 .v2rayn-backup-*/
 clash-guard-backup/
+/TUN-report-*.txt

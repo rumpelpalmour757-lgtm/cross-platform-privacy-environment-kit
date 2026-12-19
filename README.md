@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.7.0" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.8.1" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -45,9 +45,9 @@
 
 ## 快速开始
 
-**v0.7.0** 在桌面新增「恢复与验收」。可先检查客户端冲突、对比新旧规则、查看双账户验收命令和离线急救说明。默认不联网，不改变系统网络。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
+**v0.8.1 · Windows 11 网页一直加载时**，建议先用 [Start-Record.cmd](Start-Record.cmd) 记录故障，再展开 v2rayN 主窗口，暂停敏感业务。完整解压到新目录后双击 [Start-Recovery.cmd](Start-Recovery.cmd)，输入 `1` 请求重启服务并复查，或用 `4` 只读检查。重启会短暂中断连接。网络正常时可选 `2` 开启两小时自动恢复。详见[使用说明](RECOVERY.md)。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
 
-[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.7.0 发布包时，确认页面路径以 `/releases/tag/v0.7.0` 结尾，并查看程序窗口中的版本。若尚未发布，可使用上面的主分支源码。
+[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.8.1 发布包时，确认页面路径以 `/releases/tag/v0.8.1` 结尾，并查看程序窗口中的版本。若当前只有试用分支，请核对下载包内的版本和对应提交。
 
 升级时请解压到新目录，保留旧目录里的个人配置和历史报告。不要把旧版脚本和新文件混在一起。Windows 自动化若调用 `Test-ProxyState.ps1`，请先看[断线结果与退出码变化](WINDOWS-KILL-SWITCH.md#断线结果与退出码变化)。在预期断开的阶段，未观察到连接的失败或超时现在返回 2，表示需要复核。
 
@@ -105,7 +105,7 @@ python3 environment_report.py --html-out env-health.html --share-out privacy-sum
 | 选项 | 实际检查 | 判定范围 |
 | --- | --- | --- |
 | `--live` | 查询系统域名解析，分别尝试 IPv4 和 IPv6 连接 | 解析可能命中缓存。IPv6 可达只说明本次连接成功。无法证明 DNS 加密、应用流量路径或不存在泄漏 |
-| `--monitor 30` | 连续采样约 30 秒，可选 10–300 秒整数。重复解析并测试 IPv4、IPv6，比较可读取的 Wi-Fi 记录 | 首个完整轮次用于 DNS 和 IPv6 单项判断。连续采样至少完成三轮，且每轮两种连接均成功才通过。两轮之间可能漏掉短暂变化 |
+| `--monitor 30` | 连续采样约 30 秒，可选 10–300 秒整数。重复解析并测试 IPv4、IPv6，比较可读取的 Wi-Fi 记录 | 首个完整轮次用于 DNS 和 IPv6 单项判断。连续采样至少完成三轮，且每轮两种连接均成功、探测前后的隧道集合可以确认且保持一致才通过。两轮之间可能漏掉短暂变化 |
 | `--drill wifi` | 按提示手动切换两个不同名称的 Wi-Fi，切换前后分别解析和测试 | 两次关联均稳定、网络确实变化且原可用的地址族恢复连通才通过。无法辨认网络、同名漫游或缺少对照时待核实。未连续监控切网瞬间 |
 | `--drill disconnect` | 隧道连接时记录基线。手动断开隧道后，对相同地址测试两轮，再恢复隧道复测 | 只在识别到隧道状态变化、两种地址族前后均成功、断开时两轮均被本机明确拒绝时通过。仍可完成测试连接则提示缺口。仅有超时、断网、单栈或无法确认隧道状态时待核实 |
 | `--drill both` | 先换网再演练断开 | 换网和断开分别记录开始时的连接状态。请按提示操作 |
@@ -201,7 +201,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGu
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Install -IncludeAllPhysicalAdapters -StartSuspended
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters
 
-# 任意 Wi-Fi / 认证页自适应联动守护（切网 15 秒宽限期；退出自动挂起规则防自锁；不关 NCSI）：
+# 任意 Wi-Fi / 认证页自适应联动守护（切网 15 秒宽限期；正常退出挂起 DNS 规则，末次观测不明则保留；不关 NCSI）：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Evaluate
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Watch-WindowsTunnelGuard.ps1 -Action Watch -PortalPreset global
 ```
