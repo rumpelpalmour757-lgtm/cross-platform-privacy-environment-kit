@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.8.0" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.8.1" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -45,9 +45,9 @@
 
 ## 快速开始
 
-**v0.8.0 · Windows 11 网页一直加载时**，先展开 v2rayN 主窗口，暂停敏感业务。完整解压到新目录后双击 [Start-Recovery.cmd](Start-Recovery.cmd)，输入 `1` 请求重启服务并复查，或用 `4` 只读检查。重启会短暂中断连接。另有可选的两小时自动恢复和 [Start-Record.cmd](Start-Record.cmd) 本地掉线记录。详见[使用说明](RECOVERY.md)。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
+**v0.8.1 · Windows 11 网页一直加载时**，建议先用 [Start-Record.cmd](Start-Record.cmd) 记录故障，再展开 v2rayN 主窗口，暂停敏感业务。完整解压到新目录后双击 [Start-Recovery.cmd](Start-Recovery.cmd)，输入 `1` 请求重启服务并复查，或用 `4` 只读检查。重启会短暂中断连接。网络正常时可选 `2` 开启两小时自动恢复。详见[使用说明](RECOVERY.md)。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
 
-[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.8.0 发布包时，确认页面路径以 `/releases/tag/v0.8.0` 结尾，并查看程序窗口中的版本。若当前只有试用分支，请核对下载包内的版本和对应提交。
+[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.8.1 发布包时，确认页面路径以 `/releases/tag/v0.8.1` 结尾，并查看程序窗口中的版本。若当前只有试用分支，请核对下载包内的版本和对应提交。
 
 升级时请解压到新目录，保留旧目录里的个人配置和历史报告。不要把旧版脚本和新文件混在一起。Windows 自动化若调用 `Test-ProxyState.ps1`，请先看[断线结果与退出码变化](WINDOWS-KILL-SWITCH.md#断线结果与退出码变化)。在预期断开的阶段，未观察到连接的失败或超时现在返回 2，表示需要复核。
 

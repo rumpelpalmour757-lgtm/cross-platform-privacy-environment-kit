@@ -1,4 +1,5 @@
 """Opt-in Windows recovery. No account, network policy or configuration edits."""
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,6 +91,8 @@ def request_reload(pid, automatic):
 
 
 def single_client(data):
+    if not isinstance(data,dict):
+        return None
     pids = data.get('sessionApps')
     if not isinstance(pids,list) or len(pids) != 1 or type(pids[0]) is not int or pids[0] <= 0:
         return None
@@ -137,9 +140,21 @@ def routed_families(data):
     return families
 
 
+def core_profile(data):
+    """Compare the kinds and counts of cores, not short-lived process IDs."""
+    # Old snapshots contain only session-wide IDs. Never substitute other
+    # session processes for an explicit failed ownership check.
+    ids = data.get('ownedCores', data['sessionCores'])
+    names = {app.get('id'): app['name'] for app in data['apps']}
+    return tuple(sorted(names.get(pid, '?') for pid in ids))
+
+
 def classify(data):
     """Read only local evidence. 'ready' never means a successful internet check."""
-    if not isinstance(data, dict) or not single_client(data):
+    if isinstance(data,dict) and (data.get('samplingGap') or
+                                  ('sessionApps' in data and data['sessionApps'] is None)):
+        return 'unknown'
+    if not single_client(data):
         return 'client'
     if not all(isinstance(data.get(k), list) for k in ('cards','routes','apps','sessionCores')):
         return 'unknown'
@@ -149,15 +164,29 @@ def classify(data):
     for route in data['routes']:
         paths.setdefault(route['id'],set()).add(route['route'])
     active = [n for n in data['cards'] if n['state'] == 'Up']
-    if not any(n['kind']=='physical' and paths.get(n['id'],set()) & {'v4','v6'} for n in active):
+    # An external Hyper-V switch can own the host default instead of the NIC.
+    # Only the positively identified host adapter may substitute for it.
+    defaults = {'v4','v6'}
+    def uplink(n):
+        return n['kind']=='physical' or (n['kind']=='other' and n.get('virtualUplink') is True)
+    if not any(uplink(n) and paths.get(n['id'],set()) & defaults for n in active):
         return 'uplink'
     candidates = [n for n in active if n['kind']=='tun']
     if len(candidates)>1 or any(n.get('target') is not True for n in candidates):
         return 'multiple'
-    if not candidates and any(n['kind']=='other' and paths.get(n['id'],set()) for n in active):
-        return 'multiple'
+    for n in active:
+        if n['kind'] == 'other':
+            allowed = defaults if uplink(n) else set()
+            if paths.get(n['id'],set()) - allowed:
+                return 'multiple'
     if not data['sessionCores']:
         return 'core'
+    if 'ownedCores' in data:
+        owned = data['ownedCores']
+        if not isinstance(owned,list) or not set(owned) <= set(data['sessionCores']):
+            return 'ownerUnknown'
+        if not owned:
+            return 'multiple'
     if not candidates:
         return 'tunnel'
     if not routed_families(data):
@@ -169,10 +198,12 @@ def classify(data):
 
 STATUS = {
     'client':'当前桌面没有唯一的 v2rayN，请只打开要恢复的那一份。',
-    'unknown':'系统数据不全，暂不判断掉线。',
+    'unknown':'暂时读不到完整的系统状态，本次不重启。',
+    'ownerUnknown':'暂时无法核实代理进程是否属于当前客户端，本次不重启。',
     'multiple':'有其他代理或未能确认归属的隧道，自动恢复暂停。',
-    'uplink':'未看到物理网卡的默认路由。请先确认 Wi-Fi 或网线已连上。',
+    'uplink':'未看到物理网卡或可识别的 Hyper-V 主机网卡的默认路由。请检查 Wi-Fi 或网线。',
     'core':'没看到常见的代理内核进程。',
+    'corePartial':'原先的代理进程有一部分消失。请查看 v2rayN 日志，暂不自动重启。',
     'tunnel':'没看到已连接的目标虚拟网卡。请确认 v2rayN 的「启用 Tun」开关。',
     'route':'目标虚拟网卡已连接，没看到完整的常用隧道路由。',
     'partial':'原先可用的部分隧道路由消失，暂不自动重启。',
@@ -192,15 +223,24 @@ class RecoveryPolicy:
     last_attempt: float | None = None
     attempts: int = 0
     families: frozenset[str] = frozenset()
+    cores: tuple[str,...] = ()
+    candidate: tuple | None = None
 
     def state(self, data):
         state = classify(data)
-        if state == 'ready' and self.armed and not self.families <= routed_families(data):
-            return 'partial'
+        if state == 'ready' and self.armed:
+            if Counter(self.cores) - Counter(core_profile(data)):
+                return 'corePartial'
+            if not self.families <= routed_families(data):
+                return 'partial'
         return state
 
     def observe(self, now, data, *, confirmed=False):
-        if single_client(data) != self.pid:
+        # {} is the worker's terminal signal. A missing process inventory
+        # is distinct from a successful enumeration returning no client.
+        gap = data and (data.get('samplingGap') or
+                        ('sessionApps' in data and data['sessionApps'] is None))
+        if not gap and single_client(data) != self.pid:
             return 'stop'
         if self.last is not None and (now-self.last > 15 or now < self.last):
             self.good = 0
@@ -208,18 +248,22 @@ class RecoveryPolicy:
         self.last = now
         state = self.state(data)
         if state == 'ready':
-            if not self.armed:
-                current = frozenset(routed_families(data))
-                if current != self.families:
-                    self.good = 0
-                    self.families = current
+            current = (frozenset(routed_families(data)), core_profile(data))
+            if current != self.candidate:
+                self.good = 0
+                self.candidate = current
             self.good += 1
             if self.good >= 3:
+                # Learn later additions only after three consistent readings.
+                # Never silently shrink the baseline on a partial failure.
+                self.families, self.cores = current
                 self.armed = True
             self.bad_since = None
             return 'wait'
         self.good = 0
-        if state in ('unknown','multiple'):
+        # A gap interrupts the fault timer but does not erase a previously
+        # healthy baseline. The same client must pass a fresh 20 s check.
+        if state == 'multiple':
             self.armed = False
         if state not in ('core', 'tunnel', 'route') or not self.armed:
             self.bad_since = None
@@ -252,12 +296,16 @@ def fast_samples():
 
     def read():
         try:
-            record = q.get(timeout=22)
-            while not q.empty():
-                record = q.get_nowait()
-            return record[1] or {}
+            record = q.get(timeout=25)[1]
         except Empty:
-            return {}
+            return {'samplingGap': True} if worker.is_alive() else {}
+        # Never bridge a missing interval with queued data from a new worker.
+        while record and not record.get('samplingGap'):
+            try:
+                record = q.get_nowait()[1]
+            except Empty:
+                break
+        return record or {}
     try:
         yield read
     finally:
@@ -271,6 +319,7 @@ def read_fast():
 
 
 def verify_request(pid, automatic):
+    """Return whether to keep monitoring. A sent request is not proof of recovery."""
     result = request_reload(pid, automatic)
     if result != 'requested':
         if result == 'toggle':
@@ -284,10 +333,16 @@ def verify_request(pid, automatic):
     print('已请求 v2rayN 重启服务，等待 15 秒再检查。')
     time.sleep(15)
     after = read_fast()
+    if automatic and classify(after) == 'unknown' and single_client(after) in (None,pid):
+        print('复查读数暂时中断，尚未确认恢复。将继续观察，不重复请求。')
+        return True
     if single_client(after) != pid:
         print('客户端已变化或无法核实，请手动检查。')
         return False
-    print(STATUS[classify(after)])
+    state = classify(after)
+    print(STATUS[state])
+    if state != 'ready':
+        print('尚未确认本机恢复。请查看 v2rayN 日志。')
     return True
 
 
@@ -313,6 +368,8 @@ def supervise(pid):
                 if missing:
                     family = 'IPv4' if 'ipv4' in missing else 'IPv6'
                     print(f'原先可用的 {family} 隧道路由消失，暂不自动重启。请检查 v2rayN 的日志。')
+                elif state in ('unknown','ownerUnknown','corePartial','multiple','uplink','proxy'):
+                    print(STATUS[state],'继续观察。')
                 else:
                     print(STATUS[state],'自动恢复已就绪。' if policy.armed else '等待稳定状态。')
                 previous = status

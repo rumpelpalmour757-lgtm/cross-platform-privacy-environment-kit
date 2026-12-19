@@ -212,6 +212,34 @@ class TunnelGuardWatcherTests(unittest.TestCase):
         self.assertEqual(data["RecommendedDecision"]["State"], "WaitingForNetwork")
         self.assertEqual(data["RecommendedDecision"]["DesiredLanDnsGuard"], "Suspended")
 
+    def test_wlan_localized_connection_status_and_ssid_change(self):
+        mock = r"""
+function Invoke-WlanInterfaceQuery {
+    @($env:WATCH_TEST_STATE, "    SSID    :    $env:WATCH_TEST_SSID")
+}
+"""
+        signatures = []
+        for state, ssid, connected in (
+            ("State : connected", "PrivateA", True),
+            ("状态 : 已连接", "PrivateA", True),
+            ("狀態 : 已連線", "PrivateA", True),
+            ("狀態 ： 已連接", "PrivateB", True),
+            ("狀態 : 已中斷連線", "PrivateB", False),
+        ):
+            with self.subTest(state=state):
+                code, out, err, calls, _ = self.run_watcher(
+                    ["-Action", "Evaluate"], extra_mock=mock,
+                    env_overrides={"WATCH_TEST_STATE": state, "WATCH_TEST_SSID": ssid},
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(calls, [])
+                self.assertNotIn(ssid, out + err)
+                data = json.loads(out)
+                self.assertEqual(data["HasWlan"], connected)
+                signatures.append(data["NetworkSignature"])
+        self.assertEqual(len(set(signatures[:3])), 1)
+        self.assertEqual(len(set(signatures[2:])), 3)
+
     def test_synconce_reconciles_tunnel_state_and_skips_foreign_rules(self):
         code, out, err, calls, _ = self.run_watcher(
             ["-Action", "SyncOnce"],
@@ -529,6 +557,36 @@ function Get-NetRoute {
         self.assertEqual(data["LastDecision"]["State"], "TunnelInactive")
         self.assertEqual(data["FinalKillSwitchState"]["GuardState"], "armed")
         self.assertIn("PortalSuspendMaxSeconds", err)
+
+    def test_watch_offline_expiry_rearms_before_exit_only_for_its_own_pause(self):
+        args = ["-Action", "Watch", "-PollIntervalSeconds", "5", "-KeepStateOnExit"]
+        for managed, initial, iterations, last_state, desired in (
+            (True, "armed", 2, "Paused", "Suspended"),
+            (True, "armed", 3, "WaitingForNetwork", "Armed"),
+            (True, "suspended", 3, "WaitingForNetwork", "Unchanged"),
+            (False, "armed", 3, "WaitingForNetwork", "Unchanged"),
+        ):
+            with self.subTest(managed=managed, initial=initial, iterations=iterations):
+                code, out, err, calls, exists = self.run_watcher(
+                    args + ["-MaxIterations", str(iterations)] + (["-ManageKillSwitch"] if managed else []),
+                    env_overrides={"WATCH_UPSTREAM": "0", "WATCH_TUNNEL": "down", "WATCH_KS_INIT": initial},
+                    pause_setup=lambda p: p.write_text('{"expiresAt":"2026-12-02T12:00:10Z"}', encoding="utf-8"),
+                )
+                self.assertEqual(code, 0, err)
+                data = json.loads(out)
+                self.assertEqual(exists, iterations == 2)
+                self.assertEqual(data["LastDecision"]["State"], last_state)
+                # Inspect the actual poll before the exit cleanup can mask a missing re-arm.
+                sync = data["LastKillSwitchSync"]
+                self.assertEqual(sync["DesiredState"], desired)
+                if desired == "Armed":
+                    self.assertEqual(sync["ToggledCount"], 1)
+                    self.assertEqual(sync["Result"], "armed")
+                    self.assertEqual(calls.count(self.KS_RULE_ENABLE), 1)
+                    self.assertNotIn("Watch: re-armed", err)
+                elif desired == "Unchanged":
+                    self.assertNotIn(self.KS_RULE_ENABLE, calls)
+                    self.assertNotIn(self.KS_RULE_DISABLE, calls)
 
     def test_watch_exit_rearms_only_a_kill_switch_it_suspended(self):
         record = "CPPEK-TunnelGuard-KillSwitchSuspended.json"

@@ -158,6 +158,23 @@ class LiveNetworkTests(unittest.TestCase):
         self.context.load_default_certs.side_effect = PermissionError(errno.EACCES, PRIVATE)
         self.assertEqual(live._connect(V4), "unavailable")
 
+    def test_handshake_eof_and_protocol_errors_are_not_certificate_failures(self):
+        self.context.wrap_socket.side_effect = [ssl.SSLEOFError(PRIVATE), ssl.SSLError(PRIVATE)]
+        result = live.collect()
+        self.assertEqual(result["baseline"], sample("unavailable", "unavailable"))
+        self.assertEqual(self.sock.connect.call_count, 2)
+        self.assertEqual(self.context.wrap_socket.call_count, 2)
+        self.assertEqual(state(result, "ipv6"), "unknown")
+        self.assertEqual(live.stage_labels(result)[0][1].count("连接未完成"), 2)
+        self.assert_redacted(result)
+
+    def test_restricted_account_probe_preserves_tls_warning_after_tcp_connect(self):
+        self.context.wrap_socket.side_effect = [ssl.SSLEOFError(PRIVATE), ssl.SSLError(PRIVATE)]
+        result = live._sample({"ipv4": V4, "ipv6": V6}, alert_on_tls_error=True)
+        self.assertEqual(result, sample("unverified", "unverified"))
+        self.assertEqual(self.sock.connect.call_count, 2)
+        self.assert_redacted({"schema": 1, "baseline": result})
+
     def test_wifi_requires_stable_distinct_associations_and_fresh_resolution(self):
         a, b = PRIVATE + "-one", PRIVATE + "-two"
         self.wifi.side_effect = [a, a, b, b]

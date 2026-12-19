@@ -417,12 +417,14 @@ function Get-UpstreamNetworkState {
     $wlanConnected = $false
     $zhState = "$([char]0x72B6)$([char]0x6001)"
     $zhConnected = "$([char]0x5DF2)$([char]0x8FDE)$([char]0x63A5)"
-    $stateRegex = "^\s*(?:State|$zhState)\s*:\s*(.+)$"
-    $connectedRegex = "^(?:connected|$zhConnected)$"
+    $twState = "$([char]0x72C0)$([char]0x614B)"
+    $twConnected = "$([char]0x5DF2)$([char]0x9023)[$([char]0x7DDA)$([char]0x63A5)]"
+    $stateRegex = "^\s*(?:State|$zhState|$twState)\s*[:\uFF1A]\s*(.+)$"
+    $connectedRegex = "^(?:connected|$zhConnected|$twConnected)$"
     foreach ($line in @(Invoke-WlanInterfaceQuery)) {
         if ($line -match $stateRegex) {
             if ($Matches[1].Trim() -match $connectedRegex) { $wlanConnected = $true }
-        } elseif ($line -match '^\s*SSID\s*:\s*(.+)$') {
+        } elseif ($line -match '^\s*SSID\s*[:\uFF1A]\s*(.+)$') {
             $ssid = $Matches[1].Trim()
         }
     }
@@ -1403,6 +1405,11 @@ try {
                             -SecondsSinceSettle 0 `
                             -GraceSeconds $GraceSeconds `
                             -ManageKillSwitch $ManageKillSwitch.IsPresent
+                        # The pause is over. Restore only a suspension held by this
+                        # watcher before connectivity returns between polls.
+                        if ($ManageKillSwitch -and $killSwitchState.Suspended -and $decision.DesiredKillSwitch -eq 'Unchanged') {
+                            $decision.DesiredKillSwitch = 'Armed'
+                        }
                         $ksSync = Sync-WatcherKillSwitch $decision.DesiredKillSwitch $decision.Reason $killSwitchState
                         $lanSync = Sync-OwnedGroupState $LanDnsGroup $LanDnsOwner $LanDnsKnownNames $decision.DesiredLanDnsGuard
                     } else {

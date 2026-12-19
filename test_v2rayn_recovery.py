@@ -239,3 +239,128 @@ class RecoveryTests(TestCase):
     def test_windows_controller_stops_at_wrong_process(self):
         # Windows process identifiers are multiples of four. No real target can match.
         self.assertEqual(rec.request_reload(2147483647,True),'changed')
+
+
+class StabilityTests(TestCase):
+    @staticmethod
+    def processes(*names, unrelated=()):
+        owners = [dict(id=82+i,name=name) for i,name in enumerate(names)]
+        other = [dict(id=150+i,name=name) for i,name in enumerate(unrelated)]
+        return sample(apps=[dict(name='v2rayn',id=81)]+owners+other,
+                      sessionCores=[a['id'] for a in owners+other],
+                      ownedCores=[a['id'] for a in owners])
+
+    def baseline(self, data):
+        policy = rec.RecoveryPolicy(81)
+        for n in (0,4,8):
+            self.assertEqual(policy.observe(n,data),'wait')
+        self.assertTrue(policy.armed)
+        return policy
+
+    def test_partial_core_loss_with_unrelated_replacement(self):
+        both = self.processes('sing-box','xray')
+        for remaining in (self.processes('sing-box'),self.processes('sing-box',unrelated=('xray',))):
+            policy = self.baseline(both)
+            for n in range(12,613,4):
+                self.assertEqual(policy.observe(n,remaining),'wait')
+                self.assertEqual(policy.state(remaining),'corePartial')
+            self.assertEqual(policy.state(both),'ready')
+            self.assertEqual(policy.attempts,0)
+        self.assertEqual(rec.classify(self.processes(unrelated=('mihomo',))),'multiple')
+        self.assertEqual(rec.classify(dict(both,ownedCores=None)),'ownerUnknown')
+        self.assertEqual(rec.classify(dict(both,ownedCores=[123456])),'ownerUnknown')
+        self.assertEqual(rec.classify(self.processes()),'core')
+
+    def test_multiple_instances_of_same_core_and_changed_pids(self):
+        both = self.processes('xray','xray')
+        policy = self.baseline(both)
+        self.assertEqual(policy.state(self.processes('xray')),'corePartial')
+        moved = self.processes('xray','xray')
+        moved['apps'][1]['id']=moved['ownedCores'][0]=moved['sessionCores'][0]=94
+        self.assertEqual(policy.state(moved),'ready')
+        self.assertEqual(policy.state(self.processes('xray','sing-box')),'corePartial')
+
+    def test_new_stack_or_core_must_be_stable_to_join_baseline(self):
+        one = self.processes('sing-box')
+        two = self.processes('sing-box','xray')
+        dual = dict(one,routes=one['routes']+[dict(id=7,route='v6')])
+        for expanded, expected in [(two,'corePartial'),(dual,'partial')]:
+            policy = self.baseline(one)
+            for n in (12,16):
+                policy.observe(n,expanded)
+                self.assertEqual(policy.state(one),'ready')
+            policy.observe(20,expanded)
+            self.assertEqual(policy.state(one),expected)
+            self.assertEqual(policy.state(expanded),'ready')
+            policy = self.baseline(one)
+            for n,d in [(12,expanded),(16,one),(20,expanded),(24,expanded)]:
+                policy.observe(n,d)
+            self.assertEqual(policy.state(one),'ready')
+
+    def test_no_restart_when_another_adapter_takes_a_route(self):
+        for present in (True,False):
+            for prefix in ('v4','hi4','g6'):
+                p = prime()
+                data = sample()
+                data['routes']=[dict(id=1,route='v4'),dict(id=9,route=prefix)]
+                if not present:
+                    data['cards'].pop()
+                data['cards'].append(dict(id=9,kind='other',state='Up'))
+                for n in range(12,80,4):
+                    self.assertEqual(p.observe(n,data),'wait')
+                    self.assertEqual(p.state(data),'multiple')
+                self.assertFalse(p.armed)
+
+    def test_virtual_host_uplink_is_not_a_free_pass_for_split_routes(self):
+        data = sample()
+        data['routes'][0]['id']=9
+        data['cards'].append(dict(id=9,kind='other',state='Up'))
+        self.assertEqual(rec.classify(data),'uplink')
+        data['cards'][-1]['virtualUplink']=True
+        p = self.baseline(data)
+        lost = dict(data,cards=data['cards'][::2],routes=data['routes'][:1])
+        self.assertEqual([p.observe(n,lost) for n in range(12,33,4)],['wait']*5+['confirm'])
+        self.assertEqual(p.observe(33,lost,confirmed=True),'request')
+        data['routes'].append(dict(id=9,route='hi4'))
+        self.assertEqual(rec.classify(data),'multiple')
+
+    def test_missing_inventory_pauses_and_never_bridges_fault_time(self):
+        lost = sample(cards=sample()['cards'][:1],routes=sample()['routes'][:1])
+        for gap in (sample(routes=None),sample(cards=None),sample(apps=None,sessionApps=None),
+                    {'samplingGap':True},sample(ownedCores=None)):
+            p = prime()
+            for n in range(12,29,4):
+                self.assertEqual(p.observe(n,lost),'wait')
+            self.assertEqual(p.observe(32,gap),'wait')
+            self.assertIsNone(p.bad_since)
+            self.assertTrue(p.armed)
+            for n in range(36,56,4):
+                self.assertEqual(p.observe(n,lost),'wait')
+            self.assertEqual(p.observe(56,lost),'confirm')
+            self.assertEqual(p.observe(57,gap,confirmed=True),'wait')
+            self.assertEqual(p.attempts,0)
+            self.assertEqual(p.observe(58,sample(sessionApps=[99])),'stop')
+
+    def test_worker_gap_then_same_client_still_recovers(self):
+        now = [0]
+        lost = sample(cards=sample()['cards'][:1],routes=sample()['routes'][:1])
+        for gap in ({'samplingGap':True},sample(routes=None),sample(sessionApps=None)):
+            records = iter([sample()]*3+[gap]+[lost]*6+[{}])
+            def read():
+                now[0] += 4
+                return next(records)
+            with patch.object(rec,'fast_samples',return_value=nullcontext(read)), \
+                    patch.object(rec,'read_fast',return_value=lost), \
+                    patch.object(rec.time,'monotonic',side_effect=lambda:now[0]), \
+                    patch.object(rec,'verify_request',return_value=True) as reload, \
+                    redirect_stdout(io.StringIO()):
+                rec.supervise(81)
+                reload.assert_called_once_with(81,True)
+
+    def test_unreadable_immediately_after_request_does_not_imply_success(self):
+        with patch.object(rec,'request_reload',return_value='requested') as send, \
+                patch.object(rec.time,'sleep'),patch.object(rec,'read_fast',return_value={'samplingGap':True}), \
+                redirect_stdout(io.StringIO()) as status:
+            self.assertTrue(rec.verify_request(81,True))
+            self.assertIn('尚未确认恢复',status.getvalue())
+            send.assert_called_once()

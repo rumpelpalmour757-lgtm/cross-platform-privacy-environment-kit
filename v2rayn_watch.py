@@ -30,30 +30,78 @@ $known = $cores + @('v2rayN','clash-verge','tailscaled')
 $targetPattern = '(?i)(?:^|[\s_.-])(?:sing[-_]?box|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
 $pattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
 $prefix = @{'0.0.0.0/0'='v4';'0.0.0.0/1'='lo4';'128.0.0.0/1'='hi4';'::/0'='v6';'::/1'='lo6';'8000::/1'='hi6';'2000::/3'='g6'}
+function LocalListeners {
+    [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+}
 function ProxyState {
     $cfg = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
     if ($cfg.ProxyEnable -ne 1) {
         if ($cfg.AutoConfigURL) { return 'pac' }
         return 'off'
     }
-    $psv = ([string]$cfg.ProxyServer).Trim()
-    if (-not ($psv -match '^(?:(?:http|socks[45]?)://)?(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})/?$')) { return 'other' }
-    $hostpart = $Matches[1]
-    $port = [int]$Matches[2]
-    if ($port -lt 1 -or $port -gt 65535) { return 'other' }
-    $ip = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
-    foreach ($ep in $ip.GetActiveTcpListeners()) {
-        if ($ep.Port -ne $port) { continue }
-        $addr = $ep.Address.ToString()
-        if ($hostpart -ne '[::1]' -and $addr -in @('127.0.0.1','0.0.0.0')) { return 'listening' }
-        if ($hostpart -ne '127.0.0.1' -and $addr -in @('::1','::')) { return 'listening' }
-        if ($addr -eq '::') { return 'uncertain' }
+    $psv = ([string]$cfg.ProxyServer).Trim().TrimEnd(';')
+    $entries = @{}
+    foreach ($part in ($psv -split ';')) {
+        $value = $part.Trim()
+        $key = 'all'
+        if ($psv.Contains('=') -or $psv.Contains(';')) {
+            if (-not ($value -match '^(https?|socks|ftp)\s*=\s*(.+)$')) { return 'other' }
+            $key = $Matches[1]
+            $value = $Matches[2]
+        }
+        if ($entries.ContainsKey($key)) { return 'other' }
+        if (-not ($value -match '^(?:(?:https?|socks[45]?)://)?(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})/?$')) { return 'other' }
+        $port = [int]$Matches[2]
+        if ($port -lt 1 -or $port -gt 65535) { return 'other' }
+        $entries[$key] = @{hostpart=$Matches[1];port=$port}
     }
-    return 'missing'
+    $listeners = @(LocalListeners)
+    $result = 'listening'
+    foreach ($target in $entries.Values) {
+        $found = $false
+        $dual = $false
+        foreach ($ep in $listeners) {
+            if ($ep.Port -ne $target.port) { continue }
+            $addr = $ep.Address.ToString()
+            if ($target.hostpart -ne '[::1]' -and $addr -in @('127.0.0.1','0.0.0.0')) { $found=$true }
+            if ($target.hostpart -ne '127.0.0.1' -and $addr -in @('::1','::')) { $found=$true }
+            if ($addr -eq '::') { $dual=$true }
+        }
+        if (-not $found) {
+            if (-not $dual) { return 'missing' }
+            $result = 'uncertain'
+        }
+    }
+    return $result
+}
+function OwnedCores($data, $session, $scanAt) {
+    $gui = $data.sessionApps[0]
+    if ($data.sessionCores.Count -eq 0) { return }
+    if ($data.sessionCores.Count -gt 16) { throw 'Ambiguous' }
+    $ids = @($gui) + $data.sessionCores
+    $filter = ($ids | ForEach-Object { 'ProcessId=' + [int]$_ }) -join ' OR '
+    $query = 'SELECT ProcessId,ParentProcessId,CreationDate,Name,SessionId FROM Win32_Process WHERE ' + $filter
+    $byId = @{}
+    foreach ($row in (Get-CimInstance -Query $query -OperationTimeoutSec 3)) {
+        if ($row.SessionId -ne $session -or $null -eq $row.CreationDate -or $row.CreationDate -gt $scanAt) { throw 'Changed' }
+        $byId[[int]$row.ProcessId] = $row
+    }
+    foreach ($p in $data.apps) {
+        if ($p.id -notin $ids) { continue }
+        $row = $byId[$p.id]
+        if (-not $row -or $row.Name -ne ($p.name+'.exe')) { throw 'Changed' }
+        if ($p.id -eq $gui) { continue }
+        if ($null -eq $row.ParentProcessId) { throw 'Unknown parent' }
+        if ($row.ParentProcessId -eq $gui) {
+            if ($row.CreationDate -lt $byId[$gui].CreationDate) { throw 'Reused' }
+            $p.id
+        }
+    }
 }
 while ([Console]::In.ReadLine() -eq 'tick') {
-    $d = @{apps=$null;sessionApps=$null;sessionCores=$null;cards=$null;routes=$null;proxy='unknown'}
+    $d = @{apps=$null;ownedCores=$null;sessionApps=$null;sessionCores=$null;cards=$null;routes=$null;proxy='unknown'}
     try {
+        $scanAt = [DateTime]::Now
         $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
         $visible = @(foreach ($p in (Get-Process)) {
             if ($p.ProcessName -notin $known) { continue }
@@ -70,6 +118,9 @@ while ([Console]::In.ReadLine() -eq 'tick') {
         $d.sessionApps=$null
         $d.sessionCores=$null
     }
+    if ($d.sessionApps.Count -eq 1) {
+        try { $d.ownedCores = @(OwnedCores $d $session $scanAt) } catch { $d.ownedCores=$null }
+    }
     try {
         $d.cards = @(foreach ($n in (Get-NetAdapter -IncludeHidden)) {
             $type = 'other'
@@ -79,7 +130,10 @@ while ([Console]::In.ReadLine() -eq 'tick') {
             if ($idx -gt 0 -and ($type -ne 'other' -or $n.Status -eq 'Up')) {
                 $target = $type -eq 'tun' -and $n.HardwareInterface -eq $false -and
                     ($n.Name -match $targetPattern -or $n.InterfaceDescription -match $targetPattern)
-                @{id=$idx;kind=$type;state=[string]$n.Status;target=[bool]$target}
+                $virtual = $type -eq 'other' -and $n.HardwareInterface -eq $false -and
+                    $n.Name -match '^vEthernet(?:\s+\(.+\))?(?:\s+#?\d+)?$' -and
+                    $n.InterfaceDescription -match '^Hyper-V Virtual Ethernet Adapter(?: #\d+)?$'
+                @{id=$idx;kind=$type;state=[string]$n.Status;target=[bool]$target;virtualUplink=[bool]$virtual}
             }
         })
     } catch { $d.cards=$null }
@@ -118,7 +172,7 @@ APPS = set("v2rayn sing-box sing_box singbox xray v2ray mihomo verge-mihomo clas
 KINDS = {'physical':'物理','tun':'隧道候选','other':'其他'}
 STATES = {'Up':'已连','Disabled':'禁用','Disconnected':'断开','Down':'断开','Not Present':'不在场','Dormant':'休眠','LowerLayerDown':'下层断开'}
 ROUTES = {'v4':'IPv4默认','lo4':'IPv4前半','hi4':'IPv4后半','v6':'IPv6默认','lo6':'IPv6前半','hi6':'IPv6后半','g6':'IPv6公网段'}
-PROXY = {'off':'未开手动代理','pac':'自动配置脚本','other':'其他或分协议配置','listening':'本机端口有监听','missing':'本机端口未见监听','uncertain':'双栈待核实'}
+PROXY = {'off':'未开手动代理','pac':'自动配置脚本','other':'其他配置，未验证端口','listening':'本机端口有监听','missing':'本机端口未见监听','uncertain':'双栈待核实'}
 UNKNOWN = '未读到'
 
 class Redactor:
@@ -158,6 +212,9 @@ class Redactor:
             '系统代理 ' + PROXY.get(data.get('proxy'),UNKNOWN)
         ))
 
+SAMPLE_TIMEOUT = {'fast':20, 'slow':35}
+
+
 def start_worker(code, name, outbox, stopped, interval):
     root = config_snapshot._trusted_windows_system_root() or ''
     if not re.fullmatch(r'[a-zA-Z]:\\[^:]+',root):
@@ -165,7 +222,27 @@ def start_worker(code, name, outbox, stopped, interval):
         return
     system = Path(root) / 'System32'
     exe = config_snapshot.windows_powershell(root)
-    child = None
+    failures = 0
+    restarts = []
+    while not stopped.is_set():
+        if _sample_stream(exe, system, code, name, outbox, stopped, interval):
+            failures = 0
+        if stopped.is_set():
+            return
+        failures += 1
+        now = time.monotonic()
+        restarts = [t for t in restarts if now - t < 60]
+        if failures > 2 or len(restarts) >= 3:
+            outbox.put((name,None))
+            return
+        restarts.append(now)
+        outbox.put((name,{'samplingGap':True}))
+        stopped.wait(0.5 * failures)
+
+
+def _sample_stream(exe, system, code, name, outbox, stopped, interval):
+    child = reader_thread = None
+    sampled = False
     try:
         child = subprocess.Popen([str(exe),'-NoLogo','-NoProfile','-NonInteractive','-Command',code],
             cwd=system,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
@@ -183,12 +260,13 @@ def start_worker(code, name, outbox, stopped, interval):
             finally:
                 child.stdout.close()
                 lines.put(b'')
-        threading.Thread(target=reader, daemon=True).start()
+        reader_thread = threading.Thread(target=reader, daemon=True)
+        reader_thread.start()
         while not stopped.is_set():
             t = time.monotonic()
             child.stdin.write(b'tick\r\n')
             child.stdin.flush()
-            deadline = t + (20 if name == 'fast' else 35)
+            deadline = t + SAMPLE_TIMEOUT[name]
             line = b''
             while not stopped.is_set() and time.monotonic() < deadline:
                 try:
@@ -202,6 +280,7 @@ def start_worker(code, name, outbox, stopped, interval):
             if not isinstance(record, dict):
                 break
             outbox.put((name, record))
+            sampled = True
             stopped.wait(max(0.15,interval-(time.monotonic()-t)))
     except (OSError,ValueError):
         pass
@@ -209,15 +288,16 @@ def start_worker(code, name, outbox, stopped, interval):
         if child:
             try:
                 child.stdin.close()
-                child.wait(timeout=1)
+                child.wait(timeout=.4)
             except (OSError,subprocess.TimeoutExpired):
                 try:
-                    child.terminate()
-                    child.wait(timeout=1)
+                    child.kill()
+                    child.wait(timeout=.5)
                 except (OSError,subprocess.TimeoutExpired):
                     pass
-        if not stopped.is_set():
-            outbox.put((name,None))
+        if reader_thread:
+            reader_thread.join(timeout=.3)
+    return sampled
 
 def capture(out, inbox, mark, stop, duration=7200):
     fmt = Redactor()
@@ -248,6 +328,10 @@ def capture(out, inbox, mark, stop, duration=7200):
             except queue.Empty:
                 continue
             seen[k] = time.monotonic()
+            if value == {'samplingGap':True}:
+                log(('网卡与进程' if k == 'fast' else '规则与事件')+'采样中断，正在重新读取。缺失期间无法判断。')
+                previous[k] = 'gap'
+                continue
             if value is None:
                 log(('网卡与进程' if k == 'fast' else '规则与事件')+'读取中断。')
                 if k == 'fast':
