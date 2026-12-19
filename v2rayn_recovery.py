@@ -175,6 +175,7 @@ STATUS = {
     'core':'没看到常见的代理内核进程。',
     'tunnel':'没看到已连接的目标虚拟网卡。请确认 v2rayN 的「启用 Tun」开关。',
     'route':'目标虚拟网卡已连接，没看到完整的常用隧道路由。',
+    'partial':'原先可用的部分隧道路由消失，暂不自动重启。',
     'proxy':'系统代理指向本机，指定端口未见监听。请核对浏览器和 v2rayN 的代理端口。',
     'ready':'本机已看到内核、目标网卡和候选路由。网页是否可用还需复测。',
 }
@@ -190,16 +191,28 @@ class RecoveryPolicy:
     bad_since: float | None = None
     last_attempt: float | None = None
     attempts: int = 0
+    families: frozenset[str] = frozenset()
 
-    def observe(self, now, data):
+    def state(self, data):
+        state = classify(data)
+        if state == 'ready' and self.armed and not self.families <= routed_families(data):
+            return 'partial'
+        return state
+
+    def observe(self, now, data, *, confirmed=False):
         if single_client(data) != self.pid:
             return 'stop'
         if self.last is not None and (now-self.last > 15 or now < self.last):
             self.good = 0
             self.bad_since = None
         self.last = now
-        state = classify(data)
+        state = self.state(data)
         if state == 'ready':
+            if not self.armed:
+                current = frozenset(routed_families(data))
+                if current != self.families:
+                    self.good = 0
+                    self.families = current
             self.good += 1
             if self.good >= 3:
                 self.armed = True
@@ -219,6 +232,10 @@ class RecoveryPolicy:
             return 'wait'
         if self.attempts >= 2:
             return 'stop'
+        # The extra read can return healthy, go stale, or show a different client.
+        # Only a still-eligible second observation consumes a retry.
+        if not confirmed:
+            return 'confirm'
         self.last_attempt = now
         self.attempts += 1
         self.armed = False
@@ -282,22 +299,36 @@ def supervise(pid):
     with fast_samples() as read:
         while time.monotonic() < deadline:
             data = read()
-            action = policy.observe(time.monotonic(),data)
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            action = policy.observe(now,data)
             if action == 'stop':
                 print('客户端变化、读数丢失或达到重试上限，自动恢复已停止。')
                 return
-            status = (classify(data),policy.armed)
+            state = policy.state(data)
+            missing = policy.families - routed_families(data) if state == 'partial' else frozenset()
+            status = (state,policy.armed,missing)
             if status != previous:
-                print(STATUS[status[0]],'自动恢复已就绪。' if status[1] else '等待稳定状态。')
+                if missing:
+                    family = 'IPv4' if 'ipv4' in missing else 'IPv6'
+                    print(f'原先可用的 {family} 隧道路由消失，暂不自动重启。请检查 v2rayN 的日志。')
+                else:
+                    print(STATUS[state],'自动恢复已就绪。' if policy.armed else '等待稳定状态。')
                 previous = status
-            if action == 'request':
+            if action == 'confirm':
                 # Confirm immediately before requesting a reload, including after sleep.
                 fresh = read_fast()
-                if single_client(fresh) != pid:
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                action = policy.observe(now,fresh,confirmed=True)
+                if action == 'stop':
                     print('目标客户端已变化，结束自动恢复。')
                     return
-                if classify(fresh) not in ('core','tunnel','route'):
-                    print('复核时异常已变化，取消本次重启。')
+                if action != 'request':
+                    print('复核未确认持续异常，取消本次重启。', STATUS[policy.state(fresh)])
+                    previous = None
                     continue
                 if not verify_request(pid,True):
                     return
@@ -364,7 +395,7 @@ def main():
                         verify_request(pid,False)
                     else:
                         print('仅当原先正常的内核、网卡或路由持续异常 20 秒，且 Tun 仍开，才请求重启。')
-                        print('每次故障最多一次，两次至少相隔 5 分钟，整个窗口最多两次。')
+                        print('每次故障最多一次，两次至少相隔 5 分钟，本次监控最多两次。')
                         if input('输入 Y 开始监控  ').strip().lower() == 'y':
                             supervise(pid)
 

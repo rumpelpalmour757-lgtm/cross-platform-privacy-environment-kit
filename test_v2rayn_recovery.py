@@ -54,7 +54,8 @@ class RecoveryTests(TestCase):
             self.assertEqual(p.observe(n,fault),'wait')
         p = prime()
         self.assertTrue(p.armed)
-        self.assertEqual([p.observe(n,fault) for n in (12,16,20,24,28,32)],['wait']*5+['request'])
+        self.assertEqual([p.observe(n,fault) for n in (12,16,20,24,28,32)],['wait']*5+['confirm'])
+        self.assertEqual(p.observe(33,fault,confirmed=True),'request')
         for n in range(36,600,4):
             self.assertEqual(p.observe(n,fault),'wait')
         self.assertEqual(p.attempts,1)
@@ -65,7 +66,64 @@ class RecoveryTests(TestCase):
         self.assertEqual([p.observe(n,fault) for n in (12,16,20)],['wait']*3)
         self.assertEqual(p.observe(24,sample()),'wait')
         self.assertEqual([p.observe(n,fault) for n in (28,36,920,930,935)],['wait']*5)
-        self.assertEqual(p.observe(940,fault),'request')
+        self.assertEqual(p.observe(940,fault),'confirm')
+        self.assertEqual(p.observe(970,fault,confirmed=True),'wait')
+        self.assertEqual(p.attempts,0)
+
+    def test_cancelled_confirmation_does_not_consume_retry_or_start_cooldown(self):
+        fault = sample(sessionCores=[])
+        p = prime()
+        for n in range(12,32,4):
+            self.assertEqual(p.observe(n,fault),'wait')
+        self.assertEqual(p.observe(32,fault),'confirm')
+        self.assertEqual(p.observe(33,sample(),confirmed=True),'wait')
+        self.assertEqual((p.attempts,p.last_attempt,p.bad_since,p.armed),(0,None,None,True))
+        for n in range(36,56,4):
+            self.assertEqual(p.observe(n,fault),'wait')
+        self.assertEqual(p.observe(56,fault),'confirm')
+        self.assertEqual(p.observe(58,fault,confirmed=True),'request')
+        self.assertEqual((p.attempts,p.last_attempt,p.armed),(1,58,False))
+
+    def test_supervise_rechecks_client_fault_and_time_limit(self):
+        fault = sample(sessionCores=[])
+        for fresh,delay,expected in [(sample(),0,1),(sample(sessionApps=[99]),0,0),(fault,7200,0)]:
+            now = [0]
+            records = iter([sample()]*3+[fault]*12+[{}])
+            def read():
+                now[0] += 4
+                return next(records)
+            checks = iter([fresh,fault])
+            def confirm():
+                now[0] += delay
+                return next(checks)
+            with patch.object(rec,'fast_samples',return_value=nullcontext(read)), \
+                    patch.object(rec,'read_fast',side_effect=confirm), \
+                    patch.object(rec.time,'monotonic',side_effect=lambda:now[0]), \
+                    patch.object(rec,'verify_request',return_value=True) as reload, \
+                    redirect_stdout(io.StringIO()):
+                rec.supervise(81)
+                self.assertEqual(reload.call_count,expected)
+                if expected:
+                    reload.assert_called_once_with(81,True)
+
+    def test_partial_route_loss_warns_without_restarting_or_requiring_dual_stack(self):
+        v4 = sample()
+        v6 = sample(routes=[dict(id=1,route='v4'),dict(id=7,route='v6')])
+        dual = sample(routes=v4['routes']+[dict(id=7,route='v6')])
+        for remaining in (v4,v6):
+            p = rec.RecoveryPolicy(81)
+            for n in (0,4,8):
+                p.observe(n,remaining)
+            self.assertTrue(p.armed)
+            self.assertEqual(p.state(remaining),'ready')
+            p = rec.RecoveryPolicy(81)
+            for n in (0,4,8):
+                p.observe(n,dual)
+            for n in range(12,80,4):
+                self.assertEqual(p.observe(n,remaining),'wait')
+                self.assertEqual(p.state(remaining),'partial')
+            self.assertEqual(p.state(dual),'ready')
+            self.assertEqual(p.attempts,0)
 
     def test_client_switch_stops_and_uncertainty_blocks(self):
         for data in (sample(sessionApps=[99]),sample(sessionApps=[]),sample(sessionApps=[81,82]),{}):
@@ -83,6 +141,8 @@ class RecoveryTests(TestCase):
         for n in range(12,720,4):
             data=sample() if 36 <= n <= 44 or 336 <= n <= 344 else fault
             action=p.observe(n,data)
+            if action=='confirm':
+                action=p.observe(n,data,confirmed=True)
             if action!='wait':
                 actions.append((n,action))
             if action=='stop':
