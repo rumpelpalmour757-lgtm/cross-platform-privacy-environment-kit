@@ -1,0 +1,181 @@
+"""Recovery policy regression tests. No changes to user processes or networking."""
+from contextlib import redirect_stdout, nullcontext
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+import v2rayn_recovery as rec
+
+
+def sample(**overrides):
+    return dict({'sessionApps':[81], 'sessionCores':[82], 'apps':[{'name':'v2rayn'},{'name':'sing-box'}],
+                 'proxy':'off','cards':[{'id':1,'kind':'physical','state':'Up'},
+                                        {'id':7,'kind':'tun','state':'Up','target':True}],
+                 'routes':[{'id':1,'route':'v4'},{'id':7,'route':'lo4'},{'id':7,'route':'hi4'}]}, **overrides)
+
+
+def prime():
+    p = rec.RecoveryPolicy(81)
+    for n in (0,4,8):
+        assert p.observe(n,sample()) == 'wait'
+    return p
+
+
+class RecoveryTests(TestCase):
+    def test_not_all_stalls_are_tunnel_loss(self):
+        self.assertEqual(rec.classify(sample()),'ready')
+        self.assertEqual(rec.classify(sample(proxy='missing')),'proxy')
+        self.assertEqual(rec.classify(sample(routes=[])),'uplink')
+        self.assertEqual(rec.classify(sample(sessionCores=[])),'core')
+        self.assertEqual(rec.classify(sample(cards=sample()['cards'][:1])),'tunnel')
+        self.assertEqual(rec.classify(sample(routes=sample()['routes'][:2])),'route')
+        self.assertEqual(rec.classify(sample(routes=None)),'unknown')
+        self.assertEqual(rec.classify(sample(sessionApps=[81,99])),'client')
+        self.assertEqual(rec.classify(sample(apps=[dict(name='clash-verge')])),'multiple')
+        x = sample()
+        x['cards'][1]['target']=False
+        self.assertEqual(rec.classify(x),'multiple')
+
+    def test_two_route_halves_must_match_one_card(self):
+        x = sample()
+        x['routes'][2]['id']=1
+        self.assertEqual(rec.classify(x),'route')
+        x['routes'] = [{'id':1,'route':'v4'},{'id':7,'route':'v4'}]
+        self.assertEqual(rec.classify(x),'ready')
+
+    def test_requires_baseline_and_no_repeated_restart(self):
+        fault = sample(sessionCores=[])
+        p = rec.RecoveryPolicy(81)
+        for n in range(0,50,5):
+            self.assertEqual(p.observe(n,fault),'wait')
+        p = prime()
+        self.assertTrue(p.armed)
+        self.assertEqual([p.observe(n,fault) for n in (12,16,20,24,28,32)],['wait']*5+['request'])
+        for n in range(36,600,4):
+            self.assertEqual(p.observe(n,fault),'wait')
+        self.assertEqual(p.attempts,1)
+
+    def test_short_blip_and_wake_restart_the_clock(self):
+        fault = sample(cards=sample()['cards'][:1])
+        p = prime()
+        self.assertEqual([p.observe(n,fault) for n in (12,16,20)],['wait']*3)
+        self.assertEqual(p.observe(24,sample()),'wait')
+        self.assertEqual([p.observe(n,fault) for n in (28,36,920,930,935)],['wait']*5)
+        self.assertEqual(p.observe(940,fault),'request')
+
+    def test_client_switch_stops_and_uncertainty_blocks(self):
+        for data in (sample(sessionApps=[99]),sample(sessionApps=[]),sample(sessionApps=[81,82]),{}):
+            self.assertEqual(prime().observe(12,data),'stop')
+        for data in (sample(proxy='missing'),sample(routes=None),sample(routes=[]),
+                     sample(apps=[{'name':'tailscaled'}])):
+            p = prime()
+            for n in range(12,80,4):
+                self.assertEqual(p.observe(n,data),'wait')
+
+    def test_rate_limit_and_attempt_cap(self):
+        p=prime()
+        fault=sample(sessionCores=[])
+        actions=[]
+        for n in range(12,720,4):
+            data=sample() if 36 <= n <= 44 or 336 <= n <= 344 else fault
+            action=p.observe(n,data)
+            if action!='wait':
+                actions.append((n,action))
+            if action=='stop':
+                break
+        self.assertEqual(actions,[(32,'request'),(332,'request'),(632,'stop')])
+
+    def test_invalid_pid_never_reaches_powershell(self):
+        with patch.object(rec,'_powershell') as run:
+            for bad in (False, 0, -1, '12',None,2**31):
+                self.assertEqual(rec.request_reload(bad,True),'unavailable')
+            run.assert_not_called()
+            rec.request_reload(81,True)
+            self.assertIn('$automatic=$true',run.call_args.args[0])
+
+    @skipUnless(sys.platform=='win32','Windows mutex required')
+    def test_windows_exclusive_recovery_and_release(self):
+        import os
+        with rec.recovery_lock(os.getpid()) as first:
+            self.assertTrue(first)
+            with rec.recovery_lock(os.getpid()) as second:
+                self.assertFalse(second)
+        with rec.recovery_lock(os.getpid()) as again:
+            self.assertTrue(again)
+
+    def test_unavailable_lock_blocks_manual_and_automatic(self):
+        with patch.object(rec.sys,'platform','win32'), patch.object(rec,'read_fast',return_value=sample()), \
+                patch.object(rec,'recovery_lock',return_value=nullcontext(False)), \
+                patch.object(rec,'verify_request') as reload, patch.object(rec,'supervise') as monitor, \
+                patch('builtins.input',side_effect=['1','2','q']),redirect_stdout(io.StringIO()):
+            self.assertEqual(rec.main(),0)
+            reload.assert_not_called()
+            monitor.assert_not_called()
+
+    def test_single_stack_probe_filters_other_family_and_rechecks(self):
+        for name,route in [('ipv4','v4'),('ipv6','v6')]:
+            data = sample(routes=[dict(id=1,route='v4'),dict(id=7,route=route)])
+            with patch.object(rec,'read_fast',return_value=data),redirect_stdout(io.StringIO()), \
+                    patch.object(rec.live_network,'_resolve',return_value={'ipv4':'ipv4','ipv6':'ipv6'}), \
+                    patch.object(rec.live_network,'_connect',return_value='tls') as connect:
+                rec.probe()
+                connect.assert_called_once_with(name)
+        with patch.object(rec,'read_fast',side_effect=[sample(),sample(sessionApps=[99])]), \
+                redirect_stdout(io.StringIO()), patch.object(rec.live_network,'_resolve',return_value={'ipv4':'mock'}), \
+                patch.object(rec.live_network,'_connect') as connect:
+            rec.probe()
+            connect.assert_not_called()
+
+    def test_no_probe_after_local_failure(self):
+        with redirect_stdout(io.StringIO()), patch.object(rec,'read_fast',return_value=sample(routes=[])), \
+                patch.object(rec.live_network,'_resolve') as lookup:
+            rec.probe()
+            lookup.assert_not_called()
+
+    def test_decline_or_exit_does_not_change_state(self):
+        with patch.object(rec.sys,'platform','win32'),patch.object(rec,'_powershell') as cmd, \
+                patch.object(rec,'read_fast',return_value=sample()),patch.object(rec,'supervise') as monitor, patch.object(rec,'recovery_lock',return_value=nullcontext(True)), \
+                patch('builtins.input',side_effect=['3','n','2','n','4','q']),redirect_stdout(io.StringIO()):
+            self.assertEqual(rec.main(),0)
+            cmd.assert_not_called()
+            monitor.assert_not_called()
+
+    def test_no_false_web_success_or_blind_retry(self):
+        with patch.object(rec,'request_reload',return_value='toggle') as cmd, \
+                patch.object(rec,'read_fast') as query, patch.object(rec.time,'sleep') as sleep, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(rec.verify_request(81,True))
+            cmd.assert_called_once()
+            query.assert_not_called()
+            sleep.assert_not_called()
+            cmd.return_value='requested'
+            query.return_value=sample()
+            self.assertTrue(rec.verify_request(81,False))
+            sleep.assert_called_once_with(15)
+            self.assertIn('网页是否可用还需复测',out.getvalue())
+
+    def test_controller_scope(self):
+        for marker in ('GetOwnerSid','SessionId','menuReload','togEnableTun','ToggleState]::On','HasExited'):
+            self.assertIn(marker,rec._RELOAD)
+        for marker in ('Stop-Process','SendKeys','Start-Process','Set-Dns','Set-Net','Disable-Net','Restart-Net'):
+            self.assertNotIn(marker,rec._RELOAD+rec._FLUSH)
+        self.assertEqual(rec._RELOAD.count('$invoke.Invoke()'),1)
+        self.assertIn('v2rayn_recovery.py',Path(__file__).with_name('Start-Recovery.cmd').read_text(encoding='utf8'))
+
+    @skipUnless(sys.platform=='win32' or shutil.which('pwsh'),'PowerShell parser needed')
+    def test_parse_real_control_and_cache_commands_without_invoking(self):
+        shell = 'powershell.exe' if sys.platform=='win32' else 'pwsh'
+        for code in (rec._RELOAD,rec._FLUSH):
+            parsed = subprocess.run([shell,'-NoProfile','-NonInteractive','-Command',
+                                     '[void][scriptblock]::Create([Console]::In.ReadToEnd())'],
+                                    input=code.encode('ascii'),capture_output=True,timeout=20)
+            self.assertEqual(parsed.returncode,0,parsed.stderr[-400:])
+
+    @skipUnless(sys.platform=='win32','Windows PowerShell required')
+    def test_windows_controller_stops_at_wrong_process(self):
+        # Windows process identifiers are multiples of four. No real target can match.
+        self.assertEqual(rec.request_reload(2147483647,True),'changed')

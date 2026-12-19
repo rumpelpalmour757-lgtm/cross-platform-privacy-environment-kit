@@ -35,7 +35,7 @@ $Owner = 'Cross-platform privacy environment kit: physical-NIC LAN DNS port 53 g
 $LanIPv4Prefixes = @('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')
 $LanIPv6Prefixes = @('fc00::/7', 'fe80::/10')
 $KnownNames = @('IPv4-UDP53', 'IPv4-TCP53', 'IPv6-UDP53', 'IPv6-TCP53') | ForEach-Object { "$Group-$_" }
-$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
+$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
 
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Run this script in Windows PowerShell 5.1 or newer on the target computer.'
@@ -470,7 +470,17 @@ function Test-ActiveTunnelRoutePresent {
                 ([int]$_.InterfaceIndex) -in $tunnelIndexes
             }
         )
-        return ($routes.Count -gt 0)
+        # Never combine split defaults from different tunnels or address families.
+        foreach ($index in $tunnelIndexes) {
+            $onInterface = @($routes | Where-Object { [int]$_.InterfaceIndex -eq $index } |
+                ForEach-Object { [string]$_.DestinationPrefix })
+            if ('0.0.0.0/0' -in $onInterface -or '::/0' -in $onInterface -or '2000::/3' -in $onInterface -or
+                ('0.0.0.0/1' -in $onInterface -and '128.0.0.0/1' -in $onInterface) -or
+                ('::/1' -in $onInterface -and '8000::/1' -in $onInterface)) {
+                return $true
+            }
+        }
+        return $false
     } catch {
         return $false
     }

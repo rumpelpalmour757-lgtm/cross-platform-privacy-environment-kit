@@ -8,7 +8,7 @@ nor endpoint addresses, input duration or timestamps leave the collector.
 from time import monotonic, sleep
 
 import live_network as live
-from wifi_observation import observe_wifi
+from wifi_observation import observe_tunnel_token, observe_wifi, windows_tunnel_unchanged
 
 
 MIN_SECONDS = 10
@@ -34,9 +34,11 @@ def collect(seconds, *, on_sample=None, cancelled=None, on_ready=None):
         raise ValueError("Invalid network monitoring duration or callback")
     raw = {"schema": 1, "end": "complete", "samples": [], "wifiSeen": 0, "wifiChanges": 0}
     previous = None
+    initial_tunnel = None
     row = {}
     next_start = monotonic()
     deadline = next_start + seconds
+    next_link_check = next_start + 0.4
 
     def stop():
         if cancelled is not None and cancelled():
@@ -48,6 +50,14 @@ def collect(seconds, *, on_sample=None, cancelled=None, on_ready=None):
         while not stop():
             delay = next_start - monotonic()
             if delay > 0:
+                # Independently inspect the local adapter during the quiet part
+                # of the three-second interval. Do not add internet probes.
+                if monotonic() >= next_link_check:
+                    if not windows_tunnel_unchanged(initial_tunnel):
+                        raw["end"] = "incomplete"
+                        break
+                    next_link_check = monotonic() + 0.4
+                    continue
                 sleep(min(0.2, delay))
                 continue
             next_start = monotonic() + INTERVAL
@@ -55,6 +65,16 @@ def collect(seconds, *, on_sample=None, cancelled=None, on_ready=None):
             raw["end"] = "incomplete"
             wifi = observe_wifi()
             if stop():
+                break
+            # Compare the whole set, not just "any tunnel up". A second VPN
+            # can otherwise hide a disappearing adapter. Never persist tokens.
+            before = observe_tunnel_token()
+            if stop():
+                break
+            if not raw["samples"]:
+                initial_tunnel = before
+            elif before != initial_tunnel:
+                # Do not start another DNS request on a changed path.
                 break
             addresses = live._resolve()
             row = {}
@@ -75,10 +95,19 @@ def collect(seconds, *, on_sample=None, cancelled=None, on_ready=None):
                 if previous is not None and previous != wifi:
                     raw["wifiChanges"] += 1
                 previous = wifi
-            if monotonic() <= deadline:
+            # Keep the completed observations even if the link vanished during
+            # TLS. A consistently observed non-tunnel link (b"") is also valid.
+            if stop():
+                if on_sample is not None:
+                    on_sample(len(raw["samples"]))
+                break
+            after = observe_tunnel_token()
+            if initial_tunnel is not None and after == initial_tunnel and monotonic() <= deadline:
                 raw["end"] = "complete"
             if on_sample is not None:
                 on_sample(len(raw["samples"]))
+            if after != initial_tunnel:
+                break
             if on_ready is not None and "tls" in row.values():
                 if stop():
                     break
@@ -216,7 +245,7 @@ def evaluate(raw):
     rows = _observations(raw)
     status, explanation = {
         "cancelled": ("unknown", "已取消持续体检。"),
-        "insufficient": ("unknown", "未完成至少三轮采样，或到期时仍有未完成的探测。"),
+        "insufficient": ("unknown", "采样不足三轮、探测未完成，或隧道状态有变化或无法确认。"),
         "timeout": ("unknown", "采样出现超时，无法确认原因。"),
         "dns_timeout": ("unknown", "域名解析超时，该轮没有发起连接。"),
         "unavailable": ("unknown", "未能在每轮确认 IPv4 和 IPv6 均可用。"),

@@ -90,6 +90,8 @@ class DesktopTests(unittest.TestCase):
         with patch.object(monitor, "monotonic", side_effect=lambda: now), \
                 patch.object(monitor, "sleep", side_effect=advance), \
                 patch.object(monitor, "observe_wifi", return_value=None), \
+                patch.object(monitor, "observe_tunnel_token", return_value=b""), \
+                patch.object(monitor, "windows_tunnel_unchanged", return_value=True), \
                 patch.object(monitor.live, "_resolve", return_value={"ipv4": "fixture"}), \
                 patch.object(monitor.live, "_connect") as connect:
             for success_round in (1, 3, None):

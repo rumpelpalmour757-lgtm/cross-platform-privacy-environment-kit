@@ -150,6 +150,53 @@ if (Test-ActiveTunnelRoutePresent) { throw 'Local-only route counted' }
 """
         self.run_powershell_fixture(script)
 
+    @unittest.skipUnless(POWERSHELL, "PowerShell executable unavailable")
+    def test_windows_split_defaults_require_both_halves_on_one_tunnel(self):
+        # Only load definitions from the AST. Never run a probe or a firewall command.
+        self.run_powershell_fixture(r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+function Get-NetAdapter {
+    param([switch]$IncludeHidden, $ErrorAction)
+    foreach ($i in @(9, 10)) {
+        [pscustomobject]@{ Name="tun$i"; InterfaceDescription='Wintun'; Status='Up'; HardwareInterface=$false; ifIndex=$i }
+    }
+}
+function Get-NetRoute { param($PolicyStore, $ErrorAction) $script:rows }
+foreach ($file in @('Test-ProxyState.ps1','Manage-WindowsKillSwitch.ps1','Manage-WindowsLanDnsGuard.ps1')) {
+    $path = Join-Path (Get-Location).Path $file
+    $tokens = $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw $errors[0] }
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-ActiveTunnelRoutePresent' }, $true)
+    if ($file -ne 'Test-ProxyState.ps1') {
+        $var = if ($file -eq 'Manage-WindowsKillSwitch.ps1') { '$tunnelRegex' } else { '$tunnelPattern' }
+        $def = $ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $var }, $true)
+        . ([scriptblock]::Create($def.Extent.Text))
+    }
+    . ([scriptblock]::Create($fn.Extent.Text))
+    foreach ($family in @('ipv4','ipv6')) {
+        $AddressFamily = $family
+        $lo, $hi = if ($family -eq 'ipv4') { '0.0.0.0/1','128.0.0.0/1' } else { '::/1','8000::/1' }
+        $first = [pscustomobject]@{ InterfaceIndex=9; DestinationPrefix=$lo; State='Alive' }
+        $second = [pscustomobject]@{ InterfaceIndex=10; DestinationPrefix=$hi; State='Alive' }
+        $script:rows = @($first)
+        if (Test-ActiveTunnelRoutePresent) { throw "$file accepted a single $family half" }
+        $script:rows = @($first,$second)
+        if (Test-ActiveTunnelRoutePresent) { throw "$file combined two $family interfaces" }
+        $second.InterfaceIndex = 9
+        $second.State = 'Dead'
+        if (Test-ActiveTunnelRoutePresent) { throw "$file included a dead $family half" }
+        $second.State = 'Alive'
+        if (-not (Test-ActiveTunnelRoutePresent)) { throw "$file missed a complete $family pair" }
+        if ($file -eq 'Test-ProxyState.ps1') {
+            $AddressFamily = if ($family -eq 'ipv4') { 'ipv6' } else { 'ipv4' }
+            if (Test-ActiveTunnelRoutePresent) { throw "$file ignored the $AddressFamily restriction" }
+        }
+    }
+}
+""")
+
     def run_powershell_fixture(self, script):
         result = subprocess.run(
             [POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],

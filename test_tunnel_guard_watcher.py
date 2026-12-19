@@ -274,6 +274,125 @@ class TunnelGuardWatcherTests(unittest.TestCase):
         self.assertEqual(data["LastDecision"]["State"], "Armed")
         self.assertEqual(data["FinalLanDnsState"]["GuardState"], "suspended")
 
+    # Each entry is a complete sample on one unchanged physical network.
+    TUN_SCENARIO = r"""
+$script:samples = @($env:WATCH_SCENARIO -split ',')
+$script:step = 0
+$script:baseAdapters = ${function:Get-NetAdapter}
+$script:baseRoutes = ${function:Get-NetRoute}
+function Start-Sleep {
+    param([int]$Seconds)
+    $script:step += 1
+    if ($script:samples[$script:step] -eq 'wake') { $Seconds += 600 }
+    $script:simNow = $script:simNow.AddSeconds($Seconds)
+}
+function Get-NetAdapter {
+    param([switch]$IncludeHidden)
+    $mode = $script:samples[$script:step]
+    if ($mode -eq 'adapter-error') { throw 'simulated adapter query failure' }
+    foreach ($nic in (& $script:baseAdapters)) {
+        if ($nic.InterfaceIndex -eq 77) {
+            if ($mode -eq 'gone') { continue }
+            if ($mode -eq 'replaced') { $nic.InterfaceIndex = 78 }
+        }
+        $nic
+    }
+    if ($mode -in @('both','other','split-across')) {
+        [pscustomobject]@{Name='tailscale0';Status='Up';HardwareInterface=$false;InterfaceIndex=88}
+    }
+}
+function Get-NetRoute {
+    param($PolicyStore)
+    $mode = $script:samples[$script:step]
+    if ($mode -eq 'route-error') { throw 'simulated route query failure' }
+    & $script:baseRoutes -PolicyStore $PolicyStore | Where-Object { $_.InterfaceIndex -eq 12 }
+    $index = if ($mode -eq 'replaced') { 78 } else { 77 }
+    $prefixes = switch ($mode) {
+        'gone' { break }
+        'other' { break }
+        'split-across' { '0.0.0.0/1'; break }
+        'partial4' { '128.0.0.0/1'; break }
+        'partial6' { '::/1'; break }
+        'split4' { '0.0.0.0/1'; '128.0.0.0/1'; break }
+        'split6' { '::/1'; '8000::/1'; break }
+        default { '0.0.0.0/0' }
+    }
+    foreach ($prefix in $prefixes) {
+        [pscustomobject]@{InterfaceIndex=$index;InterfaceAlias='xray_tun';DestinationPrefix=$prefix;State='Alive'}
+    }
+    if ($mode -in @('both','other','split-across')) {
+        $prefix = if ($mode -eq 'split-across') { '128.0.0.0/1' } else { '0.0.0.0/0' }
+        [pscustomobject]@{InterfaceIndex=88;InterfaceAlias='tailscale0';DestinationPrefix=$prefix;State='Alive'}
+    }
+}
+"""
+
+    def test_watch_renews_grace_on_tun_return_change_and_wake(self):
+        def read_states(root):
+            log = next(root.glob('CPPEK-TunnelGuard-*.jsonl')).read_text(encoding='utf-8')
+            self.assertNotIn('xray_tun', log)
+            self.assertNotIn('Secret-Hotel', log)
+            return {e['Data']['Iteration']: e['Data']['State'] for e in map(json.loads, log.splitlines())
+                    if e['Event'] == 'state'}
+
+        # Grace = two 5 s intervals. Do not reuse elapsed time from before each interruption.
+        sequence = 'up,up,up,gone,up,up,up,replaced,replaced,replaced,up,up,up,wake,up,up'
+        code, out, err, calls, _ = self.run_watcher(
+            ['-Action', 'Watch', '-GraceSeconds', '10', '-PollIntervalSeconds', '5', '-ManageKillSwitch',
+             '-MaxIterations', str(len(sequence.split(','))), '-KeepStateOnExit'],
+            extra_mock=self.TUN_SCENARIO, env_overrides={'WATCH_SCENARIO': sequence}, after=read_states,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(self.KS_RULE_DISABLE, calls)
+        self.assertEqual(json.loads(out)['FinalLanDnsState']['GuardState'], 'armed')
+        self.assertEqual(self.after_result[4], 'TunnelInactive')
+        for i in [1, 5, 8, 11, 14]:
+            self.assertEqual(self.after_result[i], 'Settling')
+            self.assertEqual(self.after_result[i + 2], 'Armed')
+        self.assertEqual(calls.count('enable CPPEK-LanDnsGuard-v1-IPv4-UDP53'), 5)
+
+    def test_complete_route_on_one_interface_and_literal_selection(self):
+        for sequence, family, alias, state in (
+            ('partial4', 'ipv4', '', 'TunnelInactive'),
+            ('partial6', 'ipv6', '', 'TunnelInactive'),
+            ('split-across', 'auto', '', 'TunnelInactive'),
+            ('split-across', 'auto', 'xray_tun', 'TunnelInactive'),
+            ('split4', 'ipv4', 'xray_tun', 'Armed'),
+            ('split6', 'ipv6', 'xray_tun', 'Armed'),
+            ('split6', 'ipv4', 'xray_tun', 'TunnelInactive'),
+            ('both', 'auto', '', 'ObservationUnknown'),
+            ('both', 'auto', 'xray_tun', 'Armed'),
+            ('other', 'auto', 'xray_tun', 'TunnelInactive'),
+        ):
+            with self.subTest(sequence=sequence, family=family, alias=alias):
+                args = ['-Action', 'Evaluate', '-AddressFamily', family]
+                if alias:
+                    args.extend(['-TunnelAlias', alias])
+                code, out, err, calls, _ = self.run_watcher(
+                    args, extra_mock=self.TUN_SCENARIO, env_overrides={'WATCH_SCENARIO': sequence})
+                self.assertEqual(code, 0, err)
+                self.assertEqual(calls, [])
+                self.assertNotIn('xray_tun', out)
+                self.assertNotIn('tailscale0', out)
+                self.assertEqual(json.loads(out)['RecommendedDecision']['State'], state)
+
+    def test_unknown_inventory_never_suspends_protection_even_on_watch_exit(self):
+        for sequence in ('adapter-error', 'route-error', 'both'):
+            for action in ('SyncOnce', 'Watch'):
+                with self.subTest(action=action, sequence=sequence):
+                    code, out, err, calls, _ = self.run_watcher(
+                        ['-Action', action, '-MaxIterations', '1', '-ManageKillSwitch', '-PortalPreset', 'global'],
+                        extra_mock=self.TUN_SCENARIO,
+                        env_overrides={'WATCH_SCENARIO': sequence, 'WATCH_PROBE_DEFAULT': '302'},
+                    )
+                    self.assertEqual(code, 0, err)
+                    data = json.loads(out)
+                    decision = data['LastDecision' if action == 'Watch' else 'Decision']
+                    self.assertEqual(decision['State'], 'ObservationUnknown')
+                    self.assertEqual(decision['DesiredLanDnsGuard'], 'Unchanged')
+                    self.assertEqual(decision['DesiredKillSwitch'], 'Armed')
+                    self.assertEqual(calls, [])
+
     def test_watch_captive_portal_manages_killswitch_only_when_opted_in(self):
         # Without -ManageKillSwitch: Portal suspends LanDnsGuard and leaves KillSwitch unchanged.
         code, out, err, calls, _ = self.run_watcher(

@@ -61,7 +61,7 @@ foreach ($entry in @{
 }
 $startupNamePattern = '(?i)v2rayn|clash.verge|mihomo.party|clash.party|sing.box|flclash|nekoray|hiddify|surge|tailscale'
 $installedNamePattern = '^(?i:v2rayN|Clash Verge(?: Rev)?|Clash for Windows|Mihomo Party|Clash Party|FlClash|NekoRay|Surge|Hiddify|Tailscale)(?:\s|$)'
-$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash)[0-9]*(?:$|[\s_.-])'
+$tunnelPattern = '(?i)^meta(?:[-_]tun)?[0-9]*$|(?:^|[\s_.-])(?:(?<!meta[-_])u?tun|wintun|tap|ppp|wg|ipsec|wireguard|tailscale|sing[-_]?box|mihomo|clash|xray|v2rayn)[0-9]*(?:$|[\s_.-])'
 $genericInterfacePattern = '^(?i:Ethernet(?:\s+\d+)?|Wi-Fi(?:\s+\d+)?|WLAN(?:\s+\d+)?|Local Area Connection(?:\s*\*?\s*\d+)?|Loopback Pseudo-Interface\s+\d+|vEthernet\s*\(Default Switch\)|以太网(?:\s+\d+)?|无线网络连接(?:\s+\d+)?|本地连接(?:\s*\*?\s*\d+)?)$'
 
 function Add-WarningOnce {
