@@ -311,6 +311,29 @@ class StabilityTests(TestCase):
                     self.assertEqual(p.state(data),'multiple')
                 self.assertFalse(p.armed)
 
+    def test_new_route_without_active_owner_pauses_even_if_target_also_vanishes(self):
+        for keep_target in (True,False):
+            for known in (True,False):
+                p = prime()
+                moved = sample()
+                if not keep_target:
+                    moved['cards'].pop()
+                if known:
+                    moved['cards'].append(dict(id=9,kind='other',state='Disconnected'))
+                for route in moved['routes'][1:]:
+                    route['id']=9
+                for n in range(12,76,4):
+                    self.assertEqual(p.observe(n,moved),'wait')
+                    self.assertEqual(p.state(moved),'routeOwner')
+                # Once the unrelated routes disappear, a stale route at the
+                # original target index does not block genuine loss recovery.
+                lost = sample(cards=sample()['cards'][:1])
+                self.assertEqual([p.observe(n,lost) for n in range(76,97,4)],['wait']*5+['confirm'])
+                self.assertEqual(p.observe(97,moved,confirmed=True),'wait')
+                self.assertEqual(p.attempts,0)
+                reused = sample(cards=lost['cards']+[dict(id=7,kind='other',state='Disconnected')])
+                self.assertEqual(p.state(reused),'routeOwner')
+
     def test_virtual_host_uplink_is_not_a_free_pass_for_split_routes(self):
         data = sample()
         data['routes'][0]['id']=9

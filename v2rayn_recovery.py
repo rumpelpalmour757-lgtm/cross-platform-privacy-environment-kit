@@ -149,7 +149,7 @@ def core_profile(data):
     return tuple(sorted(names.get(pid, '?') for pid in ids))
 
 
-def classify(data):
+def classify(data, *, last_tun_id=None):
     """Read only local evidence. 'ready' never means a successful internet check."""
     if isinstance(data,dict) and (data.get('samplingGap') or
                                   ('sessionApps' in data and data['sessionApps'] is None)):
@@ -174,6 +174,16 @@ def classify(data):
     candidates = [n for n in active if n['kind']=='tun']
     if len(candidates)>1 or any(n.get('target') is not True for n in candidates):
         return 'multiple'
+    # The route and adapter tables are sampled separately. During a switch,
+    # a route may already point to an interface not yet listed as connected.
+    # A vanished target can itself leave stale routes at its last stable index.
+    unmatched = paths.keys() - {n['id'] for n in active}
+    if not candidates and last_tun_id is not None:
+        if not any(n['id'] == last_tun_id and n.get('target') is not True
+                   for n in data['cards']):
+            unmatched.discard(last_tun_id)
+    if unmatched and (candidates or last_tun_id is not None):
+        return 'routeOwner'
     for n in active:
         if n['kind'] == 'other':
             allowed = defaults if uplink(n) else set()
@@ -200,6 +210,7 @@ STATUS = {
     'client':'当前桌面没有唯一的 v2rayN，请只打开要恢复的那一份。',
     'unknown':'暂时读不到完整的系统状态，本次不重启。',
     'ownerUnknown':'暂时无法核实代理进程是否属于当前客户端，本次不重启。',
+    'routeOwner':'有路由指向未列出或未连接的网卡，等待 Windows 更新状态，暂不重启。',
     'multiple':'有其他代理或未能确认归属的隧道，自动恢复暂停。',
     'uplink':'未看到物理网卡或可识别的 Hyper-V 主机网卡的默认路由。请检查 Wi-Fi 或网线。',
     'core':'没看到常见的代理内核进程。',
@@ -224,10 +235,11 @@ class RecoveryPolicy:
     attempts: int = 0
     families: frozenset[str] = frozenset()
     cores: tuple[str,...] = ()
+    last_tun_id: int | None = None
     candidate: tuple | None = None
 
     def state(self, data):
-        state = classify(data)
+        state = classify(data,last_tun_id=self.last_tun_id if self.armed else None)
         if state == 'ready' and self.armed:
             if Counter(self.cores) - Counter(core_profile(data)):
                 return 'corePartial'
@@ -248,7 +260,8 @@ class RecoveryPolicy:
         self.last = now
         state = self.state(data)
         if state == 'ready':
-            current = (frozenset(routed_families(data)), core_profile(data))
+            index = next(n['id'] for n in data['cards'] if n['state']=='Up' and n['kind']=='tun')
+            current = (frozenset(routed_families(data)), core_profile(data), index)
             if current != self.candidate:
                 self.good = 0
                 self.candidate = current
@@ -256,7 +269,7 @@ class RecoveryPolicy:
             if self.good >= 3:
                 # Learn later additions only after three consistent readings.
                 # Never silently shrink the baseline on a partial failure.
-                self.families, self.cores = current
+                self.families, self.cores, self.last_tun_id = current
                 self.armed = True
             self.bad_since = None
             return 'wait'
@@ -368,7 +381,7 @@ def supervise(pid):
                 if missing:
                     family = 'IPv4' if 'ipv4' in missing else 'IPv6'
                     print(f'原先可用的 {family} 隧道路由消失，暂不自动重启。请检查 v2rayN 的日志。')
-                elif state in ('unknown','ownerUnknown','corePartial','multiple','uplink','proxy'):
+                elif state in ('unknown','ownerUnknown','routeOwner','corePartial','multiple','uplink','proxy'):
                     print(STATUS[state],'继续观察。')
                 else:
                     print(STATUS[state],'自动恢复已就绪。' if policy.armed else '等待稳定状态。')
