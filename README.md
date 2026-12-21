@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.8.2" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.8.3" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
   <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
@@ -45,9 +45,9 @@
 
 ## 快速开始
 
-**v0.8.2 · Windows 11 网页一直加载时**，建议先用 [Start-Record.cmd](Start-Record.cmd) 记录故障，再展开 v2rayN 主窗口，暂停敏感业务。完整解压到新目录后双击 [Start-Recovery.cmd](Start-Recovery.cmd)，输入 `1` 请求重启服务并复查，或用 `4` 只读检查。重启会短暂中断连接。网络正常时可选 `2` 开启两小时自动恢复。详见[使用说明](RECOVERY.md)。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
+**v0.8.3 · 新增账号导出包离线脱敏自查与 Android 精简可扫规则**；Windows 11 网页一直加载时，建议先用 [Start-Record.cmd](Start-Record.cmd) 记录故障，再展开 v2rayN 主窗口，暂停敏感业务。完整解压到新目录后双击 [Start-Recovery.cmd](Start-Recovery.cmd)，输入 `1` 请求重启服务并复查，或用 `4` 只读检查。重启会短暂中断连接。网络正常时可选 `2` 开启两小时自动恢复。详见[使用说明](RECOVERY.md)。[查看本版变化](CHANGELOG.md) · [下载主分支源码](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/archive/refs/heads/main.zip)
 
-[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.8.2 发布包时，确认页面路径以 `/releases/tag/v0.8.2` 结尾，并查看程序窗口中的版本。若当前只有试用分支，请核对下载包内的版本和对应提交。
+[正式发布记录](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/releases)与主分支可能不同步。核对 v0.8.3 发布包时，确认页面路径以 `/releases/tag/v0.8.3` 结尾，并查看程序窗口中的版本。若当前只有试用分支，请核对下载包内的版本和对应提交。
 
 升级时请解压到新目录，保留旧目录里的个人配置和历史报告。不要把旧版脚本和新文件混在一起。Windows 自动化若调用 `Test-ProxyState.ps1`，请先看[断线结果与退出码变化](WINDOWS-KILL-SWITCH.md#断线结果与退出码变化)。在预期断开的阶段，未观察到连接的失败或超时现在返回 2，表示需要复核。
 
@@ -350,9 +350,9 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 | [Collect-WindowsEvidence.ps1](Collect-WindowsEvidence.ps1) · [Get-WindowsKillSwitchEvidence.ps1](Get-WindowsKillSwitchEvidence.ps1) | 统一体检在 Windows 上调用的只读采集器（汇总路由、DNS 与防火墙现状）；把一次受控探测与安全日志 5157 阻断事件关联起来的验收脚本 |
 | [desktop_check.py](desktop_check.py) · [Start-Check.cmd](Start-Check.cmd) | 本地图形体检、主动联网采样、脱敏分享 |
 | [network_monitor.py](network_monitor.py) · [live_network.py](live_network.py) · [share_report.py](share_report.py) | 持续采样、分阶段演练和固定字段导出 |
-| [environment_report.py](environment_report.py) · [audit_client_boundary.py](audit_client_boundary.py) · [inspect_unix_network.py](inspect_unix_network.py) | 统一三态环境体检与离线可打印 HTML 体检单导出、本地 MCP 桥接盘点与跨平台只读网络审计 |
+| [environment_report.py](environment_report.py) · [audit_client_boundary.py](audit_client_boundary.py) · [audit_account_export.py](audit_account_export.py) · [inspect_unix_network.py](inspect_unix_network.py) | 统一三态环境体检与离线可打印 HTML 体检单导出、本地 MCP 桥接盘点、Claude 账号导出包离线脱敏自查（跨日时区冲突与短时多端切换）与跨平台只读网络审计 |
 | [config_snapshot.py](config_snapshot.py) · [claude_local_data.py](claude_local_data.py) · [refresh_allowlists.py](refresh_allowlists.py) | 私有权限配置快照备份/还原（两者都拒绝符号链接；明文密钥检查只有 `claude_local_data.py` 有）与上游直连名单预览 |
-| [mobile/README.md](mobile/README.md) · `mobile/` | Android `v2rayNG` 13 条规则、离线二维码、静态校验器与 iOS Shadowrocket 模板 |
+| [mobile/README.md](mobile/README.md) · `mobile/` | Android `v2rayNG` 8 条精简可扫规则（v28 纯 ASCII 二维码 + 显式代理兜底）、静态校验器与 iOS Shadowrocket 模板 |
 | [CHANGELOG.md](CHANGELOG.md) · [LICENSE](LICENSE) · [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) · [AUTO-UPDATE.md](AUTO-UPDATE.md) | 版本记录、MIT 许可、第三方参考声明与作者本机自动同步脚本的说明（默认不推送；脚本在 `tools/`，发布包里没有） |
 
 </details>
@@ -377,7 +377,7 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 ### 没做的
 
 - **未在 CI 中修改真实防火墙或连真实代理节点**：单元测试与 PowerShell 桩测试覆盖规则规划、参数拦截，以及两份管理脚本 `Install`、`Remove`、`Status`、分阶段回退与外来规则检测的逻辑分支，但不会在 CI runner 上真实改写系统防火墙或联网拨号；CI 里的 GitHub Actions 已按完整 40 位提交哈希固定，但项目仍是个人维护，脚本未做代码签名。真实断网与断线演练需在个人主机先审阅脚本后按 [WINDOWS-KILL-SWITCH.md](WINDOWS-KILL-SWITCH.md) 受控执行。
-- **包内不含 Xray 二进制**：`mobile/` 的校验器只做静态结构检查，不做真实内核路由回放；Android 校验器不逐条比对 13 条规则，也不要求兜底规则，改过的文件也可能通过（具体查哪几项见 [mobile/README.md](mobile/README.md)）。
+- **包内不含 Xray 二进制**：`mobile/` 的校验器只做静态结构检查，不做真实内核路由回放；Android 校验器不逐条比对 8 条规则，也不强制要求兜底规则，改过的文件也可能通过（具体查哪几项见 [mobile/README.md](mobile/README.md)）。
 - **未在 macOS 真机与旧版 PowerShell 5.1 实跑全部脚本**：macOS 侧逻辑按 Unix 网络接口单测与静态审查验证；PowerShell 5.1 兼容性通过静态语法与空集合边界修复保障，未在独立 Win10 5.1 环境全量实机安装断网开关。
 - **不承诺账号结果或规避平台政策**：网络层防泄漏与出口一致性无法改变实际物理位置，也无法替代服务商的使用条款或[支持地区政策](https://www.anthropic.com/legal/supported-regions)。
 

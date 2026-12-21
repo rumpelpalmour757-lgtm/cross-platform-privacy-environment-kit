@@ -1,5 +1,11 @@
 # 版本记录
 
+## v0.8.3 — Android 精简可扫规则与账号导出包离线脱敏自查（2026-12-22）
+
+- 新增纯本地只读工具 [audit_account_export.py](audit_account_export.py) 与单测 [test_audit_account_export.py](test_audit_account_export.py)：零联网离线解析 Claude 官方账号导出包（`.zip` / `.json` / 目录），默认完全省略邮箱、姓名、UUID、真实 IP、下载令牌与对话正文，重点核查 `time_spent.json` 本地日期与出口国家时区跨日冲突、短时多端/多系统/多网段高频切换、原生移动端介入与手机验证基线，并显式保留服务端风控/IP 信誉库盲区边界。
+- 精简重构 Android `v2rayNG` 随包规则为 8 条纯 ASCII 规则（[mobile/android-v2rayng-claude-routing.json](mobile/android-v2rayng-claude-routing.json)，1,486 字节）：二维码从版本 39（173×173、2,776 字节、含 UTF-8 ECI 头）降至版本 28（129×129、无 ECI 头），大幅提升 `v2rayNG` 720p 摄像头与相册扫码成功率；同时补齐末条显式 `0-65535 -> proxy` 全端口兜底，并将 30 项生态与 `geosite:google` 代理规则前置至 Anthropic IPv6 阻断规则之前，避免 `IPOnDemand` 策略误封域名。
+- 同步更新 `test_android_v2rayng.py` 校验哈希、`test_routing_review.py`、[mobile/README.md](mobile/README.md)、[PRIVACY-CHECKLIST.md](PRIVACY-CHECKLIST.md)、[docs/app.js](docs/app.js) 与 [docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)。
+
 ## v0.8.2 — Windows WMI 瞬时中断容错与假死恢复指引（2026-12-20）
 
 - `Watch-WindowsTunnelGuard.ps1` 将睡眠唤醒或提供程序重启时的瞬时 WMI/CIM 错误（如 `WBEM_E_CALL_CANCELLED` /「调用已取消」）与真实空结果（`ObjectNotFound`）分开处理：`Get-NetIPAddress` 读取失败不再被当作空地址拼入网络签名，避免误判换网并错误挂起 `CPPEK-LanDnsGuard-v1`；空路由表（`ObjectNotFound`）明确归为 `WaitingForNetwork`。

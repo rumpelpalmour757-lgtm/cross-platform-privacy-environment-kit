@@ -2,7 +2,7 @@
   "use strict";
 
   // 与 environment_report.py 的 KIT_VERSION 保持一致（test_public_release.py 会核对）。
-  const KIT_VERSION = "0.8.2";
+  const KIT_VERSION = "0.8.3";
 
   /* ==================== 与 build_routing.py 严格同步的常量 ==================== */
   const LOCAL_NETWORKS = [
@@ -390,8 +390,8 @@
     {
       id: "android",
       label: "Android（v2rayNG）",
-      badge: "13 条规则 + 二维码",
-      summary: "随包提供已修正拼写并补齐 30 项生态条目的 13 条规则集、扫码直导二维码与离线结构校验脚本（只查结构，不逐条比对规则）。",
+      badge: "8 条精简规则 + 二维码",
+      summary: "随包提供已修正拼写并补齐 30 项生态条目与显式兜底代理的 8 条精简规则集、低密度纯 ASCII 可扫二维码（v28）与离线结构校验脚本（只查结构，不逐条比对规则）。",
       files: ["mobile/android-v2rayng-claude-routing.json", "mobile/android-v2rayng-claude-routing-qr.png", "mobile/validate_android_v2rayng.py", "mobile/README.md"],
       commands: [
         "# 桌面端静态核验随包 Android 规则文件",
@@ -528,7 +528,7 @@
     { id: "vm-runtime-health", cat: "浏览器与客户端边界", priority: "中", title: "能区分虚拟机运行日志、网页验证和账号提示", desc: "WebGL 和 no_tpm 记录桌面端的图形与硬件状态。核对网页或账号问题时，先找提示原文、首次可见时间和时区，再对照同一客户端的记录。" },
     { id: "browser-webrtc", cat: "浏览器与客户端边界", priority: "中", title: "核对浏览器 WebRTC、本地网络权限与同步开关", desc: "关闭不需要访问局域网服务的站点本地访问权限，检查浏览器同步选项，且不手工局部魔改 UA/字体。" },
     { id: "mail-pixel", cat: "浏览器与客户端边界", priority: "中", title: "邮箱客户端已关闭自动加载远程图片", desc: "防止通知邮件内的远程追踪像素在非代理日常环境下自动加载，相关链接只在隔离浏览器中打开。" },
-    { id: "android-rules", cat: "移动端 Android & iOS", priority: "高", title: "Android v2rayNG 已导入 13 条规则、设 DoH 并重启服务", desc: "开启「本地 DNS」、远程 DNS 设为 Cloudflare DoH、开启「开机自动连接」，修改设置后已停止并重新启动服务。" },
+    { id: "android-rules", cat: "移动端 Android & iOS", priority: "高", title: "Android v2rayNG 已导入 8 条精简规则、设 DoH 并重启服务", desc: "开启「本地 DNS」、远程 DNS 设为 Cloudflare DoH、开启「开机自动连接」，修改设置后已停止并重新启动服务。" },
     { id: "android-alwayson", cat: "移动端 Android & iOS", priority: "高", title: "Android 系统已开「始终开启 VPN」「阻止非 VPN」与电池白名单", desc: "防止息屏后系统回收 VPN 隧道；明确网页认证 Wi-Fi 需临时关闭阻断，且应用分身不等于独立环境。" },
     { id: "android-boundary", cat: "移动端 Android & iOS", priority: "中", title: "已理解 Android 原生 App 的应用层本地枚举边界", desc: "明确 VPN 仅管网络层，无法阻断原生 App 读取系统标识、SIM 与物理网卡 IPv6，高敏场景留在电脑端。" },
     { id: "ios-template", cat: "移动端 Android & iOS", priority: "中", title: "iOS Shadowrocket 已验证 IPv6 隧道接管与加密 DNS", desc: "通过 mobile/validate_shadowrocket.py 核验模板，并在 Wi-Fi 与蜂窝网络下分别完成基线测试。" },

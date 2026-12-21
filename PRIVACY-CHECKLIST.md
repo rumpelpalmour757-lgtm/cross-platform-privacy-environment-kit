@@ -31,6 +31,7 @@
 | IPv6 连通性 | 更换网卡或网络后可重新运行 `--live`。查看本机 IPv6 路由和该次连接结果 | 网卡启用 IPv6 不代表正在使用它。连通只说明本次能到达测试站点，无法确认其他程序的路径 |
 | 模型改进隐私选项 | 按实际偏好从账户隐私界面查看或调整 | Anthropic 说明关闭模型训练选项后，新的聊天和编码会话不会用于后续训练。[模型改进选项](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings) |
 | 登录状态和错误 | 用已安装的官方客户端查看状态。CLI 可运行 `claude auth status --text`，对外汇报只记录是否登录和错误类别 | 不转发邮箱、令牌、验证码或完整配置。[CLI 参考](https://code.claude.com/docs/en/cli-reference) |
+| 官方账号导出包复盘 | 运行 `py -3 audit_account_export.py <导出目录或zip>` 离线检查 `login_history.json`、`time_spent.json` 与 `users.json` | 默认省略邮箱、UUID、真实 IP 与下载令牌，只报告跨日时区矛盾、短时多端/多网段切换与手机验证基线；不含服务端风控依据，不发送任何网络请求 |
 | 官方申诉或退款 | 分别使用 Anthropic 申诉、Apple 或购买渠道的退款页面，说明真实情况 | 账号处置与付款渠道分别调查，需等待正式回复。[Claude 申诉](https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals) · [Apple 退款](https://support.apple.com/en-us/118223) |
 
 本地网络诊断只覆盖当时测试的连接和故障条件。服务资格请核对[官方支持地区](https://www.anthropic.com/legal/supported-regions)与使用条款。网络检查或网页自检评分无法预测账号处理结果。包里的脚本不要求你提供账号凭据。

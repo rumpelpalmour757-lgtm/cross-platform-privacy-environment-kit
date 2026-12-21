@@ -22,7 +22,7 @@ from config_snapshot import SnapshotError, checked_stat, windows_powershell
 
 
 ROOT = Path(__file__).resolve().parent
-KIT_VERSION = "0.8.2"
+KIT_VERSION = "0.8.3"
 
 STATUS_META = {
     "pass": ("已通过", "pass"),

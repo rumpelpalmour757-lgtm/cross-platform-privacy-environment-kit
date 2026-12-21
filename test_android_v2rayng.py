@@ -15,8 +15,8 @@ RULE_FILE = MOBILE / "android-v2rayng-claude-routing.json"
 PRETTY_FILE = MOBILE / "android-v2rayng-claude-routing.pretty.json"
 QR_FILE = MOBILE / "android-v2rayng-claude-routing-qr.png"
 # Changing the rule set means regenerating the QR code and updating both digests.
-RULE_FILE_SHA256 = "4f365b5e7c34dea8af81ee8a5a0051cec1b677d8edfc48f98fb5d856fdf16adf"
-QR_FILE_SHA256 = "6182555efd36d2cb02355f5b7f31fe0624f4abe9c21151cb99104e241777f978"
+RULE_FILE_SHA256 = "be61afeabf0c952bd8b1b485fb782207c98cd09bd1d0ac6f999e128fcb9e7c57"
+QR_FILE_SHA256 = "b78bf71a3f2aa9f36946abdc18c4247dd44e5c60745983c2b1e72635e5c619d7"
 # Byte-mode capacity of the largest single QR code (version 40, level L).
 QR_BYTE_CAPACITY = 2953
 
@@ -26,17 +26,21 @@ class AndroidV2rayNGTests(unittest.TestCase):
         self.rules = read_safe_json(RULE_FILE)
 
     def test_bundled_minified_and_pretty_rules_validate(self):
-        self.assertEqual(validate_v2rayng_rules(self.rules), 13)
+        self.assertEqual(validate_v2rayng_rules(self.rules), 8)
         pretty = read_safe_json(PRETTY_FILE)
         self.assertEqual(pretty, self.rules)
+        self.assertEqual(self.rules[-1]["port"], "0-65535")
+        self.assertEqual(self.rules[-1]["outboundTag"], "proxy")
+        # Domain proxy precedes Anthropic IPv6 block so IPOnDemand will not block Claude domains.
+        claude_idx = next(i for i, r in enumerate(self.rules) if "domain:claude.ai" in (r.get("domain") or []))
+        v6_idx = next(i for i, r in enumerate(self.rules) if "2607:6bc0::/48" in (r.get("ip") or []))
+        self.assertLess(claude_idx, v6_idx)
         result = subprocess.run(
             [sys.executable, "-B", str(MOBILE / "validate_android_v2rayng.py"), str(RULE_FILE)],
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PASS: 13 rules", result.stdout)
-        # The bundled set ends with a domestic direct rule, not a proxy fallback.
-        self.assertNotIn("proxy fallback", result.stdout)
+        self.assertIn("PASS: 8 rules", result.stdout)
 
     def test_bundled_rule_file_and_qr_code_are_pinned(self):
         data = RULE_FILE.read_bytes()
@@ -62,10 +66,10 @@ class AndroidV2rayNGTests(unittest.TestCase):
         # Input that used to stop with a traceback. The check is not stricter than before:
         # what passed before still passes.
         cases = {
-            "domain number": changed(6, "domain", 5),
-            "nested domain": changed(6, "domain", [["domain:example.com"]]),
+            "domain number": changed(5, "domain", 5),
+            "nested domain": changed(5, "domain", [["domain:example.com"]]),
             "ip number": changed(4, "ip", 1.5),
-            "outbound list": changed(6, "outboundTag", ["direct"]),
+            "outbound list": changed(5, "outboundTag", ["direct"]),
             "deep nesting": "[" * 200000 + "]" * 200000,
         }
         for label, text in cases.items():

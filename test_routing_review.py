@@ -32,7 +32,7 @@ class RoutingReviewTests(unittest.TestCase):
         mobile = ROOT / "mobile" / "android-v2rayng-claude-routing.json"
         result = review.review_files(mobile, mobile.with_suffix(".pretty.json"))
         self.assertIn("未见规则差异", result)
-        self.assertIn("全端口兜底未声明", result)
+        self.assertIn("全端口兜底第 8 条代理", result)
         result = review.review_files(ROOT / "routing-claude-ecosystem.json", ROOT / "routing-claude-global.json")
         self.assertIn("全端口兜底第 7 条代理", result)
         self.assertIn("移除 2 条", result)

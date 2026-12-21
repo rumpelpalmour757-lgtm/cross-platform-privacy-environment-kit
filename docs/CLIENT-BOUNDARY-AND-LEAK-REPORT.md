@@ -146,7 +146,7 @@
 | 任意 Wi-Fi 切换自锁、Captive Portal 死锁与 `WLAN AutoConfig 4003` 重置 | `Watch-WindowsTunnelGuard.ps1`、`Inspect-WindowsFirewall.ps1`（`WLAN 4003` 与 `NcsiActiveProbing` 只读诊断） | **守护退避与探测端点说明**：切换网络或唤醒时应分别确认守护状态和实际连通性，尚未在真实切换场景验证；启用 `-PortalPreset global\|cn` 时会向对应公共 204 端点发起不含凭据的轻量 HTTP 探测；请勿通过设置 `EnableActiveProbing=0` 来躲避 4003。 |
 | 宿主机时区/语言、CLI 防外联漏配与防火墙审计 | `audit_client_boundary.py`、`Inspect-WindowsFirewall.ps1`、`Inspect-WindowsProxy.ps1` | 默认全部只读并自动脱敏个人路径与网卡名；仅反映检查时刻的本机状态，不能替代受控断线演练。 |
 | 报告范围与本地 MCP 权限 | `environment_report.py`（合并 `audit_client_boundary.py` + 三态摘要 + `--html-out` 离线可打印报告） | 离线报告将外部出口信誉、运行态 GPU/TPM 与平台政策固定标为 `unknown`，**不代表自动通过**；MCP 盘点输出数量，不输出命令和密钥，需人工核对具体桥接用途；体检单不含用户名路径，但带着宿主机时区、UTC 偏移和区域语言。 |
-| Android 规则拼写错漏、后台杀进程与原生边界 | `mobile/android-v2rayng-claude-routing.json`、`mobile/validate_android_v2rayng.py`、`mobile/README.md` | 静态校验脚本不包含 Xray 核心，只做规则结构检查，不逐条比对 13 条规则，改过的文件也可能通过；导入后务必重启 VPN 服务并在真机核对「始终开启 VPN」与电池白名单。 |
+| Android 规则拼写错漏、后台杀进程与原生边界 | `mobile/android-v2rayng-claude-routing.json`、`mobile/validate_android_v2rayng.py`、`mobile/README.md` | 静态校验脚本不包含 Xray 核心，只做规则结构检查，不逐条比对 8 条规则，改过的文件也可能通过；导入后务必重启 VPN 服务并在真机核对「始终开启 VPN」与电池白名单。 |
 | 客户端配置与本地数据损坏、误删或明文密钥外泄 | `config_snapshot.py`、`claude_local_data.py` | 两者生成的快照均为未加密明文，拒绝网络盘、符号链接与 Windows `OneDrive` 环境变量下的同步目录，Windows 自动设置私有 NTFS ACL。明文密钥检查只有 `claude_local_data.py` 有（仅查配置文件，不扫会话记录；可用 `--exclude-sessions` 排除 `projects/` 与 `history.jsonl` 对话历史）；`config_snapshot.py` 含明文订阅和口令。仍应保存在启用了磁盘加密的本机私人目录中。 |
 
 ---
