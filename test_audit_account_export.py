@@ -882,6 +882,24 @@ class ExportAuditSecondReviewTests(_ExportCase):
         with patch.object(audit, "MAX_DIR_FILES", 0):
             self.assertIn("count limit", self._assert_one_line_error(self.folder))
 
+    def test_read_error_in_a_loose_file_skips_only_that_file(self):
+        for name, value in _clean_members().items():
+            (self.folder / name).write_text(json.dumps(value), encoding="utf-8")
+        real_read = audit._read_bounded
+
+        def failing_read(stream, max_bytes):
+            if os.path.sameopenfile(stream.fileno(), broken.fileno()):
+                raise OSError(5, "Input/output error")
+            return real_read(stream, max_bytes)
+
+        login = self.folder / "login_history.json"
+        with login.open("rb") as broken, patch.object(audit, "_read_bounded", failing_read):
+            report = audit.audit_export_paths([self.folder])
+            self._assert_one_line_error(login)
+        self.assertEqual(self._not_checked(report), {("登录历史", "无法读取或格式损坏"): 1})
+        status = {check["id"]: check["status"] for check in report["checks"]}
+        self.assertEqual(status["rapid_multi_client_switch"], "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

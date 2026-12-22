@@ -709,8 +709,12 @@ def _load_export_bundle(raw_paths):
             _read_archive(path, bundle)
         else:
             def read(limit, path=path):
-                with _open_regular(path, limit) as stream:
-                    return _read_bounded(stream, limit)
+                try:
+                    with _open_regular(path, limit) as stream:
+                        return _read_bounded(stream, limit)
+                except OSError:
+                    # The disk can fail after the file was opened.
+                    raise _Skipped(UNREADABLE) from None
 
             bundle.read_json(path.name, 0, read)
 
