@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import warnings
 import zipfile
 
 import audit_account_export as audit
@@ -189,7 +190,11 @@ class AccountExportAuditTests(unittest.TestCase):
         conv = _write_zip(self.folder / "conv.zip", {
             "conversations.json": [{"uuid": "c1", "text": "private conversation body"}]
         })
-        report = audit.audit_export_paths([light, refl, conv])
+        manifest = self.folder / "manifest.json"
+        manifest.write_text(json.dumps({
+            "created_at": "2026-12-01T18:00:00+00:00", "total_files": 3, "data_files": [],
+        }), encoding="utf-8")
+        report = audit.audit_export_paths([manifest, light, refl, conv])
         checks = {c["id"]: c for c in report["checks"]}
         self.assertEqual(checks["timezone_date_split"]["status"], "no_signal")
         self.assertEqual(checks["rapid_multi_client_switch"]["status"], "no_signal")
@@ -226,6 +231,397 @@ class AccountExportAuditTests(unittest.TestCase):
             audit.main([str(self.folder / "private-missing-name.zip")])
         self.assertEqual(raised.exception.code, 1)
         self.assertNotIn("private-missing-name", err.getvalue())
+
+
+def _event(ts="2026-12-01T16:00:00+00:00", os_family="Windows", browser="Chrome", country="US",
+           method="magic_link", ip="198.51.100.5"):
+    return {
+        "timestamp": ts, "ip_address": ip, "method": method,
+        "user_agent": {"browser_family": browser, "os_family": os_family},
+        "location_info": {"country": country},
+    }
+
+
+def _clean_members(**changes):
+    """A synthetic export on which every check but the server-side one passes."""
+    members = {
+        "manifest.json": {"created_at": "2026-12-01T18:00:00+00:00", "total_files": 1, "data_files": []},
+        "users.json": [{"verified_phone_number": "+15550100"}],
+        "login_history.json": {"login_events": [_event("2026-11-01T15:00:00+00:00"), _event()]},
+        "time_spent.json": {"reflections": [{"date": "2026-12-01", "seconds": 1000, "unfocused_seconds": 100}]},
+        "conversations.json": [{"uuid": "c1"}],
+        "artifacts.json": {"artifacts": [{"type": "code"}]},
+    }
+    for name, value in changes.items():
+        if value is None:
+            del members[f"{name}.json"]
+        else:
+            members[f"{name}.json"] = value
+    return members
+
+
+class ExportAuditRobustnessTests(unittest.TestCase):
+    """v0.8.4 fixes. Every test here fails on the v0.8.3 script."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name).resolve()
+
+    def _zip(self, members, name="export.zip"):
+        return _write_zip(self.folder / name, members)
+
+    def _audit(self, members=None, extra=()):
+        report = audit.audit_export_paths([self._zip(members or _clean_members()), *extra])
+        return report, {check["id"]: check["status"] for check in report["checks"]}
+
+    def _not_checked(self, report):
+        return {(item["category"], item["reason"]): item["count"] for item in report["notChecked"]}
+
+    def _run_main(self, *args):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = audit.main([str(arg) for arg in args])
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def _assert_one_line_error(self, *args):
+        code, out, err = self._run_main(*args)
+        self.assertEqual((code, out), (1, ""))
+        self.assertRegex(err, r"\AError: [^\n]+\n\Z")
+        return err
+
+    # 1. Reference time
+
+    def test_without_manifest_time_the_date_check_is_unknown(self):
+        usage = {"reflections": [{"date": "2026-12-20", "seconds": 60}]}
+        manifests = {
+            "absent": None,
+            "no field": {"total_files": 1, "data_files": []},
+            "not a time": {"created_at": "yesterday"},
+            "wrong type": {"created_at": 5},
+            "date only": {"created_at": "2026-12-19"},
+            "no offset": {"created_at": "2026-12-19T20:00:00"},
+            "overflow": {"created_at": "0001-01-01T00:00:00+14:00"},
+        }
+        for label, manifest in manifests.items():
+            with self.subTest(label):
+                report, status = self._audit(_clean_members(manifest=manifest, time_spent=usage))
+                self.assertEqual(status["timezone_date_split"], "unknown")
+                self.assertFalse(report["timeSpentSummary"]["conflictsWithLoginCountries"])
+                self.assertIsNone(report["timeSpentSummary"]["minImpliedUtcOffsetHours"])
+                self.assertEqual(report["timeSpentSummary"]["referenceStatus"], "missing")
+                text = audit.format_text_report(report)
+                self.assertIn("manifest.json", text)
+                self.assertNotIn("至少需 UTC+", text)
+
+    def test_offset_beyond_utc_plus_14_is_an_invalid_reference(self):
+        usage = {"reflections": [{"date": "2026-12-20", "seconds": 60}]}
+        for created, expected in (
+            ("2026-12-19T09:59:59+00:00", "unknown"),
+            ("2026-12-01T00:00:00+00:00", "unknown"),
+            ("2026-12-19T10:00:00+00:00", "signal"),
+        ):
+            with self.subTest(created):
+                report, status = self._audit(_clean_members(manifest={"created_at": created}, time_spent=usage))
+                summary = report["timeSpentSummary"]
+                self.assertEqual(status["timezone_date_split"], expected)
+                self.assertEqual(summary["conflictsWithLoginCountries"], expected == "signal")
+                self.assertEqual(summary["referenceStatus"], "usable" if expected == "signal" else "invalid")
+
+    # 2. Skip and list instead of aborting
+
+    def test_oversized_conversations_are_skipped_and_never_pass(self):
+        with patch.object(audit, "MAX_MEMBER_BYTES", 2000):
+            report, status = self._audit(_clean_members(conversations=[{"text": "x" * 3000}]))
+        self.assertEqual(self._not_checked(report), {("对话列表", "超过大小上限"): 1})
+        self.assertIsNone(report["accountBaseline"]["conversationsCount"])
+        self.assertEqual(status["account_baseline_profile"], "unknown")
+        for check in ("timezone_date_split", "rapid_multi_client_switch", "mobile_native_exposure"):
+            self.assertEqual(status[check], "no_signal")
+        self.assertIn("对话列表：超过大小上限", audit.format_text_report(report))
+
+    def test_real_size_conversations_member_does_not_abort(self):
+        blob = b'[{"text": "' + b"x" * (17 * 1024 * 1024) + b'"}]'
+        report, status = self._audit(_clean_members(conversations=blob))
+        self.assertEqual(self._not_checked(report), {("对话列表", "超过大小上限"): 1})
+        self.assertEqual(status["rapid_multi_client_switch"], "no_signal")
+
+    def test_archive_over_32_mb_is_read(self):
+        path = self._zip(_clean_members())
+        with zipfile.ZipFile(path, "a", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("attachment.bin", bytes(33 * 1024 * 1024))
+        report = audit.audit_export_paths([path])
+        self.assertEqual(report["notChecked"], [])
+        self.assertEqual(report["summary"]["counts"]["no_signal"], 4)
+
+    def test_more_than_256_entries_are_read(self):
+        members = {f"projects/{number}.json": {} for number in range(400)}
+        members.update(_clean_members())
+        report, _ = self._audit(members)
+        self.assertEqual(report["notChecked"], [])
+        self.assertEqual(report["summary"]["counts"]["no_signal"], 4)
+
+    def test_entry_limit_keeps_recognized_names_first(self):
+        members = {f"projects/{number}.json": {} for number in range(20)}
+        members.update(_clean_members())
+        with patch.object(audit, "MAX_ZIP_ENTRIES", 10):
+            report, _ = self._audit(members)
+        self.assertEqual(self._not_checked(report), {("其他 JSON 文件", "超过数量上限"): 16})
+        self.assertEqual(report["summary"]["counts"]["no_signal"], 4)
+
+    def test_unrelated_empty_or_broken_files_are_listed_without_their_names(self):
+        members = _clean_members()
+        members.update({"projects/alice-private.json": b"", "bob-private.json": b"{broken"})
+        loose = self.folder / "carol-private.json"
+        loose.write_bytes(b"")
+        report, status = self._audit(members, [loose])
+        self.assertEqual(self._not_checked(report), {
+            ("其他 JSON 文件", "空文件"): 2, ("其他 JSON 文件", "无法读取或格式损坏"): 1,
+        })
+        self.assertEqual(report["summary"]["counts"]["no_signal"], 4)
+        for output in (json.dumps(report, ensure_ascii=False), audit.format_text_report(report)):
+            self.assertNotIn("private", output)
+
+    def test_check_with_a_skipped_input_is_unknown(self):
+        affected = {
+            "manifest": {"timezone_date_split"},
+            "time_spent": {"timezone_date_split", "account_baseline_profile"},
+            "login_history": {"timezone_date_split", "rapid_multi_client_switch", "mobile_native_exposure",
+                              "account_baseline_profile"},
+            "users": {"account_baseline_profile"},
+            "conversations": {"account_baseline_profile"},
+        }
+        for name, expected in affected.items():
+            for second_copy in (False, True):
+                with self.subTest(name, second_copy=second_copy):
+                    members = _clean_members()
+                    members[f"part2/{name}.json" if second_copy else f"{name}.json"] = b"{broken"
+                    report, status = self._audit(members)
+                    self.assertEqual(
+                        {check for check, value in status.items() if value == "unknown"},
+                        expected | {"server_side_enforcement_blind_spot"},
+                    )
+                    self.assertEqual(len(report["notChecked"]), 1)
+
+    def test_broken_archive_does_not_stop_the_others(self):
+        broken = self.folder / "conversations-001.zip"
+        broken.write_bytes(b"not an archive")
+        report, status = self._audit(extra=[broken])
+        self.assertEqual(self._not_checked(report), {("压缩包", "无法读取或格式损坏"): 1})
+        self.assertEqual(status["account_baseline_profile"], "unknown")
+        self.assertEqual(status["rapid_multi_client_switch"], "no_signal")
+        # The content of an archive with an unfamiliar name could be anything.
+        unnamed = self.folder / "alice-private.zip"
+        unnamed.write_bytes(b"not an archive")
+        report, status = self._audit(extra=[unnamed])
+        self.assertEqual(set(status.values()), {"unknown"})
+        self.assertNotIn("private", json.dumps(report, ensure_ascii=False))
+
+    def test_unsafe_members_and_linked_files_are_listed(self):
+        path = self._zip({**_clean_members(), "../users.json": [], "/etc/login_history.json": {}})
+        link = zipfile.ZipInfo("time_spent.json.json")
+        link.external_attr = 0o120777 << 16
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr(link, "/etc/passwd")
+        report = audit.audit_export_paths([path])
+        self.assertEqual(self._not_checked(report), {
+            ("账号资料", "链接、特殊文件或不安全路径"): 1,
+            ("登录历史", "链接、特殊文件或不安全路径"): 1,
+            ("其他 JSON 文件", "链接、特殊文件或不安全路径"): 1,
+        })
+        self.assertEqual(report["accountBaseline"]["userRecords"], 1)
+        try:
+            (self.folder / "conversations.json").symlink_to(path)
+        except OSError:
+            self.skipTest("symbolic links are not available")
+        report = audit.audit_export_paths([self.folder])
+        self.assertEqual(self._not_checked(report)[("对话列表", "链接、特殊文件或不安全路径")], 1)
+
+    def test_directory_limits_are_listed(self):
+        self._zip(_clean_members(), "a.zip")
+        for number in range(3):
+            (self.folder / f"z{number}.json").write_text("{}", encoding="utf-8")
+        with patch.object(audit, "MAX_DIR_FILES", 2):
+            report = audit.audit_export_paths([self.folder])
+        self.assertEqual(self._not_checked(report), {("其他 JSON 文件", "超过数量上限"): 2})
+        (self.folder / "1/2/3/4/5").mkdir(parents=True)
+        report = audit.audit_export_paths([self.folder])
+        self.assertEqual(self._not_checked(report), {("子目录", "目录层级过深"): 1})
+        self.assertEqual(report["summary"]["counts"]["no_signal"], 0)
+
+    def test_memory_and_decompression_limits_hold(self):
+        # Total decompressed size, also when every member is damaged.
+        path = self._zip({**_clean_members(), **{f"p{n}/users.json": b" " * 5000 for n in range(10)}})
+        with patch.object(audit, "MAX_TOTAL_JSON_BYTES", 12_000):
+            report = audit.audit_export_paths([path])
+        found = self._not_checked(report)
+        self.assertGreaterEqual(found[("账号资料", "超过大小上限")], 8)
+        # A central directory larger than one permitted read is not loaded.
+        with patch.object(audit, "MAX_ZIP_READ_BYTES", 300):
+            err = self._assert_one_line_error(path)
+        self.assertIn("too large", err)
+        # Archive size.
+        users = self.folder / "users.json"
+        users.write_text("[]", encoding="utf-8")
+        with patch.object(audit, "MAX_ZIP_BYTES", 100):
+            report = audit.audit_export_paths([path, users])
+        self.assertEqual(self._not_checked(report), {("压缩包", "超过大小上限"): 1})
+        # Rows.
+        with patch.object(audit, "MAX_LOGIN_EVENTS", 1):
+            report, status = self._audit()
+        self.assertEqual(self._not_checked(report), {("登录历史", "超过数量上限"): 1})
+        self.assertEqual(status["rapid_multi_client_switch"], "unknown")
+
+    def test_nested_archive_is_listed(self):
+        report, status = self._audit({**_clean_members(), "conversations-000.zip": b"PK"})
+        self.assertEqual(self._not_checked(report), {("压缩包内的压缩包", "不会再次解压"): 1})
+        self.assertEqual(status["account_baseline_profile"], "unknown")
+        self.assertEqual(status["mobile_native_exposure"], "no_signal")
+
+    # 3. Only listed values are printed
+
+    def test_free_text_fields_are_mapped_to_fixed_labels(self):
+        secret = "alice@example.com"
+        events = [
+            _event(os_family=secret, browser=secret, country=secret, method=secret),
+            _event(os_family=[secret], browser={secret: 1}, country=[secret], method={secret: 1}),
+            _event(country="u\u017f"),
+            _event(country="1A"),
+            _event(country=" us ", method="Magic_Link", os_family="windows 11"),
+        ]
+        members = _clean_members(
+            login_history={"login_events": events},
+            artifacts={"artifacts": [{"type": secret}, {"type": [secret]}, {"type": "Code"}, {}]},
+        )
+        self._zip(members)
+        for flags in ((), ("--json",)):
+            code, out, _err = self._run_main(self.folder, *flags)
+            self.assertEqual(code, 0)
+            self.assertNotIn("alice", out.lower())
+            self.assertIn("其他", out)
+        report = json.loads(out)
+        self.assertEqual(report["loginSummary"]["countries"], ["US", "其他"])
+        self.assertEqual(report["loginSummary"]["methods"], {"magic_link": 3, "其他": 2})
+        self.assertEqual(report["loginSummary"]["osFamilies"], ["Windows", "其他"])
+        self.assertEqual(report["accountBaseline"]["artifactTypes"], ["code", "unknown", "其他"])
+
+    # 4. Desktop and mobile, phone field
+
+    def test_desktop_claude_logins_are_not_mobile(self):
+        cases = [
+            ("Windows", "Claude", "no_signal"), ("Mac OS X", "Claude", "no_signal"),
+            ("Linux", "Claude", "no_signal"), ("Ubuntu", "Aibo", "no_signal"),
+            ("Other", "Chrome", "unknown"), (None, "Chrome", "unknown"), ("Plan 9", "Claude", "unknown"),
+        ]
+        for os_family, browser, expected in cases:
+            with self.subTest(os_family=os_family, browser=browser):
+                events = [_event("2026-11-01T15:00:00+00:00"), _event(os_family=os_family, browser=browser)]
+                report, status = self._audit(_clean_members(login_history={"login_events": events}))
+                self.assertEqual(report["loginSummary"]["mobileNativeEventCount"], 0)
+                self.assertEqual(status["mobile_native_exposure"], expected)
+
+    def test_missing_phone_field_is_unknown(self):
+        for users, expected, status_expected in (
+            ([{}], None, "unknown"),
+            ([{"verified_phone_number": ["x"]}], None, "unknown"),
+            ([{"verified_phone_number": None}, {}], None, "unknown"),
+            ([{"verified_phone_number": "  "}], False, "signal"),
+        ):
+            with self.subTest(users=users):
+                report, status = self._audit(_clean_members(users=users))
+                self.assertIs(report["accountBaseline"]["phoneVerified"], expected)
+                self.assertEqual(status["account_baseline_profile"], status_expected)
+                if expected is None:
+                    self.assertNotIn("未绑定", audit.format_text_report(report))
+
+    # 5. Malformed exports
+
+    def test_damaged_members_are_skipped(self):
+        path = self._zip(_clean_members())
+        raw = bytearray(path.read_bytes())
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("conversations.json")
+        start = info.header_offset + 30 + len("conversations.json")
+        raw[start:start + info.compress_size] = b"\xff" * info.compress_size
+        path.write_bytes(raw)
+        report = audit.audit_export_paths([path])
+        self.assertEqual(self._not_checked(report), {("对话列表", "无法读取或格式损坏"): 1})
+
+        # Unsupported method and encryption flag, set in the central directory.
+        for offset, value in ((10, 99), (10, 14), (8, 1)):
+            with self.subTest(offset=offset, value=value):
+                path = self._zip(_clean_members())
+                raw = bytearray(path.read_bytes())
+                name_at = raw.rindex(b"conversations.json")
+                raw[name_at - 46 + offset] = value
+                path.write_bytes(raw)
+                report = audit.audit_export_paths([path])
+                self.assertEqual(self._not_checked(report), {("对话列表", "无法读取或格式损坏"): 1})
+
+    def test_zip_warnings_do_not_print_member_names(self):
+        self._zip(_clean_members())
+        real_open = zipfile.ZipFile.open
+
+        def warn_then_open(archive, info, *args, **kwargs):
+            if info.filename == "conversations.json":
+                warnings.warn("Overlapped entries: 'alice-private.json' (possible zip bomb)")
+            return real_open(archive, info, *args, **kwargs)
+
+        with warnings.catch_warnings(), patch.object(zipfile.ZipFile, "open", warn_then_open):
+            warnings.simplefilter("always")
+            code, out, err = self._run_main(self.folder, "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self._not_checked(json.loads(out)), {("对话列表", "无法读取或格式损坏"): 1})
+
+    def test_damaged_only_input_gives_one_line_error(self):
+        path = self._zip({"users.json": b'[{"verified_phone_number": null}]' * 9})
+        raw = bytearray(path.read_bytes())
+        raw[40:50] = b"\xff" * 10
+        path.write_bytes(raw)
+        self._assert_one_line_error(path)
+        for number, payload in enumerate((
+            {"reflections": 5}, {"login_events": 5}, {"artifacts": {}, "reflections": 7},
+        )):
+            loose = self.folder / f"renamed{number}.json"
+            loose.write_text(json.dumps(payload), encoding="utf-8")
+            with self.subTest(payload=payload):
+                self._assert_one_line_error(loose)
+
+    def test_bad_rows_are_skipped_and_counted(self):
+        rows = [
+            {"date": "2026-12-01", "seconds": 1000},
+            {"date": "2026-12-01", "seconds": float("inf")},
+            {"date": "2026-12-01", "seconds": float("nan")},
+            {"date": "2026-12-01", "seconds": 10 ** 400},
+            {"date": "2026-12-01", "seconds": -5},
+            {"date": "2026-12-01", "seconds": 5, "unfocused_seconds": float("inf")},
+            {"date": "9999-12-31", "seconds": 5},
+            {"date": 5, "seconds": 5},
+            "text",
+        ]
+        events = [
+            _event("2026-11-01T15:00:00+00:00"), _event(),
+            _event("0001-01-01T00:00:00+14:00"), _event("9999-12-31T23:59:59+00:00"), _event(5), 7,
+            {"timestamp": "2026-12-01T16:00:00+00:00", "ip_address": ["x"], "user_agent": 5, "location_info": 5},
+            _event(ip="fe80::1%eth0"),
+        ]
+        report, status = self._audit(_clean_members(
+            time_spent={"reflections": rows}, login_history={"login_events": events},
+            manifest={"created_at": "2026-12-01T18:00:00+00:00", "data_files": 5, "total_files": 10 ** 400},
+        ))
+        counts = {}
+        for item in report["notChecked"]:
+            self.assertEqual(item["reason"], "含无效条目")
+            counts[item["category"]] = counts.get(item["category"], 0) + item["count"]
+        self.assertEqual(counts, {"使用时长": 8, "登录历史": 4})
+        self.assertEqual(report["timeSpentSummary"]["totalSeconds"], 1000)
+        self.assertEqual(report["loginSummary"]["eventCount"], 4)
+        self.assertIsNone(report["manifestNotice"]["totalFilesDeclared"])
+        self.assertNotIn("no_signal", status.values())
+        json.loads(json.dumps(report, allow_nan=False))
 
 
 if __name__ == "__main__":
