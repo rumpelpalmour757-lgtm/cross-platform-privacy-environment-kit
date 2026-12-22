@@ -51,8 +51,10 @@ MAX_DIR_DEPTH = 4
 MAX_LOGIN_EVENTS = 5_000
 MAX_TIME_SPENT_ROWS = 20_000
 MAX_DAY_SECONDS = 1_000_000
+MAX_TEXT_CHARS = 100
 READ_CHUNK_BYTES = 1024 * 1024
 BURST_WINDOW_MINUTES = 60
+BURST_MIN_LOGINS = 3
 
 # No civil time zone is further ahead of UTC than this.
 MAX_UTC_OFFSET_HOURS = 14.0
@@ -135,6 +137,9 @@ KIND_LABELS = {
     "manifest": "导出清单",
 }
 ALL_KINDS = tuple(KIND_LABELS)
+# A second copy or part, such as "login_history (1).json", still belongs to its kind.
+KNOWN_JSON_NAME = re.compile(
+    r"(login_history|time_spent|users|conversations|artifacts)(?:[\s\d()_.-]|copy|副本)*\.json", re.ASCII)
 OTHER_JSON = "其他 JSON 文件"
 ARCHIVE = "压缩包"
 NESTED_ARCHIVE = "压缩包内的压缩包"
@@ -211,7 +216,9 @@ def _label(value, known):
 
 
 def _os_label(value):
-    if isinstance(value, str) and re.match(r"\s*windows\b", value, re.IGNORECASE | re.ASCII):
+    # Windows Phone and Windows Mobile are not desktop systems.
+    if isinstance(value, str) and re.match(
+            r"\s*windows\b(?!\s+(?:phone|mobile)\b)", value, re.IGNORECASE | re.ASCII):
         return "Windows", "Windows"
     return _label(value, OS_LABELS)
 
@@ -222,6 +229,32 @@ def _country_label(value):
     if isinstance(value, str) and re.fullmatch(r"[A-Za-z]{2}", value.strip()):
         return value.strip().upper()
     return OTHER_LABEL
+
+
+# Stands for a value that is present but not a short text or an ordinary number.
+UNUSABLE = object()
+
+
+def _scalar(value):
+    """Keep only what a check can use, so that no part of a large document stays in memory."""
+    if value is None or (isinstance(value, str) and len(value) <= MAX_TEXT_CHARS):
+        return value
+    if type(value) in (int, float) and abs(value) <= MAX_DAY_SECONDS:
+        return value
+    return UNUSABLE
+
+
+def _login_row(row):
+    client = row.get("user_agent") if isinstance(row.get("user_agent"), dict) else {}
+    place = row.get("location_info") if isinstance(row.get("location_info"), dict) else {}
+    return tuple(_scalar(value) for value in (
+        row.get("timestamp"), row.get("ip_address"), row.get("method"),
+        client.get("os_family"), client.get("browser_family"), place.get("country"),
+    ))
+
+
+def _usage_row(row):
+    return tuple(_scalar(row.get(key)) for key in ("date", "seconds", "unfocused_seconds"))
 
 
 def _parse_iso_utc(value, require_offset=False):
@@ -352,8 +385,8 @@ def _kind_from_name(member_name: str):
     base = _posix_member(member_name).name.lower()
     if base.startswith("manifest") and base.endswith(".json"):
         return "manifest"
-    stem, dot, suffix = base.rpartition(".")
-    return stem if suffix == "json" and stem in KIND_LABELS and stem != "manifest" else None
+    match = KNOWN_JSON_NAME.fullmatch(base)
+    return match.group(1) if match else None
 
 
 def _kind_from_payload(payload):
@@ -369,6 +402,16 @@ def _kind_from_payload(payload):
         if "artifacts" in payload:
             return "artifacts"
     return None
+
+
+LIST_KEYS = {"login_history": "login_events", "time_spent": "reflections", "artifacts": "artifacts"}
+
+
+def _rows_of(kind, payload):
+    """The list of rows a document of this kind holds, or None when the structure does not fit."""
+    if kind in LIST_KEYS:
+        payload = payload.get(LIST_KEYS[kind]) if isinstance(payload, dict) else None
+    return payload if isinstance(payload, list) else None
 
 
 def _expand_inputs(raw_paths, not_checked):
@@ -457,9 +500,10 @@ class _Bundle:
 
     def __init__(self):
         self.manifests = []
-        self.phone_states = []
+        self.phone_states = Counter()
         self.login_events = []
         self.time_spent = []
+        self._seen = {"login_history": Counter(), "time_spent": Counter()}
         self.artifacts_count = 0
         self.artifact_types = set()
         self.conversations_count = None
@@ -471,18 +515,34 @@ class _Bundle:
     def incomplete(self, *kinds):
         return [KIND_LABELS[kind] for kind in kinds if kind in self.not_checked.kinds]
 
-    def _keep_rows(self, kind, target, rows, limit):
-        room = max(0, limit - len(target))
-        target.extend(rows[:room])
-        if len(rows) > room:
-            self.not_checked.add(KIND_LABELS[kind], TOO_MANY, (kind,), len(rows) - room)
+    def _keep_rows(self, kind, target, rows, project, limit):
+        """Keep the needed fields of each row, once per row when several files repeat it.
+
+        A folder may hold an archive and its extracted copy. Repeats inside one file are kept.
+        """
+        seen = self._seen[kind]
+        in_file = Counter()
+        over = 0
+        for index, row in enumerate(rows):
+            key = project(row)
+            if in_file[key] < seen[key]:
+                in_file[key] += 1
+            elif len(target) < limit:
+                target.append(key)
+                seen[key] += 1
+                in_file[key] += 1
+            else:
+                # The list is incomplete from here on, so the rest is only counted.
+                over = len(rows) - index
+                break
+        if over:
+            self.not_checked.add(KIND_LABELS[kind], TOO_MANY, (kind,), over)
 
     def drop_rows(self, kind, count):
         if count:
             self.not_checked.add(KIND_LABELS[kind], BAD_ROWS, (kind,), count)
 
     def ingest(self, kind, payload):
-        list_key = {"login_history": "login_events", "time_spent": "reflections", "artifacts": "artifacts"}.get(kind)
         if kind == "manifest":
             if not isinstance(payload, dict):
                 raise _Skipped(WRONG_SHAPE)
@@ -496,10 +556,8 @@ class _Bundle:
                 ),
             })
         else:
-            rows = payload
-            if list_key is not None:
-                rows = payload.get(list_key) if isinstance(payload, dict) else None
-            if not isinstance(rows, list):
+            rows = _rows_of(kind, payload)
+            if rows is None:
                 raise _Skipped(WRONG_SHAPE)
             if kind == "conversations":
                 self.conversations_count = (self.conversations_count or 0) + len(rows)
@@ -507,11 +565,11 @@ class _Bundle:
                 usable = [row for row in rows if isinstance(row, dict)]
                 self.drop_rows(kind, len(rows) - len(usable))
                 if kind == "users":
-                    self.phone_states.extend(_phone_state(row) for row in usable)
+                    self.phone_states.update(_phone_state(row) for row in usable)
                 elif kind == "login_history":
-                    self._keep_rows(kind, self.login_events, usable, MAX_LOGIN_EVENTS)
+                    self._keep_rows(kind, self.login_events, usable, _login_row, MAX_LOGIN_EVENTS)
                 elif kind == "time_spent":
-                    self._keep_rows(kind, self.time_spent, usable, MAX_TIME_SPENT_ROWS)
+                    self._keep_rows(kind, self.time_spent, usable, _usage_row, MAX_TIME_SPENT_ROWS)
                 elif kind == "artifacts":
                     self.artifacts_count += len(usable)
                     self.artifact_types.update(_label(row.get("type"), ARTIFACT_TYPE_LABELS)[0] for row in usable)
@@ -537,7 +595,10 @@ class _Bundle:
             self._charge(kind, len(raw) - declared_size)
             payload = _parse_json_bytes(raw)
             del raw
-            found = kind or _kind_from_payload(payload)
+            found = kind
+            if kind is None or (kind != "manifest" and _rows_of(kind, payload) is None):
+                # The name says nothing or something else: go by the structure.
+                found = _kind_from_payload(payload) or kind
             if found is None:
                 return
             try:
@@ -626,18 +687,17 @@ def _load_export_bundle(raw_paths):
 
 def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES):
     dated = []
-    for ev in raw_events:
-        ts = _parse_iso_utc(ev.get("timestamp"))
+    for timestamp, *fields in raw_events:
+        ts = _parse_iso_utc(timestamp)
         if ts is not None:
-            dated.append((ts, ev))
+            dated.append((ts, fields))
     dated.sort(key=lambda pair: pair[0])
 
     ip_aliases = {}
     subnet_aliases = {}
     parsed = []
 
-    for ts, ev in dated:
-        raw_ip = ev.get("ip_address")
+    for ts, (raw_ip, raw_method, raw_os, raw_browser, raw_country) in dated:
         raw_ip = raw_ip.strip() if isinstance(raw_ip, str) else ""
         if raw_ip:
             if raw_ip not in ip_aliases:
@@ -654,11 +714,9 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
         else:
             sub_alias = "unknown"
 
-        ua = ev.get("user_agent") if isinstance(ev.get("user_agent"), dict) else {}
-        browser, browser_key = _label(ua.get("browser_family"), BROWSER_LABELS)
-        os_family, os_key = _os_label(ua.get("os_family"))
-        method, _ = _label(ev.get("method"), METHOD_LABELS)
-        loc = ev.get("location_info") if isinstance(ev.get("location_info"), dict) else {}
+        browser, browser_key = _label(raw_browser, BROWSER_LABELS)
+        os_family, os_key = _os_label(raw_os)
+        method, _ = _label(raw_method, METHOD_LABELS)
         # The operating system decides. Claude is also a desktop app, so the browser name
         # counts only when the system is unknown. None means the entry does not tell.
         if os_family not in (UNKNOWN_LABEL, OTHER_LABEL):
@@ -678,8 +736,9 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
             "osKey": os_key,
             "clientKey": (os_key, browser_key),
             "method": method,
-            "country": _country_label(loc.get("country")),
+            "country": _country_label(raw_country),
             "isMobileNative": mobile,
+            "comparable": ip_alias != "unknown" and UNKNOWN_LABEL not in (os_key, browser_key),
         })
 
     parsed.sort(key=lambda item: item["ts"])
@@ -700,14 +759,18 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
             "clientUndeterminedEventCount": 0,
             "burstWindowMinutes": burst_window_minutes,
             "peakBurst": None,
+            "burstIncomparableEventCount": 0,
             "redactedTimeline": [],
         }
 
     # Find densest burst window (most logins, breaking ties by distinct clients + IPs).
     window = timedelta(minutes=burst_window_minutes)
     best = None
+    incomparable = 0
     for i, start_ev in enumerate(parsed):
         slice_events = list(takewhile(lambda ev: ev["ts"] - start_ev["ts"] <= window, islice(parsed, i, None)))
+        if len(slice_events) >= BURST_MIN_LOGINS:
+            incomparable = max(incomparable, sum(1 for ev in slice_events if not ev["comparable"]))
         distinct_ips = {ev["ipAlias"] for ev in slice_events if ev["ipAlias"] != "unknown"}
         distinct_subs = {ev["subnetAlias"] for ev in slice_events if ev["subnetAlias"] != "unknown"}
         distinct_os = {ev["osKey"] for ev in slice_events if ev["osKey"] != UNKNOWN_LABEL}
@@ -766,16 +829,16 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
         "clientUndeterminedEventCount": sum(1 for ev in parsed if ev["isMobileNative"] is None),
         "burstWindowMinutes": burst_window_minutes,
         "peakBurst": best[1] if best else None,
+        # Most logins without a usable IP address or client in any window with enough logins to count.
+        "burstIncomparableEventCount": incomparable,
         "redactedTimeline": redacted_timeline,
     }
 
 
 def _analyze_time_spent(rows, ref_utc: datetime | None, countries: list[str]):
     valid = []
-    for row in rows:
-        day = _parse_iso_date(row.get("date"))
-        seconds = row.get("seconds")
-        unfocused = row.get("unfocused_seconds")
+    for raw_day, seconds, unfocused in rows:
+        day = _parse_iso_date(raw_day)
         numbers = (seconds, 0 if unfocused is None else unfocused)
         if day is None or not all(
             type(number) in (int, float) and 0 <= number <= MAX_DAY_SECONDS for number in numbers
@@ -851,8 +914,10 @@ def audit_export_paths(paths, burst_window_minutes=BURST_WINDOW_MINUTES):
     bundle.drop_rows("login_history", len(bundle.login_events) - login["eventCount"])
 
     # Only the manifest says when the export was made. The last login or artifact can be weeks
-    # older than the last usage day, so neither may stand in for it.
-    ref_utc = max((m["created_at"] for m in bundle.manifests if m["created_at"]), default=None)
+    # older than the last usage day, so neither may stand in for it. A manifest without a usable
+    # time could be the newest one, so then there is no reference either.
+    created = [m["created_at"] for m in bundle.manifests]
+    ref_utc = max(created) if created and None not in created else None
     manifest_total_files = next(
         (m["total_files"] for m in reversed(bundle.manifests) if m["total_files"] is not None), None)
     manifest_has_links = any(m["has_links"] for m in bundle.manifests)
@@ -881,8 +946,8 @@ def audit_export_paths(paths, burst_window_minutes=BURST_WINDOW_MINUTES):
     elif time_spent["referenceStatus"] == "missing":
         tz_status = "unknown"
         tz_detail = (
-            "没有可用的导出时间（manifest.json 的 created_at，需带时区），无法判断本地日期是否超前于 UTC。"
-            "请把同一次导出的 manifest.json 一并放进来再运行。"
+            "没有可用的导出时间（manifest.json 的 created_at，需带时区；有多份时每份都要有），"
+            "无法判断本地日期是否超前于 UTC。请只放同一次导出的文件，并把它的 manifest.json 一并放进来再运行。"
         )
     elif time_spent["referenceStatus"] == "invalid":
         tz_status = "unknown"
@@ -929,7 +994,7 @@ def audit_export_paths(paths, burst_window_minutes=BURST_WINDOW_MINUTES):
     else:
         burst_flag = (
             burst is not None
-            and burst["eventCount"] >= 3
+            and burst["eventCount"] >= BURST_MIN_LOGINS
             and (burst["distinctClientCount"] >= 2 or burst["distinctIpCount"] >= 2)
         )
         lifetime_os_flag = (
@@ -950,6 +1015,12 @@ def audit_export_paths(paths, burst_window_minutes=BURST_WINDOW_MINUTES):
         elif login_missing:
             sw_status = "unknown"
             sw_detail = f"已读到的 {login['eventCount']} 次登录未触发切换阈值，但登录历史有内容未检查，不能下结论。"
+        elif login["burstIncomparableEventCount"]:
+            sw_status = "unknown"
+            sw_detail = (
+                f"{burst_window_minutes} 分钟内有 {BURST_MIN_LOGINS} 次以上登录，其中 "
+                f"{login['burstIncomparableEventCount']} 次缺少可用的 IP、系统或浏览器，无法比较是否切换，不能下结论。"
+            )
         else:
             sw_status = "no_signal"
             sw_detail = (
@@ -1070,7 +1141,7 @@ def audit_export_paths(paths, burst_window_minutes=BURST_WINDOW_MINUTES):
             ),
         },
         "accountBaseline": {
-            "userRecords": len(bundle.phone_states),
+            "userRecords": bundle.phone_states.total(),
             "phoneVerified": phone_verified,
             "conversationsCount": bundle.conversations_count,
             "artifactsCount": bundle.artifacts_count,

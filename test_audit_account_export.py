@@ -260,9 +260,7 @@ def _clean_members(**changes):
     return members
 
 
-class ExportAuditRobustnessTests(unittest.TestCase):
-    """v0.8.4 fixes. Every test here fails on the v0.8.3 script."""
-
+class _ExportCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -292,6 +290,10 @@ class ExportAuditRobustnessTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertRegex(err, r"\AError: [^\n]+\n\Z")
         return err
+
+
+class ExportAuditRobustnessTests(_ExportCase):
+    """v0.8.4 fixes. Every test here fails on the v0.8.3 script."""
 
     # 1. Reference time
 
@@ -622,6 +624,139 @@ class ExportAuditRobustnessTests(unittest.TestCase):
         self.assertIsNone(report["manifestNotice"]["totalFilesDeclared"])
         self.assertNotIn("no_signal", status.values())
         json.loads(json.dumps(report, allow_nan=False))
+
+
+class ExportAuditReviewTests(_ExportCase):
+    """Follow-up fixes to the first v0.8.4 commit."""
+
+    COPY_SUFFIXES = (" (1)", "(2)", "-1", "-000", "_2", " 2", " copy", " copy 2", " - Copy (3)", " - 副本")
+
+    # Skipped or readable copies are matched by name
+
+    def test_skipped_copy_with_a_suffixed_name_makes_its_checks_unknown(self):
+        login_checks = {"timezone_date_split", "rapid_multi_client_switch", "mobile_native_exposure",
+                        "account_baseline_profile"}
+        self._zip(_clean_members())
+        for suffix in self.COPY_SUFFIXES:
+            for blob, reason in ((b"", "空文件"), (b'{"login_events": [', "无法读取或格式损坏"),
+                                 (b'{"login_events": []}' + b" " * 3000, "超过大小上限")):
+                for loose in (True, False):
+                    with self.subTest(suffix=suffix, reason=reason, loose=loose):
+                        name = f"login_history{suffix}.json"
+                        extra = self.folder / (name if loose else "light_metadata-001.zip")
+                        extra.write_bytes(blob) if loose else _write_zip(extra, {name: blob})
+                        with patch.object(audit, "MAX_MEMBER_BYTES", 2000):
+                            report = audit.audit_export_paths([self.folder])
+                        extra.unlink()
+                        self.assertEqual(self._not_checked(report), {("登录历史", reason): 1})
+                        status = {check["id"]: check["status"] for check in report["checks"]}
+                        self.assertEqual({status[check] for check in login_checks}, {"unknown"})
+
+    def test_other_known_names_accept_a_copy_suffix(self):
+        for name in ("time_spent", "users", "conversations", "artifacts"):
+            with self.subTest(name):
+                report, _ = self._audit({**_clean_members(), f"{name} (1).json": b"{broken"})
+                self.assertEqual(report["notChecked"][0]["affects"], [report["notChecked"][0]["category"]])
+        report, _ = self._audit({**_clean_members(), "users-of-alice.json": b"{broken"})
+        self.assertEqual(self._not_checked(report), {("其他 JSON 文件", "无法读取或格式损坏"): 1})
+
+    def test_readable_copy_with_a_suffixed_name_is_used(self):
+        report, status = self._audit(_clean_members(), [])
+        self.assertEqual(status["account_baseline_profile"], "no_signal")
+        members = _clean_members(users=None)
+        members["users (1).json"] = [{"verified_phone_number": None}]
+        report, status = self._audit(members)
+        self.assertIs(report["accountBaseline"]["phoneVerified"], False)
+        self.assertEqual(status["account_baseline_profile"], "signal")
+        # The structure decides when the name says something else.
+        members = _clean_members(login_history=None)
+        members["users (1).json"] = {"login_events": [_event(os_family="iOS")]}
+        report, status = self._audit(members)
+        self.assertEqual(report["notChecked"], [])
+        self.assertEqual(status["mobile_native_exposure"], "signal")
+
+    # Memory
+
+    def test_unused_or_long_values_are_not_retained(self):
+        extra = {"x": [[], []], "full_name": "alice"}
+        event = {**_event(method="m" * 5000), **extra}
+        event["user_agent"] = {**event["user_agent"], **extra, "os_family": [[]] * 9}
+        event["location_info"] = {**event["location_info"], **extra}
+        rows = [{"date": "2026-12-01", "seconds": 10 ** 400, "unfocused_seconds": [[]], **extra}]
+        bundle = audit._load_export_bundle([self._zip(_clean_members(
+            login_history={"login_events": [event]}, time_spent={"reflections": rows},
+            users=[{"verified_phone_number": None}] * 3000,
+        ))])
+        self.assertEqual((len(bundle.login_events), len(bundle.time_spent)), (1, 1))
+        for row in (*bundle.login_events, *bundle.time_spent):
+            self.assertIsInstance(row, tuple)
+            for value in row:
+                self.assertNotIsInstance(value, (list, dict))
+                self.assertLess(len(repr(value)), 200)
+        self.assertLess(len(bundle.phone_states), 4)
+        report, _ = self._audit(_clean_members(users=[{"verified_phone_number": None}] * 3000))
+        self.assertEqual(report["accountBaseline"]["userRecords"], 3000)
+
+    # Reference time
+
+    def test_one_manifest_without_a_time_makes_the_reference_unknown(self):
+        usage = {"reflections": [{"date": "2026-06-01", "seconds": 60}]}
+        members = _clean_members(manifest={"total_files": 1}, time_spent=usage)
+        members["old/manifest.json"] = {"created_at": "2026-05-31T23:00:00Z"}
+        report, status = self._audit(members)
+        self.assertEqual(status["timezone_date_split"], "unknown")
+        self.assertFalse(report["timeSpentSummary"]["conflictsWithLoginCountries"])
+        self.assertIn("同一次导出", audit.format_text_report(report))
+
+    # Switching
+
+    def test_burst_without_usable_ip_or_client_is_unknown(self):
+        def run(events):
+            report, status = self._audit(_clean_members(login_history={"login_events": events}))
+            detail = next(c["detail"] for c in report["checks"] if c["id"] == "rapid_multi_client_switch")
+            return status["rapid_multi_client_switch"], detail
+
+        times = [f"2026-12-01T16:0{minute}:00+00:00" for minute in range(4)]
+        for ip in (None, 7, ""):
+            with self.subTest(ip=ip):
+                status, detail = run([_event(ts, ip=ip) for ts in times])
+                self.assertEqual(status, "unknown")
+                self.assertIn("4 次", detail)
+        self.assertEqual(run([_event(ts, os_family=None, browser=None) for ts in times])[0], "unknown")
+        self.assertEqual(run([_event(ts, ip=None if ts == times[0] else "198.51.100.5") for ts in times])[0], "unknown")
+        self.assertEqual(run([_event(ts) for ts in times])[0], "no_signal")
+        self.assertEqual(run([_event(ts, ip=f"198.51.100.{n}") for n, ts in enumerate(times)])[0], "signal")
+        self.assertEqual(run([_event(ts, ip=None) for ts in times[:2]])[0], "no_signal")
+        # The incomplete window need not be the busiest one.
+        busy = [_event(f"2026-11-01T10:0{minute}:00+00:00") for minute in range(6)]
+        self.assertEqual(run(busy + [_event(ts, ip=None) for ts in times])[0], "unknown")
+
+    def test_archive_and_its_extracted_copy_count_once(self):
+        members = _clean_members(login_history={"login_events": [
+            _event("2026-12-01T15:40:00+00:00"), _event(ip="203.0.113.9"),
+        ]})
+        self._zip(members, "light_metadata.zip")
+        for name, value in members.items():
+            (self.folder / name).write_text(json.dumps(value), encoding="utf-8")
+        report = audit.audit_export_paths([self.folder])
+        status = {check["id"]: check["status"] for check in report["checks"]}
+        self.assertEqual(report["loginSummary"]["eventCount"], 2)
+        self.assertEqual(report["timeSpentSummary"]["totalSeconds"], 1000)
+        self.assertEqual(status["rapid_multi_client_switch"], "no_signal")
+        # A full row limit is not exceeded by a copy.
+        with patch.object(audit, "MAX_LOGIN_EVENTS", 2):
+            self.assertEqual(audit.audit_export_paths([self.folder])["notChecked"], [])
+        # Repeated rows inside one file are kept.
+        report, _ = self._audit(_clean_members(login_history={"login_events": [_event()] * 3}))
+        self.assertEqual(report["loginSummary"]["eventCount"], 3)
+
+    def test_windows_phone_is_not_desktop_windows(self):
+        for name in ("Windows Phone", "windows  mobile", "Windows Phone 8.1"):
+            with self.subTest(name):
+                events = [_event("2026-11-01T15:00:00+00:00"), _event(os_family=name, browser="IE Mobile")]
+                report, status = self._audit(_clean_members(login_history={"login_events": events}))
+                self.assertEqual(status["mobile_native_exposure"], "unknown")
+                self.assertEqual(report["loginSummary"]["osFamilies"], ["Windows", "其他"])
 
 
 if __name__ == "__main__":
