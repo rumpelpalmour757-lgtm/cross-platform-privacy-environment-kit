@@ -432,7 +432,7 @@ class ExportAuditRobustnessTests(_ExportCase):
         self.assertEqual(self._not_checked(report), {
             ("账号资料", "链接、特殊文件或不安全路径"): 1,
             ("登录历史", "链接、特殊文件或不安全路径"): 1,
-            ("其他 JSON 文件", "链接、特殊文件或不安全路径"): 1,
+            ("使用时长", "链接、特殊文件或不安全路径"): 1,
         })
         self.assertEqual(report["accountBaseline"]["userRecords"], 1)
         try:
@@ -657,8 +657,10 @@ class ExportAuditReviewTests(_ExportCase):
             with self.subTest(name):
                 report, _ = self._audit({**_clean_members(), f"{name} (1).json": b"{broken"})
                 self.assertEqual(report["notChecked"][0]["affects"], [report["notChecked"][0]["category"]])
-        report, _ = self._audit({**_clean_members(), "users-of-alice.json": b"{broken"})
-        self.assertEqual(self._not_checked(report), {("其他 JSON 文件", "无法读取或格式损坏"): 1})
+        # A skipped file whose name mentions a kind may be part of it, so that kind is affected.
+        report, status = self._audit({**_clean_members(), "users-of-alice.json": b"{broken"})
+        self.assertEqual(self._not_checked(report), {("账号资料", "无法读取或格式损坏"): 1})
+        self.assertEqual(status["account_baseline_profile"], "unknown")
 
     def test_readable_copy_with_a_suffixed_name_is_used(self):
         report, status = self._audit(_clean_members(), [])
@@ -757,6 +759,128 @@ class ExportAuditReviewTests(_ExportCase):
                 report, status = self._audit(_clean_members(login_history={"login_events": events}))
                 self.assertEqual(status["mobile_native_exposure"], "unknown")
                 self.assertEqual(report["loginSummary"]["osFamilies"], ["Windows", "其他"])
+
+
+class ExportAuditSecondReviewTests(_ExportCase):
+    """Fixes after the second review of v0.8.4."""
+
+    TIMES = tuple(f"2026-12-01T16:0{minute}:00+00:00" for minute in range(4))
+
+    def _switch(self, events):
+        report, status = self._audit(_clean_members(login_history={"login_events": events}))
+        detail = next(c["detail"] for c in report["checks"] if c["id"] == "rapid_multi_client_switch")
+        return status["rapid_multi_client_switch"], detail, report["loginSummary"]
+
+    # Switching
+
+    def test_unusable_client_values_cannot_be_compared(self):
+        for values in (["a" * 101, "b" * 101, "c" * 101], [["a"], ["b"], ["c"]], [1, 2, 3],
+                       [{"a": 1}, True, 1.5], ["N/A", "n/a", "None"], ["redacted"] * 3):
+            for field in ("browser", "os_family"):
+                with self.subTest(field=field, values=[repr(value)[:12] for value in values]):
+                    events = [_event(ts, **{field: value}) for ts, value in zip(self.TIMES, values)]
+                    status, detail, _ = self._switch(events)
+                    self.assertEqual(status, "unknown")
+                    self.assertIn("3 次缺少可用", detail)
+        # Short names that are not on the list can still be told apart.
+        events = [_event(ts, browser=f"Browser {ts}") for ts in self.TIMES]
+        self.assertEqual(self._switch(events)[0], "signal")
+
+    def test_switching_outside_the_busiest_window_is_found(self):
+        busy = [_event(f"2026-12-01T10:{minute:02}:00+00:00") for minute in range(0, 60, 10)]
+        ips = [_event(f"2026-12-05T10:0{n}:00+00:00", ip=f"198.51.{n}.7") for n in range(3)]
+        clients = [_event(f"2026-12-05T10:0{n}:00+00:00", browser=name)
+                   for n, name in enumerate(("Chrome", "Firefox", "Safari"))]
+        for burst in (ips, clients):
+            status, detail, login = self._switch(busy + burst)
+            self.assertEqual(status, "signal")
+            self.assertIn("记录到 3 次登录", detail)
+            self.assertEqual(login["peakBurst"]["startTimestampUtc"], "2026-12-05T10:00:00Z")
+        # Without a window that meets the threshold the busiest one is reported.
+        status, detail, _ = self._switch(busy + ips[:2])
+        self.assertEqual(status, "no_signal")
+        self.assertIn("峰值 6 次", detail)
+
+    def test_text_that_is_not_an_address_is_not_a_shared_ip(self):
+        for ip in ("redacted", "N/A", "unknown", "0.0.0.0", "::", "198.51.100.x", "alice-home"):
+            with self.subTest(ip):
+                status, _, login = self._switch([_event(ts, ip=ip) for ts in self.TIMES])
+                self.assertEqual(status, "unknown")
+                self.assertEqual((login["distinctIpCount"], login["distinctSubnetCount"]), (0, 0))
+                self.assertEqual({row["ipAlias"] for row in login["redactedTimeline"]}, {"unknown"})
+        # One address written in two ways is one address.
+        events = [_event(ts, ip=ip) for ts, ip in zip(self.TIMES, ("2001:DB8::1", "2001:db8:0::1", "2001:db8::1"))]
+        status, _, login = self._switch(events)
+        self.assertEqual((status, login["distinctIpCount"]), ("no_signal", 1))
+
+    def test_missing_client_field_is_not_a_second_client(self):
+        for missing in ({"browser": None}, {"os_family": None}, {"os_family": None, "browser": None},
+                        {"browser": ["x"]}, {"os_family": "Other"}):
+            with self.subTest(missing=missing):
+                events = [_event(self.TIMES[0]), _event(self.TIMES[1]), _event(self.TIMES[2], **missing)]
+                status, detail, login = self._switch(events)
+                self.assertEqual(status, "unknown")
+                self.assertIn("1 次缺少可用", detail)
+                self.assertEqual(login["peakBurst"]["distinctClientCount"], 1)
+
+    def test_known_differences_count_when_the_other_field_is_missing(self):
+        # Passes before the fix too: guards against losing real signals.
+        for field, values in (("os_family", ("Windows", "iOS", "iOS")), ("browser", ("Chrome", "Firefox", "Chrome"))):
+            other = "browser" if field == "os_family" else "os_family"
+            events = [_event(ts, **{field: value, other: None}) for ts, value in zip(self.TIMES, values)]
+            status, _, login = self._switch(events)
+            self.assertEqual((status, login["peakBurst"]["distinctClientCount"]), ("signal", 2))
+
+    # Files left out
+
+    def test_skipped_file_that_mentions_a_known_name_affects_that_kind(self):
+        for name in ("login_history_part2.json", "login_history-old.json", "login_history（1）.json",
+                     "login_history 拷贝.json", "batch-0000-login_history.json", "login_history.json.json",
+                     "Login-History.json", "loginHistory2.json"):
+            with self.subTest(name):
+                report, status = self._audit({**_clean_members(), name: b"{broken"})
+                self.assertEqual(self._not_checked(report), {("登录历史", "无法读取或格式损坏"): 1})
+                self.assertEqual(set(status.values()), {"unknown"})
+        report, status = self._audit({**_clean_members(), "users and conversations.json": b""})
+        self.assertEqual(report["notChecked"][0]["affects"], ["账号资料", "对话列表"])
+        report, status = self._audit({**_clean_members(), "my-manifest.json": b""})
+        self.assertEqual(status["timezone_date_split"], "unknown")
+
+    def test_readable_file_that_is_not_recognized_is_listed(self):
+        rows = [_event(), _event(os_family="iOS")]
+        report, status = self._audit({**_clean_members(), "other.json": rows, "empty.json": {}})
+        self.assertEqual(self._not_checked(report), {("其他 JSON 文件", "内容未识别"): 1})
+        self.assertEqual(status["mobile_native_exposure"], "no_signal")
+        report, status = self._audit({**_clean_members(), "login_history_part2.json": rows})
+        self.assertEqual(self._not_checked(report), {("登录历史", "内容未识别"): 1})
+        self.assertEqual(status["mobile_native_exposure"], "unknown")
+
+    def test_oddly_named_archive_members_are_not_passed_over(self):
+        members = _clean_members()
+        login = members.pop("login_history.json")
+        for name in ("login_history.json ", "login_history.json.", "login_history.json. ."):
+            with self.subTest(name):
+                report, _ = self._audit({**members, name: login})
+                self.assertEqual(report["loginSummary"]["eventCount"], 2)
+                self.assertEqual(report["notChecked"], [])
+        report, status = self._audit({**_clean_members(), "login_history.json/": login})
+        self.assertEqual(self._not_checked(report), {("登录历史", "无法读取或格式损坏"): 1})
+        self.assertEqual(status["rapid_multi_client_switch"], "unknown")
+        report, _ = self._audit({**_clean_members(), "folder.json/": b""})
+        self.assertEqual(report["notChecked"], [])
+
+    def test_directory_file_limit_keeps_recognized_names_first(self):
+        for number in range(256):
+            (self.folder / f"a{number}.json").write_text("{}", encoding="utf-8")
+        nested = self.folder / "z"
+        nested.mkdir()
+        for name, value in _clean_members().items():
+            (nested / name).write_text(json.dumps(value), encoding="utf-8")
+        report = audit.audit_export_paths([self.folder])
+        self.assertEqual(self._not_checked(report), {("其他 JSON 文件", "超过数量上限"): 6})
+        self.assertEqual(report["summary"]["counts"]["no_signal"], 4)
+        with patch.object(audit, "MAX_DIR_FILES", 0):
+            self.assertIn("count limit", self._assert_one_line_error(self.folder))
 
 
 if __name__ == "__main__":

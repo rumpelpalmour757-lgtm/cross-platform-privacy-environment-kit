@@ -98,6 +98,8 @@ MOBILE_BROWSER_LABELS = frozenset({"Claude", "Aibo", "Android"})
 OTHER_LABEL = "其他"
 UNKNOWN_LABEL = "unknown"
 UNKNOWN_VALUES = frozenset({"", "unknown", "other"})
+# Filler text that says nothing about the system or browser.
+PLACEHOLDER_VALUES = UNKNOWN_VALUES | {"n/a", "none", "null", "undefined", "redacted"}
 
 
 def _label_map(*labels, **aliases):
@@ -158,6 +160,7 @@ EMPTY = "空文件"
 UNREADABLE = "无法读取或格式损坏"
 WRONG_SHAPE = "结构与预期不符"
 BAD_ROWS = "含无效条目"
+UNRECOGNIZED = "内容未识别"
 UNSAFE = "链接、特殊文件或不安全路径"
 TOO_DEEP = "目录层级过深"
 NOT_EXPANDED = "不会再次解压"
@@ -187,8 +190,9 @@ class _NotChecked:
         self.kinds.update(kinds)
 
     def add_json(self, name, reason):
-        kind = _kind_from_name(name)
-        self.add(KIND_LABELS.get(kind, OTHER_JSON), reason, (kind,) if kind else ())
+        # Nothing was read that could settle it, so any mention of a known name counts.
+        kinds = _kinds_mentioned(name)
+        self.add(KIND_LABELS[kinds[0]] if kinds else OTHER_JSON, reason, kinds)
 
     def add_archive(self, name, reason, category=ARCHIVE):
         match = ARCHIVE_NAME.fullmatch(name.lower())
@@ -206,9 +210,16 @@ class _NotChecked:
 
 
 def _label(value, known):
-    """Return (printable label, key for counting distinct values)."""
-    text = " ".join(value.split()).lower() if isinstance(value, str) else ""
-    if value is None or (isinstance(value, str) and text in UNKNOWN_VALUES):
+    """Return (printable label, key for counting distinct values).
+
+    The key is UNKNOWN_LABEL when the value cannot be compared with another one.
+    """
+    if value is None:
+        return UNKNOWN_LABEL, UNKNOWN_LABEL
+    if not isinstance(value, str):
+        return OTHER_LABEL, UNKNOWN_LABEL
+    text = " ".join(value.split()).lower()
+    if text in PLACEHOLDER_VALUES:
         return UNKNOWN_LABEL, UNKNOWN_LABEL
     if text in known:
         return known[text], known[text]
@@ -285,13 +296,18 @@ def _parse_iso_date(value):
     return parsed if 2000 <= parsed.year <= 2100 else None
 
 
-def _subnet_key(raw_ip):
-    if not isinstance(raw_ip, str) or not raw_ip.strip():
+def _ip_address(raw_ip):
+    """The parsed address, or None for anything that does not name one, such as "redacted" or 0.0.0.0."""
+    if not isinstance(raw_ip, str):
         return None
     try:
         addr = ipaddress.ip_address(raw_ip.strip())
     except ValueError:
         return None
+    return None if addr.is_unspecified else addr
+
+
+def _subnet_key(addr):
     prefix = 24 if addr.version == 4 else 48
     return str(ipaddress.ip_network((addr.packed, prefix), strict=False))
 
@@ -389,6 +405,19 @@ def _kind_from_name(member_name: str):
     return match.group(1) if match else None
 
 
+def _kinds_mentioned(member_name: str):
+    """Known kinds whose name appears anywhere in the file name, whatever the separators or letter case."""
+    base = re.sub(r"[\W_]+", "", _posix_member(member_name).name.lower())
+    return tuple(kind for kind in ALL_KINDS if kind.replace("_", "") in base)
+
+
+def _read_order(name: str):
+    """Sort key: likely export data first, so that other files cannot use up a count limit."""
+    if name.lower().endswith(".zip") or _kind_from_name(name):
+        return 0
+    return 1 if _kinds_mentioned(name) else 2
+
+
 def _kind_from_payload(payload):
     """Structural detection for renamed JSON files."""
     if isinstance(payload, dict):
@@ -442,7 +471,7 @@ def _expand_inputs(raw_paths, not_checked):
                 raise ExportAuditError("Only .zip and .json files are supported.")
             _add(candidate)
         elif stat.S_ISDIR(info.st_mode):
-            found = 0
+            candidates = []
             for root, dirs, names in os.walk(candidate, onerror=_skip_directory, followlinks=False):
                 root_path = Path(root)
                 kept = []
@@ -461,22 +490,25 @@ def _expand_inputs(raw_paths, not_checked):
                     kept = []
                 dirs[:] = kept
                 for name in sorted(names):
-                    if not name.lower().endswith((".zip", ".json")):
-                        continue
-                    try:
-                        regular = stat.S_ISREG(checked_stat(root_path / name).st_mode)
-                    except SnapshotError:
-                        regular = False
-                    except OSError:
-                        not_checked.add_file(name, UNREADABLE)
-                        continue
-                    if not regular:
-                        not_checked.add_file(name, UNSAFE)
-                    elif found >= MAX_DIR_FILES:
-                        not_checked.add_file(name, TOO_MANY)
-                    else:
-                        found += 1
-                        _add(root_path / name)
+                    if name.lower().endswith((".zip", ".json")):
+                        candidates.append(root_path / name)
+            candidates.sort(key=lambda path: _read_order(path.name))
+            found = 0
+            for path in candidates:
+                try:
+                    regular = stat.S_ISREG(checked_stat(path).st_mode)
+                except SnapshotError:
+                    regular = False
+                except OSError:
+                    not_checked.add_file(path.name, UNREADABLE)
+                    continue
+                if not regular:
+                    not_checked.add_file(path.name, UNSAFE)
+                elif found >= MAX_DIR_FILES:
+                    not_checked.add_file(path.name, TOO_MANY)
+                else:
+                    found += 1
+                    _add(path)
         else:
             raise ExportAuditError("Only regular local files and directories are supported.")
 
@@ -600,6 +632,8 @@ class _Bundle:
                 # The name says nothing or something else: go by the structure.
                 found = _kind_from_payload(payload) or kind
             if found is None:
+                if payload:
+                    raise _Skipped(UNRECOGNIZED)
                 return
             try:
                 self.ingest(found, payload)
@@ -624,22 +658,27 @@ def _read_archive(path, bundle):
             warnings.simplefilter("error", UserWarning)
             source = _BoundedZipSource(stream, os.fstat(stream.fileno()).st_size)
             with zipfile.ZipFile(source, "r") as archive:
-                # Recognized names first, so the entry limit cannot be used up by other files.
-                infos = [
-                    info for info in archive.infolist()
-                    if not info.is_dir() and info.filename.lower().endswith((".json", ".zip"))
-                ]
-                infos.sort(key=lambda info: _kind_from_name(info.filename) is None)
-                for index, info in enumerate(infos):
-                    _read_member(archive, info, bundle, over_limit=index >= MAX_ZIP_ENTRIES)
+                members = []
+                for info in archive.infolist():
+                    # Some systems drop trailing spaces and dots, so they do not hide a data file.
+                    name = _posix_member(info.filename.rstrip(" .")).as_posix()
+                    if not name.lower().endswith((".json", ".zip")):
+                        continue
+                    if not info.is_dir():
+                        members.append((name, info))
+                    elif info.file_size or info.compress_size > 2:
+                        # zipfile calls this a directory, yet it holds data (nothing compresses to 2 bytes).
+                        skipped.add_file(_posix_member(name).name, UNREADABLE)
+                members.sort(key=lambda member: _read_order(member[0]))
+                for index, (name, info) in enumerate(members):
+                    _read_member(archive, name, info, bundle, over_limit=index >= MAX_ZIP_ENTRIES)
     except _Skipped as exc:
         skipped.add_archive(path.name, exc.reason)
     except ZIP_ERRORS:
         skipped.add_archive(path.name, UNREADABLE)
 
 
-def _read_member(archive, info, bundle, over_limit):
-    name = info.filename
+def _read_member(archive, name, info, bundle, over_limit):
     posix = _posix_member(name)
     if over_limit:
         bundle.not_checked.add_file(posix.name, TOO_MANY)
@@ -679,10 +718,14 @@ def _load_export_bundle(raw_paths):
         if bundle.not_checked.counts:
             raise ExportAuditError(
                 "No usable Claude export data was found. "
-                "Every candidate file was too large, empty, unsafe, damaged or not recognized."
+                "Every candidate file was too large, over the count limit, empty, unsafe, damaged or not recognized."
             )
         raise ExportAuditError("No recognized Claude export JSON structures were found.")
     return bundle
+
+
+def _is_switching(logins, clients, ips):
+    return logins >= BURST_MIN_LOGINS and (clients >= 2 or ips >= 2)
 
 
 def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES):
@@ -698,21 +741,11 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
     parsed = []
 
     for ts, (raw_ip, raw_method, raw_os, raw_browser, raw_country) in dated:
-        raw_ip = raw_ip.strip() if isinstance(raw_ip, str) else ""
-        if raw_ip:
-            if raw_ip not in ip_aliases:
-                ip_aliases[raw_ip] = f"IP#{len(ip_aliases) + 1}"
-            ip_alias = ip_aliases[raw_ip]
-        else:
-            ip_alias = "unknown"
-
-        sub = _subnet_key(raw_ip)
-        if sub:
-            if sub not in subnet_aliases:
-                subnet_aliases[sub] = f"SUBNET#{len(subnet_aliases) + 1}"
-            sub_alias = subnet_aliases[sub]
-        else:
-            sub_alias = "unknown"
+        ip_alias = sub_alias = "unknown"
+        addr = _ip_address(raw_ip)
+        if addr is not None:
+            ip_alias = ip_aliases.setdefault(addr, f"IP#{len(ip_aliases) + 1}")
+            sub_alias = subnet_aliases.setdefault(_subnet_key(addr), f"SUBNET#{len(subnet_aliases) + 1}")
 
         browser, browser_key = _label(raw_browser, BROWSER_LABELS)
         os_family, os_key = _os_label(raw_os)
@@ -734,7 +767,7 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
             "browserFamily": browser,
             "osFamily": os_family,
             "osKey": os_key,
-            "clientKey": (os_key, browser_key),
+            "browserKey": browser_key,
             "method": method,
             "country": _country_label(raw_country),
             "isMobileNative": mobile,
@@ -763,7 +796,8 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
             "redactedTimeline": [],
         }
 
-    # Find densest burst window (most logins, breaking ties by distinct clients + IPs).
+    # Pick the window to report: one that meets the switching threshold if there is any, then the
+    # one with most logins, breaking ties by distinct clients + IPs.
     window = timedelta(minutes=burst_window_minutes)
     best = None
     incomparable = 0
@@ -774,10 +808,19 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
         distinct_ips = {ev["ipAlias"] for ev in slice_events if ev["ipAlias"] != "unknown"}
         distinct_subs = {ev["subnetAlias"] for ev in slice_events if ev["subnetAlias"] != "unknown"}
         distinct_os = {ev["osKey"] for ev in slice_events if ev["osKey"] != UNKNOWN_LABEL}
-        distinct_clients = {ev["clientKey"] for ev in slice_events}
+        # A missing system or browser is not a difference. Count only what is known to differ.
+        distinct_browsers = {ev["browserKey"] for ev in slice_events if ev["browserKey"] != UNKNOWN_LABEL}
+        known_clients = {
+            (ev["osKey"], ev["browserKey"]) for ev in slice_events
+            if UNKNOWN_LABEL not in (ev["osKey"], ev["browserKey"])
+        }
+        client_count = max(len(known_clients), len(distinct_os), len(distinct_browsers))
         magic_links = sum(1 for ev in slice_events if ev["method"] == "magic_link")
         duration_min = round((slice_events[-1]["ts"] - slice_events[0]["ts"]).total_seconds() / 60.0, 1)
-        score = (len(slice_events), len(distinct_clients), len(distinct_ips), len(distinct_os))
+        score = (
+            _is_switching(len(slice_events), client_count, len(distinct_ips)),
+            len(slice_events), client_count, len(distinct_ips), len(distinct_os),
+        )
         if best is None or score > best[0]:
             best = (score, {
                 "eventCount": len(slice_events),
@@ -787,7 +830,7 @@ def _analyze_login_events(raw_events, burst_window_minutes=BURST_WINDOW_MINUTES)
                 "distinctIpCount": len(distinct_ips),
                 "distinctSubnetCount": len(distinct_subs),
                 "distinctOsCount": len(distinct_os),
-                "distinctClientCount": len(distinct_clients),
+                "distinctClientCount": client_count,
                 "magicLinkCount": magic_links,
                 "osFamilies": sorted({ev["osFamily"] for ev in slice_events if ev["osFamily"] != UNKNOWN_LABEL}),
                 "clientPairs": sorted({f"{ev['osFamily']}/{ev['browserFamily']}" for ev in slice_events}),
@@ -992,11 +1035,8 @@ def audit_export_paths(paths, burst_window_minutes=BURST_WINDOW_MINUTES):
         sw_status = "unknown"
         sw_detail = "没有可用的 login_history.json 记录，无法核查登录频率与端侧切换。"
     else:
-        burst_flag = (
-            burst is not None
-            and burst["eventCount"] >= BURST_MIN_LOGINS
-            and (burst["distinctClientCount"] >= 2 or burst["distinctIpCount"] >= 2)
-        )
+        burst_flag = burst is not None and _is_switching(
+            burst["eventCount"], burst["distinctClientCount"], burst["distinctIpCount"])
         lifetime_os_flag = (
             not login_missing
             and login["distinctOsCount"] >= 3
@@ -1174,7 +1214,7 @@ def format_text_report(report: dict) -> str:
     if report["notChecked"]:
         lines.append("未检查的内容（相关检查不会判为“未见信号”）：")
         for item in report["notChecked"]:
-            affects = f"（可能影响：{'、'.join(item['affects'])}）" if item["affects"] else "（名称未识别，不计入任何检查）"
+            affects = f"（可能影响：{'、'.join(item['affects'])}）" if item["affects"] else "（未识别，不计入任何检查）"
             lines.append(f"  - {item['category']}：{item['reason']}，{item['count']} 项{affects}")
     if report["manifestNotice"]["warning"]:
         lines.append(f"安全提醒：{report['manifestNotice']['warning']}")
