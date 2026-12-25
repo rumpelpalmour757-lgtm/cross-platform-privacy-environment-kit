@@ -15,8 +15,8 @@ RULE_FILE = MOBILE / "android-v2rayng-claude-routing.json"
 PRETTY_FILE = MOBILE / "android-v2rayng-claude-routing.pretty.json"
 QR_FILE = MOBILE / "android-v2rayng-claude-routing-qr.png"
 # Changing the rule set means regenerating the QR code and updating both digests.
-RULE_FILE_SHA256 = "be61afeabf0c952bd8b1b485fb782207c98cd09bd1d0ac6f999e128fcb9e7c57"
-QR_FILE_SHA256 = "b78bf71a3f2aa9f36946abdc18c4247dd44e5c60745983c2b1e72635e5c619d7"
+RULE_FILE_SHA256 = "0766c4594a36b89d1f880a28385ece05bb9e09aef5c30091a960449c8d028930"
+QR_FILE_SHA256 = "ddeb3854c6a31dcc0297dcfa8ddb0c9324e49e0908793902da1169c3cb87cac1"
 # Byte-mode capacity of the largest single QR code (version 40, level L).
 QR_BYTE_CAPACITY = 2953
 

@@ -384,6 +384,7 @@ class PublicReleaseTests(unittest.TestCase):
             "docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md",
             "docs/images/logo.svg",
             "docs/images/architecture-cover.svg",
+            "docs/images/desktop-preview.svg",
             "docs/images/hajimi-mascot.svg",
         ]
         for rel in required:
@@ -412,6 +413,13 @@ const routing = {};
 for (const c of cases) {
   routing[c.name] = app.buildRoutingRules(c.opts);
 }
+const clientExports = {};
+for (const fmt of ["v2rayn", "v2rayng", "clash", "singbox"]) {
+  clientExports[fmt] = {};
+  for (const c of cases) {
+    clientExports[fmt][c.name] = app.exportClientRules(fmt, c.opts).content;
+  }
+}
 const ks = app.computeKillSwitchPlan({
   interfaces: ["WLAN"],
   upstreamIp: "1.1.1.1",
@@ -420,7 +428,7 @@ const ks = app.computeKillSwitchPlan({
   dhcpRaw: "192.168.1.1",
   usesDhcp: true
 });
-console.log(JSON.stringify({ routing, domains: app.auditBundledDomains(),
+console.log(JSON.stringify({ routing, clientExports, domains: app.auditBundledDomains(),
                              ksRanges: ks.ipv4BlockedRanges, ksDhcpWarn: ks.dhcpMissingWarning }));
 """
         proc = subprocess.run(
@@ -441,6 +449,19 @@ console.log(JSON.stringify({ routing, domains: app.auditBundledDomains(),
         }
         for key, expected in expected_cases.items():
             self.assertEqual(data["routing"][key], expected, f"UI routing mismatch for {key}")
+        case_flags = {
+            "base_split": (False, False, False),
+            "base_global": (False, True, False),
+            "eco_split": (False, False, True),
+            "eco_global": (False, True, True),
+            "ext_first": (True, False, True),
+        }
+        for fmt in build_routing.CLIENT_FORMATS:
+            for key, (ext_first, glob, eco) in case_flags.items():
+                py_text, _ext = build_routing.export_client_rules(
+                    fmt, external_first_xray=ext_first, global_proxy=glob, claude_ecosystem=eco,
+                )
+                self.assertEqual(data["clientExports"][fmt][key], py_text, f"UI {fmt} mismatch for {key}")
         py_plan = build_kill_switch.build_plan(["WLAN"], "1.1.1.1", 443, "TCP", dhcp_servers=("192.168.1.1",))
         py_ipv4_other = next(
             rule["RemoteAddresses"]

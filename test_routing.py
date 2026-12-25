@@ -10,8 +10,10 @@ from build_routing import (
     ANTHROPIC_IPV4_CIDRS,
     ANTHROPIC_IPV6_BLOCK,
     CLAUDE_ECOSYSTEM_DOMAINS,
+    CLIENT_FORMATS,
     audit_domains,
     build_rules,
+    export_client_rules,
     main,
     unique_json_object,
     validate_rules,
@@ -31,12 +33,13 @@ class DomainAuditTests(unittest.TestCase):
         self.assertEqual(report["snapshotDate"], "2026-12-13")
         self.assertEqual(report["source"], "bundled")
         self.assertIs(report["trafficVerified"], False)
-        self.assertEqual(report["counts"], {"exact": 4, "parent": 3, "keyword": 0, "unlisted": 17})
+        self.assertEqual(report["counts"], {"exact": 5, "parent": 4, "keyword": 0, "unlisted": 15})
         rows = {row["host"]: row for row in report["hosts"]}
         self.assertEqual(len(rows), 24)
         self.assertEqual(rows["segment.com"]["match"], "exact")
+        self.assertEqual(rows["goodstack.io"]["match"], "exact")
         self.assertEqual(rows["maps.claudeusercontent.com"]["match"], "parent")
-        self.assertEqual(rows["help.goodstack.org"]["match"], "unlisted")
+        self.assertEqual(rows["help.goodstack.org"]["match"], "parent")
         self.assertEqual(sum(row["group"] == "integrations" for row in rows.values()), 12)
         self.assertEqual(before, CLAUDE_ECOSYSTEM_DOMAINS)
 
@@ -138,6 +141,10 @@ class RoutingTests(unittest.TestCase):
             "domain:claude.site",
             "domain:cdnjs.cloudflare.com",
             "domain:cdn.jsdelivr.net",
+            "domain:claude.fedstart.com",
+            "domain:mcp.sentry.dev",
+            "domain:goodstack.io",
+            "domain:goodstack.org",
         ):
             self.assertIn(extra, split_rules[2]["domain"])
         self.assertEqual(split_rules[3]["ip"], ANTHROPIC_IPV4_CIDRS)
@@ -220,6 +227,47 @@ class RoutingTests(unittest.TestCase):
                     main(["generate", str(path), "--external-first-xray"])
                 self.assertEqual(raised.exception.code, 1)
                 self.assertEqual(path.read_bytes(), data)
+
+    def test_multi_client_export_formats_and_cli_no_overwrite(self):
+        self.assertEqual(CLIENT_FORMATS, ("v2rayn", "v2rayng", "clash", "singbox"))
+        v2n_text, v2n_ext = export_client_rules("v2rayn", claude_ecosystem=True)
+        self.assertEqual(v2n_ext, ".json")
+        self.assertEqual(v2n_text, (ROOT / "routing-claude-ecosystem.json").read_text(encoding="utf-8"))
+
+        v2ng_text, v2ng_ext = export_client_rules("v2rayng", claude_ecosystem=True)
+        self.assertEqual(v2ng_ext, ".json")
+        self.assertEqual(v2ng_text, (ROOT / "mobile" / "android-v2rayng-claude-routing.json").read_text(encoding="utf-8"))
+
+        clash_yaml, clash_ext = export_client_rules("clash", claude_ecosystem=True)
+        self.assertEqual(clash_ext, ".yaml")
+        self.assertIn("  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT", clash_yaml)
+        self.assertIn("  - DOMAIN-SUFFIX,withpersona.com,PROXY", clash_yaml)
+        self.assertIn("  - DOMAIN-KEYWORD,browser-intake,PROXY", clash_yaml)
+        self.assertIn("  - IP-CIDR,160.79.104.0/21,PROXY,no-resolve", clash_yaml)
+        self.assertIn("  - IP-CIDR6,2607:6bc0::/48,REJECT,no-resolve", clash_yaml)
+        self.assertIn("  - MATCH,PROXY", clash_yaml)
+        self.assertLess(clash_yaml.index("DOMAIN-SUFFIX,claude.ai"), clash_yaml.index("IP-CIDR6,2607:6bc0::/48"))
+
+        sb_text, sb_ext = export_client_rules("singbox", claude_ecosystem=True)
+        self.assertEqual(sb_ext, ".json")
+        sb_obj = json.loads(sb_text)
+        self.assertEqual(sb_obj["route"]["final"], "proxy")
+        self.assertEqual(sb_obj["route"]["rules"][0], {"network": "udp", "port": [443], "action": "reject"})
+        self.assertIn("withpersona.com", sb_obj["route"]["rules"][1]["domain_suffix"])
+        self.assertEqual(sb_obj["route"]["rules"][1]["domain_keyword"], ["browser-intake"])
+        self.assertEqual(sb_obj["route"]["rules"][-1], {"rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"})
+
+        sb_global, _ = export_client_rules("singbox", global_proxy=True, claude_ecosystem=True)
+        self.assertNotIn("geosite-cn", sb_global)
+
+        with tempfile.TemporaryDirectory() as directory:
+            out_path = Path(directory) / "clash.yaml"
+            with contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
+                self.assertEqual(main(["export-client", "--format", "clash", "--output", str(out_path)]), 0)
+                self.assertEqual(out_path.read_text(encoding="utf-8"), clash_yaml)
+                with self.assertRaises(SystemExit) as raised:
+                    main(["export-client", "--format", "clash", "--output", str(out_path)])
+                self.assertEqual(raised.exception.code, 1)
 
 
 if __name__ == "__main__":

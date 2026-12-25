@@ -32,6 +32,7 @@
 | 模型改进隐私选项 | 按实际偏好从账户隐私界面查看或调整 | Anthropic 说明关闭模型训练选项后，新的聊天和编码会话不会用于后续训练。[模型改进选项](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings) |
 | 登录状态和错误 | 用已安装的官方客户端查看状态。CLI 可运行 `claude auth status --text`，对外汇报只记录是否登录和错误类别 | 不转发邮箱、令牌、验证码或完整配置。[CLI 参考](https://code.claude.com/docs/en/cli-reference) |
 | 官方账号导出包复盘 | 把同一次导出的 `manifest.json` 和各个 zip 放在一个目录，运行 `py -3 audit_account_export.py <导出目录>`。单独给 zip 时，把 `manifest.json` 也写在命令后面。缺少它，或其中的导出时间没有带时区时，时区一项显示「待核实」。不要混放不同次的导出。太大、空的或损坏的文件会跳过，并列在「未检查的内容」里 | 离线运行。省略邮箱、UUID、真实 IP、下载令牌和对话正文，未收录的系统、浏览器、登录方式等写成「其他」。报告仍有精确登录时间和国家代码，分享前先看一遍。`manifest.json` 可能含下载链接，不要外发。结果不含服务端风控依据 |
+| 跨三层初级风险评估 | 运行 `py -3 risk_model.py --env-json <体检JSON> --routing-file <规则> --vaccess-log <日志> --export <导出目录>`（可加 `--append-jsonl <本地文件>` 沉淀脱敏样本） | 仅输出启发式可观测摩擦等级（`low`/`elevated`/`high`）与 4 项固定外部盲区，不是经过校准的封号概率模型 |
 | 官方申诉或退款 | 分别使用 Anthropic 申诉、Apple 或购买渠道的退款页面，说明真实情况 | 账号处置与付款渠道分别调查，需等待正式回复。[Claude 申诉](https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals) · [Apple 退款](https://support.apple.com/en-us/118223) |
 
 本地网络诊断只覆盖当时测试的连接和故障条件。服务资格请核对[官方支持地区](https://www.anthropic.com/legal/supported-regions)与使用条款。网络检查或网页自检评分无法预测账号处理结果。包里的脚本不要求你提供账号凭据。

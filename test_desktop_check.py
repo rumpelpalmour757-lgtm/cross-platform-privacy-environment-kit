@@ -235,6 +235,32 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.rows.set("live_monitor", "evidence"), "实测超时")
         self.assertNotIn(SECRET, repr(window.result))
 
+        # Test KPI cards, filter pills, static row guidance, and routing export dialog.
+        self.assertEqual(int(window.kpi_values["pass"].cget("text"))
+                         + int(window.kpi_values["gap"].cget("text"))
+                         + int(window.kpi_values["unknown"].cget("text")), 16)
+        window.set_filter("pass")
+        self.assertLess(len(window.rows.get_children()), 16)
+        window.set_filter("all")
+        self.assertEqual(len(window.rows.get_children()), 16)
+        window.rows.selection_set("exit_ip_reputation")
+        window.on_row_select()
+        self.assertIn("固定外部盲区", window.hint.cget("text"))
+        self.assertNotIn(SECRET, window.hint.cget("text"))
+
+        dlg = app.RoutingExportDialog(root)
+        dlg.client_var.set("clash")
+        dlg.refresh()
+        self.assertIn("DOMAIN-SUFFIX,claude.ai,PROXY", dlg.current_content)
+        out_yaml = self.folder / "clash-out.yaml"
+        app.save_exported_routing(out_yaml, dlg.current_content, ".yaml")
+        self.assertEqual(out_yaml.read_text(encoding="utf-8"), dlg.current_content)
+        with self.assertRaises(FileExistsError):
+            app.save_exported_routing(out_yaml, dlg.current_content, ".yaml")
+        with self.assertRaises(ValueError):
+            app.save_exported_routing(self.folder / "wrong.json", dlg.current_content, ".yaml")
+        dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

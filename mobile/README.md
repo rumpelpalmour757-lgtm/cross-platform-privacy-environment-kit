@@ -19,14 +19,14 @@ v2rayNG 是使用 Android VPN 接口的客户端之一。优先沿用自己已�
 
 ### 随包 Claude 生态规则包（8 条精简可扫版）
 
-> 校验范围说明：这套规则在制作时曾用作者本机的 Xray 核心做过离线语法与地理数据检查，但包内**不带 Xray**。随包的 `validate_android_v2rayng.py` 只做静态结构检查，**不逐条比对** 8 条规则，也不强制要求兜底规则，改动过的文件也可能通过。它查的是：至少 8 条规则，每条都已启用，出站是 `proxy`、`direct`、`block` 之一；含 UDP/443 阻断、两个 Anthropic IPv6 前缀的阻断、包含全部 30 项生态条目的代理规则、`160.79.104.0/21` 的代理规则、同时含 `geoip:private` 和 `100.64.0.0/10` 的直连规则；IPv6 阻断、生态条目、IPv4 网段这三条排在第一条国内直连规则（`geosite:cn` 或 `geoip:cn`）之前；直连规则不能不带条件，也不能含 `0.0.0.0/0`、`::/0` 或全端口；最后一条若是全端口规则必须走 `proxy`；不出现已知拼错的域名。字段类型不对、会让脚本出错的（比如 `domain` 写成数字、`outboundTag` 写成数组）报一行错；`domain`、`ip` 写成字符串而不是数组时不一定报错。通过校验不代表在你的手机上实际路由正确；导入后请按下方步骤重连并实测。
+> 校验范围说明：这套规则在制作时曾用作者本机的 Xray 核心做过离线语法与地理数据检查，但包内**不带 Xray**。随包的 `validate_android_v2rayng.py` 只做静态结构检查，**不逐条比对** 8 条规则，也不强制要求兜底规则，改动过的文件也可能通过。它查的是：至少 8 条规则，每条都已启用，出站是 `proxy`、`direct`、`block` 之一；含 UDP/443 阻断、两个 Anthropic IPv6 前缀的阻断、包含全部 34 项生态条目的代理规则、`160.79.104.0/21` 的代理规则、同时含 `geoip:private` 和 `100.64.0.0/10` 的直连规则；IPv6 阻断、生态条目、IPv4 网段这三条排在第一条国内直连规则（`geosite:cn` 或 `geoip:cn`）之前；直连规则不能不带条件，也不能含 `0.0.0.0/0`、`::/0` 或全端口；最后一条若是全端口规则必须走 `proxy`；不出现已知拼错的域名。字段类型不对、会让脚本出错的（比如 `domain` 写成数字、`outboundTag` 写成数组）报一行错；`domain`、`ip` 写成字符串而不是数组时不一定报错。通过校验不代表在你的手机上实际路由正确；导入后请按下方步骤重连并实测。
 
-本目录提供 `android-v2rayng-claude-routing.json`（剪贴板直导单行版，纯 ASCII 1,486 字节）、`android-v2rayng-claude-routing.pretty.json`（可读版）与扫码直导二维码 `android-v2rayng-claude-routing-qr.png`。8 条规则按顺序是：
+本目录提供 `android-v2rayng-claude-routing.json`（剪贴板直导单行版，纯 ASCII 1,584 字节）、`android-v2rayng-claude-routing.pretty.json`（可读版）与扫码直导二维码 `android-v2rayng-claude-routing-qr.png`。8 条规则按顺序是：
 
 | 顺序 | 备注 | 匹配 | 去向 |
 | --- | --- | --- | --- |
 | 1 | `Block QUIC` | `udp` 的 `443` 端口（QUIC），不分目的地 | 阻断 |
-| 2 | `Claude+Google` | 30 项核心与外围生态条目 + `geosite:google` | 代理 |
+| 2 | `Claude+Google` | 34 项核心与外围生态条目 + `geosite:google` | 代理 |
 | 3 | `Anthropic v4` | Anthropic 官方 IPv4 网段 `160.79.104.0/21` | 代理 |
 | 4 | `Anthropic v6` | Anthropic IPv6 前缀 `2607:6bc0::/48`、`2607:6bc0:11::/48` | 阻断 |
 | 5 | `LAN IP` | `geoip:private` 与 `100.64.0.0/10` | 直连 |
@@ -34,13 +34,13 @@ v2rayNG 是使用 Android VPN 接口的客户端之一。优先沿用自己已�
 | 7 | `CN IP` | `geoip:cn` | 直连 |
 | 8 | `Proxy Fallback` | `port: 0-65535` 全端口兜底 | 代理 |
 
-- 第 2 条包含与桌面版 `claude-doh-domains.txt` 相同的全部 30 项（29 条域名后缀加 1 条关键词 `browser-intake`），外加 `geosite:google` 置顶在 `geosite:cn` 之前，确保 `googletagmanager.com`、`doubleclick.net` 等 Google 资源不会误落入国内直连。
+- 第 2 条包含与桌面版 `claude-doh-domains.txt` 相同的全部 34 项（33 条域名后缀加 1 条关键词 `browser-intake`），外加 `geosite:google` 置顶在 `geosite:cn` 之前，确保 `googletagmanager.com`、`doubleclick.net` 等 Google 资源不会误落入国内直连。
 - 第 2 条（按域名代理）排在第 4 条（Anthropic IPv6 按 IP 阻断）之前：即使客户端域名策略不是 `AsIs`（例如选了 `IPOnDemand`），访问 `claude.ai` 等域名也会先命中第 2 条走代理，不会因预解析 AAAA 记录被第 4 条误杀；桌面端与移动端仍建议优先使用 `AsIs`。
 - 第 1 条对所有目的地生效：国内直连站点的 HTTP/3 也可能受影响，能否回退到 TCP 取决于应用；进了隧道的局域网 UDP/443（个别 NAS 的 HTTP/3、部分 VPN 的 DTLS 通道）同样会被丢弃。
 - 第 6、7 条直接复用手机地理数据文件的 `geosite:cn` 与 `geoip:cn`（常见国内公共 DNS 如 `223.5.5.5`、`119.29.29.29` 及 `alidns.com`、`doh.pub`、`dot.pub`、微信、B 站等已在常规 `cn` 分类中），省去 35 条硬编码 DNS IP 的字节开销；第 8 条显式将未命中的剩余流量兜底走 `proxy`。
 - 需要手机上的地理数据文件含这些分类：geosite 的 `google`、`private`、`cn`，geoip 的 `private`、`cn`。
 - 局域网直连的写法三端不同：Android 用 `geoip:private` 加 `100.64.0.0/10`，`geoip:private` 实际包含哪些网段取决于手机上的地理数据文件，没有核对；桌面模板列的是 9 个显式网段，不用宽泛的保留地址数据集，免得把虚拟 DNS 用的合成地址段算进直连；iOS 模板的 9 个网段里有 8 个和桌面相同，只差 IPv6 唯一本地地址：桌面写 `fd00::/8`，iOS 写 `fc00::/7`。
-- 二维码已从旧版 13 条（版本 39、173×173、2,776 字节、含 UTF-8 ECI 头）精简为**版本 28（129×129）、纠错级别 L、纯 ASCII 1,486 字节（无 ECI 头）**，模块面积增大约 80%，更适合 `v2rayNG` 的 720p 摄像头扫描；离线验证同时通过 ZXing 与 OpenCV 回读。若屏幕反光难以对焦，可将二维码图片发到手机相册，在 `v2rayNG` 扫码页右上角选「从相册导入」。新版 `v2rayNG`（2026 Compose 版本）还支持在「从 QRcode 导入规则集」里直接扫描本仓库 `android-v2rayng-claude-routing.json` 的 Raw HTTPS URL（旧版 1.9.x 仅支持离线 JSON 二维码）。
+- 二维码已从旧版 13 条（版本 39、173×173、2,776 字节、含 UTF-8 ECI 头）精简为**版本 29（133×133）、纠错级别 L、纯 ASCII 1,584 字节（无 ECI 头）**，模块面积显著增大，更适合 `v2rayNG` 的 720p 摄像头扫描；离线验证同时通过 ZXing 与 OpenCV 逐字节回读。若屏幕反光难以对焦，可将二维码图片发到手机相册，在 `v2rayNG` 扫码页右上角选「从相册导入」。新版 `v2rayNG`（2026 Compose 版本）还支持在「从 QRcode 导入规则集」里直接扫描本仓库 `android-v2rayng-claude-routing.json` 的 Raw HTTPS URL（旧版 1.9.x 仅支持离线 JSON 二维码）。
 
 > 导入前先备份现有规则：在 `v2rayNG` → 路由设置的右上角菜单里找导出规则集到剪贴板的选项（名称以所装版本为准），把导出的内容粘贴保存到本机文件。导入是替换原有规则还是追加，没有在真机上核对过，请按会被替换来准备。要恢复时，用同一菜单的「从剪贴板导入」导回保存的内容，再在主页面停止并重新启动一次服务。
 
@@ -78,7 +78,7 @@ VPN 状态只说明连接情况，无法替代系统权限和应用访问记录�
 
 ## iPhone 和 iPad
 
-`shadowrocket-local-proxy.conf` 是全代理模板。文件列出了本地直连例外、公网 IPv6 拒绝规则及末条 `FINAL,PROXY`，没有国内直连分流、30 项生态清单或单独的 UDP/443 阻断规则。`ipv6 = true` 与 `hijack-dns = *:53` 写在模板中，是否生效需在相应设备上核对。这里没有 iOS 实机流量记录。
+`shadowrocket-local-proxy.conf` 是全代理模板。文件列出了本地直连例外、公网 IPv6 拒绝规则及末条 `FINAL,PROXY`，没有国内直连分流、34 项生态清单或单独的 UDP/443 阻断规则。`ipv6 = true` 与 `hijack-dns = *:53` 写在模板中，是否生效需在相应设备上核对。这里没有 iOS 实机流量记录。
 
 1. 在 Shadowrocket 里记下当前配置文件、全局路由模式和所选节点，保留原配置作为回滚选项。
 2. 导入 `shadowrocket-local-proxy.conf`（建议通过本地 AirDrop 或「文件」App 本机存储导入，避免将含自定义节点的配置长期留在云盘）。在界面里选中并启用导入的配置，将「全局路由」设为「配置」，再选择自己有权使用的已验证节点，并在设置中配置受信任的加密 DNS（DoH/DoT）。[Shadowrocket App Store 页面](https://apps.apple.com/us/app/shadowrocket/id932747118)

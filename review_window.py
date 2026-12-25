@@ -4,6 +4,7 @@ from queue import Empty, SimpleQueue
 import sys
 from threading import Thread
 
+import audit_account_export
 import client_review
 import config_snapshot
 import routing_review
@@ -30,13 +31,21 @@ def account_steps(windows):
     return "\n".join(text)
 
 
+def _audit_export_text(paths):
+    return audit_account_export.format_text_report(audit_account_export.audit_export_paths(paths))
+
+
 def _run(out, task, *args):
     try:
         value = task(*args)
     except Exception:
         # Even library exception text can contain a selected file name or a raw value.
-        value = ("对比未完成。请选择本工具支持的两份本地规则 JSON 数组，每份不超过 16 MiB。"
-                 if task is routing_review.review_files else "检查未完成。请核实本机读取权限。")
+        if task is routing_review.review_files:
+            value = "对比未完成。请选择本工具支持的两份本地规则 JSON 数组，每份不超过 16 MiB。"
+        elif task is _audit_export_text:
+            value = "导出包自查未完成。请选择官方 Claude 账号导出的本地 .zip 或 .json 文件（拒绝符号链接）。"
+        else:
+            value = "检查未完成。请核实本机读取权限。"
     out.put(value)
 
 
@@ -61,6 +70,7 @@ class ReviewWindow:
             ("规则对比", self.compare),
             ("双账户验收", lambda: self.set_text(account_steps(sys.platform == "win32"))),
             ("断网急救", lambda: self.set_text(config_snapshot.first_aid_text())),
+            ("账号导出复盘", self.audit_export),
         ):
             btn = ttk.Button(bar, text=label, command=command)
             btn.pack(side="left", expand=True, fill="x", padx=2)
@@ -74,7 +84,8 @@ class ReviewWindow:
         self.set_text("先检查，再变更\n\n客户端检查  ·  查看运行中的程序和 DNS 冲突线索。\n"
                       "规则对比  ·  先选旧规则，再选新规则。只比较本地 JSON，不会导入。\n"
                       "双账户验收  ·  查看两个账户的终端命令。\n"
-                      "断网急救  ·  查看 v2rayN 快照的离线恢复步骤。\n\n"
+                      "断网急救  ·  查看 v2rayN 快照的离线恢复步骤。\n"
+                      "账号导出复盘  ·  离线脱敏核查 Claude 账号导出包（跨日时区冲突与短时多端切换）。\n\n"
                       "Windows 网页卡住时，在解压目录双击 Start-Recovery.cmd。只记录掉线请用 Start-Record.cmd。\n\n"
                       "按网卡阻断可能让主账户一起离线。需要保留主账户网络时，请勿叠加网卡断网规则。")
         self.out = SimpleQueue()
@@ -100,6 +111,18 @@ class ReviewWindow:
                 return
             files.append(path)
         self.start(routing_review.review_files, *files)
+
+    def audit_export(self):
+        from tkinter import filedialog
+        paths = filedialog.askopenfilenames(
+            parent=self.window,
+            title="选择 Claude 账号导出的 .zip 或 .json 文件（可多选，仅本地离线只读）",
+            filetypes=[("Export ZIP/JSON", "*.zip *.json"), ("ZIP", "*.zip"), ("JSON", "*.json")],
+        )
+        if not paths:
+            self.set_text("已取消，未读取任何导出包文件。")
+            return
+        self.start(_audit_export_text, list(paths))
 
     def start(self, task, *args):
         for button in self.actions:

@@ -28,3 +28,7 @@ domain:statsigapi.net
 domain:claude.site
 domain:cdnjs.cloudflare.com
 domain:cdn.jsdelivr.net
+domain:claude.fedstart.com
+domain:mcp.sentry.dev
+domain:goodstack.io
+domain:goodstack.org

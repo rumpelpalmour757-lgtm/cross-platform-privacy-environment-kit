@@ -121,6 +121,7 @@ function Get-EnabledOutboundRuleSummary {
     $allowBreakdown = [ordered]@{ BuiltInOrMicrosoft = 0; OtherThirdPartyOrCustom = 0 }
     $port53BlockCount = 0
     $msixClaudeAllowCount = 0
+    $msixClaudeAllCapabilitiesAllowCount = 0
     $programChecks = [pscustomobject]@{ ClaudeExe = 0; CoworkSvcExe = 0; Unavailable = 0 }
     try {
         Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -ErrorAction Stop |
@@ -136,8 +137,16 @@ function Get-EnabledOutboundRuleSummary {
                         } else {
                             $allowBreakdown.OtherThirdPartyOrCustom += 1
                         }
-                        if ($nameText -match '(?i)\b(?:Claude|Cowork)') {
+                        $isThirdPartyCageRule = ($nameText -match '(?i)\bClaude[-_ ]?Cage\b')
+                        $isClaudeOrCoworkRule = (-not $isThirdPartyCageRule) -and (
+                            $nameText -match '(?i)(?:^|[\s._\\/\-])(?:AnthropicPBC\.Claude(?:_|$|[\s.\-])|Claude(?:$|[\s._\-])|Cowork(?:$|[\s._\-]|VMService))'
+                        )
+                        if ($isClaudeOrCoworkRule) {
                             $msixClaudeAllowCount += 1
+                            if ([string]$rule.Name -match '(?i)(?:^|\.)Claude_.*-Out-Allow-AllCapabilities$' -or
+                                $nameText -match '(?i)\bAllCapabilities\b') {
+                                $msixClaudeAllCapabilitiesAllowCount += 1
+                            }
                         }
                         Add-AllowProgramCheck $rule $programChecks
                     }
@@ -162,11 +171,12 @@ function Get-EnabledOutboundRuleSummary {
         }
     }
     [pscustomobject]@{
-        Counts                  = [pscustomobject]$counts
-        AllowBreakdown          = [pscustomobject]$allowBreakdown
-        Port53OutboundBlockCount = $port53BlockCount
-        MsixClaudeAllowCount    = $msixClaudeAllowCount
-        ProgramChecks           = $programChecks
+        Counts                              = [pscustomobject]$counts
+        AllowBreakdown                      = [pscustomobject]$allowBreakdown
+        Port53OutboundBlockCount            = $port53BlockCount
+        MsixClaudeAllowCount                = $msixClaudeAllowCount
+        MsixClaudeAllCapabilitiesAllowCount = $msixClaudeAllCapabilitiesAllowCount
+        ProgramChecks                       = $programChecks
     }
 }
 
@@ -175,6 +185,9 @@ if ($null -ne $outboundRules) {
     if ($outboundRules.MsixClaudeAllowCount -gt 0 -or $outboundRules.ProgramChecks.ClaudeExe -gt 0 -or
         $outboundRules.ProgramChecks.CoworkSvcExe -gt 0) {
         $warnings.Add('Review enabled outbound Allow rules matching Claude/Cowork by name or executable. Check their conditions and any explicit Block rules locally.')
+    }
+    if ($outboundRules.MsixClaudeAllCapabilitiesAllowCount -gt 0) {
+        $warnings.Add('Detected enabled outbound Allow AllCapabilities rule(s) for Claude MSIX (broad AppContainer outbound allowance across programs/protocols). Review explicit Block rules and Kill Switch precedence locally.')
     }
     if ($outboundRules.ProgramChecks.Unavailable -gt 0) {
         $warnings.Add('Some outbound Allow application filters could not be read. Program counts are lower bounds.')
@@ -292,9 +305,10 @@ if ($null -ne $wlan4003 -and $wlan4003.Status -eq 'observed' -and $wlan4003.Last
     CurrentNetworkCategories        = $networkCategories
     EnabledOutboundRuleCounts       = if ($null -ne $outboundRules) { $outboundRules.Counts } else { $null }
     EnabledOutboundAllowBreakdown   = if ($null -ne $outboundRules) { $outboundRules.AllowBreakdown } else { $null }
-    LanDnsPort53OutboundBlockCount  = if ($null -ne $outboundRules) { $outboundRules.Port53OutboundBlockCount } else { $null }
-    MsixClaudeOutboundAllowCount    = if ($null -ne $outboundRules) { $outboundRules.MsixClaudeAllowCount } else { $null }
-    OutboundAllowProgramChecks      = if ($null -ne $outboundRules) { $outboundRules.ProgramChecks } else { $null }
+    LanDnsPort53OutboundBlockCount        = if ($null -ne $outboundRules) { $outboundRules.Port53OutboundBlockCount } else { $null }
+    MsixClaudeOutboundAllowCount          = if ($null -ne $outboundRules) { $outboundRules.MsixClaudeAllowCount } else { $null }
+    MsixClaudeAllCapabilitiesAllowCount   = if ($null -ne $outboundRules) { $outboundRules.MsixClaudeAllCapabilitiesAllowCount } else { $null }
+    OutboundAllowProgramChecks            = if ($null -ne $outboundRules) { $outboundRules.ProgramChecks } else { $null }
     ActiveTunnelAdapterCount        = $activeTunnelCount
     ManagedGuardRules               = $managedGuardRules
     NcsiActiveProbing               = $ncsiState
@@ -304,7 +318,7 @@ if ($null -ne $wlan4003 -and $wlan4003.Status -eq 'observed' -and $wlan4003.Last
         'Counts cover enabled outbound rules in ActiveStore across all profiles. Individual rules can have additional conditions.'
         'An unset or NotConfigured action is not a verified allow or block result.'
         'Allow breakdown classifies rules heuristically by name/group without exposing paths or rule names; review third-party allow rules locally.'
-        'MsixClaudeOutboundAllowCount uses names and groups only. OutboundAllowProgramChecks counts enabled outbound Allow rules with an exact Claude.exe or cowork-svc.exe filename, at most once per program per rule.'
+        'MsixClaudeOutboundAllowCount uses names and groups only while excluding third-party ClaudeCage rules. MsixClaudeAllCapabilitiesAllowCount counts broad AllCapabilities AppContainer outbound Allow rules matching Claude MSIX. OutboundAllowProgramChecks counts enabled outbound Allow rules with an exact Claude.exe or cowork-svc.exe filename, at most once per program per rule.'
         'Unavailable counts rules with incomplete application filters. Neither names nor executable matches establish MSIX origin or actual traffic.'
         'This inventory sends no traffic and cannot verify whether tunnel failure blocks subsequent connections.'
     )

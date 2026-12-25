@@ -58,6 +58,10 @@ CLAUDE_ECOSYSTEM_DOMAINS = [
     "domain:claude.site",
     "domain:cdnjs.cloudflare.com",
     "domain:cdn.jsdelivr.net",
+    "domain:claude.fedstart.com",
+    "domain:mcp.sentry.dev",
+    "domain:goodstack.io",
+    "domain:goodstack.org",
 ]
 
 # Anthropic official IPv4 allocation (AS399358).
@@ -195,6 +199,121 @@ def validate_rules(rules, external_first_xray=False, global_proxy=False, claude_
             raise ValueError(f"Rule {index} does not match its required destination, action, or order.")
 
 
+CLIENT_FORMATS = ("v2rayn", "v2rayng", "clash", "singbox")
+
+
+def _split_ecosystem_entries():
+    domains = [item.split(":", 1)[1] for item in CLAUDE_ECOSYSTEM_DOMAINS if item.startswith("domain:")]
+    keywords = [item.split(":", 1)[1] for item in CLAUDE_ECOSYSTEM_DOMAINS if item.startswith("keyword:")]
+    return domains, keywords
+
+
+def build_v2rayng_rules(external_first_xray=False, global_proxy=False, claude_ecosystem=True):
+    """Build compact Android v2rayNG rule array (matches bundled mobile/8-rule layout in split+eco mode)."""
+    if external_first_xray and global_proxy:
+        raise ValueError("Choose either --external-first-xray or --global-proxy, not both.")
+    rules = []
+    if claude_ecosystem:
+        # Domain proxy precedes Anthropic IPv6 IP block so IPOnDemand never blocks Claude domains.
+        rules.extend([
+            {"remarks": "Block QUIC", "network": "udp", "port": "443", "outboundTag": "block"},
+            {"remarks": "Claude+Google", "domain": list(CLAUDE_ECOSYSTEM_DOMAINS) + ["geosite:google"], "outboundTag": "proxy"},
+            {"remarks": "Anthropic v4", "ip": list(ANTHROPIC_IPV4_CIDRS), "outboundTag": "proxy"},
+            {"remarks": "Anthropic v6", "ip": list(ANTHROPIC_IPV6_BLOCK), "outboundTag": "block"},
+        ])
+    rules.append({"remarks": "LAN IP", "ip": ["geoip:private", "100.64.0.0/10"], "outboundTag": "direct"})
+    if global_proxy:
+        rules.append({"remarks": "LAN Domain", "domain": ["geosite:private"], "outboundTag": "direct"})
+    else:
+        if external_first_xray:
+            rules.extend([
+                {"remarks": "LAN Domain", "domain": ["geosite:private"], "outboundTag": "direct"},
+                {"remarks": "External Domain", "domain": ["geosite:geolocation-!cn"], "outboundTag": "proxy"},
+                {"remarks": "CN Domain", "domain": ["geosite:cn"], "outboundTag": "direct"},
+            ])
+        else:
+            rules.append({"remarks": "LAN+CN Domain", "domain": ["geosite:private", "geosite:cn"], "outboundTag": "direct"})
+        rules.append({"remarks": "CN IP", "ip": ["geoip:cn"], "outboundTag": "direct"})
+    rules.append({"remarks": "Proxy Fallback", "port": "0-65535", "outboundTag": "proxy"})
+    return [dict(rule, enabled=True) for rule in rules]
+
+
+def build_clash_yaml(external_first_xray=False, global_proxy=False, claude_ecosystem=True, proxy_group="PROXY"):
+    """Render a deterministic Clash / Mihomo YAML `rules:` block without external YAML deps."""
+    if external_first_xray and global_proxy:
+        raise ValueError("Choose either --external-first-xray or --global-proxy, not both.")
+    if not isinstance(proxy_group, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", proxy_group):
+        raise ValueError("proxy_group must be 1-40 ASCII characters from [A-Za-z0-9._-].")
+    domains, keywords = _split_ecosystem_entries()
+    mode = "global" if global_proxy else ("external-first" if external_first_xray else "split-cn")
+    lines = [
+        f"# Clash / Mihomo routing snippet (mode: {mode}, claude_ecosystem: {str(bool(claude_ecosystem)).lower()})",
+        f"# Replace {proxy_group} with your actual proxy group name if different.",
+        "rules:",
+    ]
+    if claude_ecosystem:
+        lines.append("  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
+        for dom in domains:
+            lines.append(f"  - DOMAIN-SUFFIX,{dom},{proxy_group}")
+        for kw in keywords:
+            lines.append(f"  - DOMAIN-KEYWORD,{kw},{proxy_group}")
+        for cidr in ANTHROPIC_IPV4_CIDRS:
+            lines.append(f"  - IP-CIDR,{cidr},{proxy_group},no-resolve")
+        for cidr6 in ANTHROPIC_IPV6_BLOCK:
+            lines.append(f"  - IP-CIDR6,{cidr6},REJECT,no-resolve")
+    lines.append("  - GEOSITE,private,DIRECT")
+    for cidr in LOCAL_NETWORKS:
+        rule_type = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
+        lines.append(f"  - {rule_type},{cidr},DIRECT,no-resolve")
+    if not global_proxy:
+        if external_first_xray:
+            lines.append(f"  - GEOSITE,geolocation-!cn,{proxy_group}")
+        lines.append("  - GEOSITE,cn,DIRECT")
+        lines.append("  - GEOIP,CN,DIRECT,no-resolve")
+    lines.append(f"  - MATCH,{proxy_group}")
+    return "\n".join(lines) + "\n"
+
+
+def build_singbox_route(external_first_xray=False, global_proxy=False, claude_ecosystem=True):
+    """Build a Sing-box 1.11+ route configuration object using modern rule actions & rule_set tags."""
+    if external_first_xray and global_proxy:
+        raise ValueError("Choose either --external-first-xray or --global-proxy, not both.")
+    domains, keywords = _split_ecosystem_entries()
+    rules = []
+    if claude_ecosystem:
+        rules.append({"network": "udp", "port": [443], "action": "reject"})
+        eco_rule = {"domain_suffix": domains}
+        if keywords:
+            eco_rule["domain_keyword"] = keywords
+        eco_rule["outbound"] = "proxy"
+        rules.append(eco_rule)
+        rules.append({"ip_cidr": list(ANTHROPIC_IPV4_CIDRS), "outbound": "proxy"})
+        rules.append({"ip_cidr": list(ANTHROPIC_IPV6_BLOCK), "action": "reject"})
+    rules.append({"ip_cidr": list(LOCAL_NETWORKS), "outbound": "direct"})
+    if not global_proxy:
+        if external_first_xray:
+            rules.append({"rule_set": ["geosite-geolocation-!cn"], "outbound": "proxy"})
+        rules.append({"rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"})
+    return {"route": {"rules": rules, "final": "proxy"}}
+
+
+def export_client_rules(client_format, *, external_first_xray=False, global_proxy=False, claude_ecosystem=True):
+    """Export unified routing rules for v2rayn, v2rayng, clash (Mihomo), or singbox."""
+    fmt = str(client_format or "").strip().lower()
+    if fmt == "v2rayn":
+        data = build_rules(external_first_xray, global_proxy, claude_ecosystem=claude_ecosystem)
+        return json.dumps(data, ensure_ascii=False, indent=2) + "\n", ".json"
+    if fmt == "v2rayng":
+        data = build_v2rayng_rules(external_first_xray, global_proxy, claude_ecosystem=claude_ecosystem)
+        return json.dumps(data, ensure_ascii=True, separators=(",", ":")), ".json"
+    if fmt == "clash":
+        return build_clash_yaml(external_first_xray, global_proxy, claude_ecosystem=claude_ecosystem), ".yaml"
+    if fmt == "singbox":
+        data = build_singbox_route(external_first_xray, global_proxy, claude_ecosystem=claude_ecosystem)
+        return json.dumps(data, ensure_ascii=False, indent=2) + "\n", ".json"
+    raise ValueError(f"Unsupported client format: {client_format}. Choose one of: {', '.join(CLIENT_FORMATS)}.")
+
+
 def unique_json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -222,6 +341,21 @@ def main(argv=None):
     )
     audit.add_argument("--domains-file", type=Path,
                        help="Local UTF-8 file with one domain: or keyword: per line (default: bundled list).")
+    export_cmd = actions.add_parser(
+        "export-client",
+        help="Export unified rules for v2rayN, v2rayNG, Clash/Mihomo, or Sing-box.",
+    )
+    export_cmd.add_argument("--format", dest="client_format", choices=CLIENT_FORMATS, required=True,
+                            help="Target proxy client format.")
+    export_cmd.add_argument("--output", type=Path,
+                            help="Optional new local file path to write (refuses overwrite). Prints to stdout if omitted.")
+    export_mode = export_cmd.add_mutually_exclusive_group()
+    export_mode.add_argument("--external-first-xray", action="store_true",
+                             help="Prefer geolocation-!cn proxy before domestic direct rules.")
+    export_mode.add_argument("--global-proxy", action="store_true",
+                             help="Local-only direct exceptions; route all public traffic via proxy.")
+    export_cmd.add_argument("--no-claude-ecosystem", action="store_true",
+                            help=f"Omit the {domain_count}-item Claude ecosystem prefix and generate generic rules only.")
     for action in (generate, validate):
         mode_group = action.add_mutually_exclusive_group()
         mode_group.add_argument(
@@ -247,6 +381,28 @@ def main(argv=None):
         elif args.action == "audit-domains":
             entries = _read_domain_entries(args.domains_file) if args.domains_file is not None else None
             print(json.dumps(audit_domains(entries), indent=2))
+        elif args.action == "export-client":
+            content, _ext = export_client_rules(
+                args.client_format,
+                external_first_xray=args.external_first_xray,
+                global_proxy=args.global_proxy,
+                claude_ecosystem=not args.no_claude_ecosystem,
+            )
+            if args.output is None:
+                sys.stdout.write(content)
+                if not content.endswith("\n"):
+                    sys.stdout.write("\n")
+            else:
+                raw_out = local_path(args.output)
+                if os.path.lexists(raw_out):
+                    raise FileExistsError("Output already exists.")
+                resolved_parent = local_path(raw_out.parent.resolve(strict=True))
+                out_path = resolved_parent / raw_out.name
+                if os.path.lexists(out_path):
+                    raise FileExistsError("Output already exists.")
+                with out_path.open("x", encoding="utf-8", newline="\n") as destination:
+                    destination.write(content)
+                print(f"Exported {args.client_format} routing rules. No client settings were applied.")
         elif args.action == "generate":
             raw_out = local_path(args.output)
             if os.path.lexists(raw_out):

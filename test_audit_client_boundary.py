@@ -732,6 +732,70 @@ class ClientBoundaryAuditTests(unittest.TestCase):
             with patch.object(os, "lstat", side_effect=PermissionError):
                 self.assertIsNone(boundary._safe_exists(Path(tmp)))
 
+    def test_windows_store_msix_relocated_claude_data_1p_telemetry_and_cowork_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            roaming = root / "Roaming"
+            local = root / "Local"
+            # Roaming\Claude absent; Store package & relocated LocalAppData\Claude-Data\<family> present.
+            (local / "Packages" / "AnthropicPBC.Claude_fnn82j28hfe8t").mkdir(parents=True)
+            profile = local / "Claude-Data" / "anthropicpbc.claude_fnn82j28hfe8t"
+            (profile / "sentry").mkdir(parents=True)
+            (profile / "ant-did").write_text("00000000-0000-0000-0000-000000000000", encoding="utf-8")
+            (profile / "fcache").write_text('{"secret_flag":"private-fcache-value"}', encoding="utf-8")
+            (profile / "sentry" / "session.json").write_text('{"sid":"private-sentry-sid"}', encoding="utf-8")
+            (profile / "claude_desktop_config.json").write_text(
+                json.dumps({
+                    "preferences": {"crashpadUploadLatched": True},
+                    "mcpServers": {"private_store_mcp": SERVER},
+                }),
+                encoding="utf-8",
+            )
+            fake_service = lambda _sys: {"installed": True, "status": "running", "startType": "auto"}
+            report = boundary.collect_boundary_audit(
+                system="Windows",
+                home=root,
+                env={
+                    "APPDATA": str(roaming),
+                    "LOCALAPPDATA": str(local),
+                    "DISABLE_TELEMETRY": "1",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                },
+                service_inspector=fake_service,
+            )
+        serialized = json.dumps(report)
+        for private in ("fnn82j28hfe8t", "private-fcache-value", "private-sentry-sid", "private_store_mcp", "00000000-0000"):
+            self.assertNotIn(private, serialized)
+        self.assertTrue(report["localClientFootprints"]["claudeDesktopDataPresent"])
+        self.assertTrue(report["localClientFootprints"]["claudeDesktopMsixPresent"])
+        self.assertEqual(report["localMcpBridges"]["claudeDesktopMcpServerCount"], 1)
+        self.assertEqual(report["localMcpBridges"]["claudeDesktopMcpUnreadableConfigCount"], 0)
+        telemetry = report["claudeDesktopTelemetry"]
+        self.assertIs(telemetry["antDidPresent"], True)
+        self.assertIs(telemetry["sentryStatePresent"], True)
+        self.assertIs(telemetry["fcachePresent"], True)
+        self.assertIs(telemetry["crashpadUploadLatched"], True)
+        self.assertEqual(telemetry["coworkVmService"], {"installed": True, "status": "running", "startType": "auto"})
+        self.assertTrue(any("do not disable Claude Desktop 1p telemetry" in note for note in report["boundaryNotes"]))
+        self.assertTrue(any("CoworkVMServiceStore" in note for note in report["boundaryNotes"]))
+
+    def test_windows_claude_3p_and_logs_only_still_establish_desktop_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            roaming = root / "Roaming"
+            local = root / "Local"
+            (local / "Claude" / "logs").mkdir(parents=True)
+            report = boundary.collect_boundary_audit(
+                system="Windows",
+                home=root,
+                env={"APPDATA": str(roaming), "LOCALAPPDATA": str(local)},
+                service_inspector=lambda _sys: {"installed": False, "status": "not_installed", "startType": "not_installed"},
+            )
+        self.assertTrue(report["localClientFootprints"]["claudeDesktopDataPresent"])
+        self.assertFalse(report["localClientFootprints"]["claudeDesktopMsixPresent"])
+        self.assertIs(report["claudeDesktopTelemetry"]["antDidPresent"], False)
+        self.assertIs(report["claudeDesktopTelemetry"]["crashpadUploadLatched"], False)
+
     def test_cli_passes_config_and_project_dirs(self):
         output = io.StringIO()
         with patch.object(boundary, "collect_boundary_audit", return_value={"ok": True}) as audit:

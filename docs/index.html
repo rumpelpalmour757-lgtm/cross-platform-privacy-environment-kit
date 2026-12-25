@@ -45,29 +45,41 @@
           在 <strong>Windows、macOS 或 Linux</strong> 上打开本地体检窗口，默认离线、只读。需要排查换网时的短暂中断，可以手动开启连续网络采样。使用 Android 或 iOS，请查看手机端清单和配置模板。
         </p>
         <div class="hero-cta">
-          <button type="button" class="btn btn-primary" data-jump="report">电脑体检与五端对照</button>
-          <button type="button" class="btn" data-jump="routing">打开路由 JSON 生成器</button>
+          <button type="button" class="btn btn-primary" data-jump="routing">四端路由一键导出（v2rayN/Clash/Sing-box）</button>
+          <button type="button" class="btn" data-jump="report">电脑体检与五端对照</button>
           <button type="button" class="btn btn-navy" data-jump="firewall">规划 Windows 断网开关</button>
           <a class="btn" href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md" data-local-href="CLIENT-BOUNDARY-AND-LEAK-REPORT.md" target="_blank" rel="noopener">阅读完整 Markdown 报告</a>
         </div>
         <div class="grid-4">
           <div class="stat-box">
-            <div class="stat-val">5 大平台</div>
-            <div class="stat-label">Win / macOS / Linux / Android / iOS</div>
+            <div class="stat-val">4 客户端导出</div>
+            <div class="stat-label">v2rayN / v2rayNG / Clash·Mihomo / Sing-box</div>
           </div>
           <div class="stat-box">
-            <div class="stat-val">30 项生态域</div>
-            <div class="stat-label">与 <code>build_routing.py</code> 严格同步</div>
+            <div class="stat-val">34 项生态域</div>
+            <div class="stat-label">与 <code>build_routing.py</code> 字节级同步</div>
           </div>
           <div class="stat-box">
-            <div class="stat-val">离线单元测试</div>
-            <div class="stat-label">CI 在 Linux 与 Windows 上运行全套测试</div>
+            <div class="stat-val">100% 明文 MIT</div>
+            <div class="stat-label">零闭源黑箱 · 零遥测 · 双系统离线单测</div>
           </div>
           <div class="stat-box">
-            <div class="stat-val">16 项检查</div>
-            <div class="stat-label">个人记录留在本机，结论可单独分享</div>
+            <div class="stat-val">16 项 + 复盘模型</div>
+            <div class="stat-label">脱敏体检单 + 导出包复盘 + 初级风险模型</div>
           </div>
         </div>
+      </div>
+
+      <!-- 开箱即用视觉预览 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>开箱即用预览：桌面体检窗与多客户端导出</h2>
+            <p>Windows 解压后直接双击 <code>Start-Check.cmd</code>（macOS / Linux 运行 <code>python3 -B desktop_check.py</code>）即可开启本地体检、筛选缺口项与四端路由一键导出。</p>
+          </div>
+          <span class="badge badge-ok">零外部依赖 · 开箱即用</span>
+        </div>
+        <img src="images/desktop-preview.svg" alt="桌面体检窗口三态卡片、筛选条与四客户端路由一键导出预览" style="width:100%; height:auto; display:block; border-radius:12px; border:1px solid var(--border);">
       </div>
 
       <!-- 平台快捷矩阵 -->
@@ -121,12 +133,15 @@
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>v2rayN 路由规则与远端 DoH 工作台</h2>
-            <p>完全复刻仓库内 <code>build_routing.py</code> 的规则生成算法，导出的 JSON 可直接通过 <code>build_routing.py validate</code> 静态校验。</p>
+            <h2>多客户端路由规则与远端 DoH 工作台</h2>
+            <p>与仓库 <code>build_routing.py</code> 同源算法，支持把 34 项生态规则一键切换并导出为 <strong>v2rayN</strong>、<strong>v2rayNG（安卓精简单行版）</strong>、<strong>Clash / Mihomo（YAML）</strong> 与 <strong>Sing-box（1.11+ JSON）</strong>。</p>
           </div>
           <span class="badge badge-ok">与 Python 生成器 100% 对齐</span>
         </div>
 
+        <div style="font-size:12.5px; font-weight:700; color:var(--muted); margin-bottom:6px;">第 1 步 · 选择目标代理客户端格式：</div>
+        <div class="chip-row" id="routingClientChips"></div>
+        <div style="font-size:12.5px; font-weight:700; color:var(--muted); margin-bottom:6px;">第 2 步 · 选择分流预设：</div>
         <div class="chip-row" id="routingPresetChips"></div>
         <div id="routingModeSummary" class="callout" style="margin-bottom:16px;"></div>
 
@@ -145,7 +160,7 @@
 
           <div>
             <div class="code-toolbar">
-              <strong>30 项生态置顶域名 &amp; 远端 DoH 清单</strong>
+              <strong>34 项生态置顶域名 &amp; 远端 DoH 清单</strong>
               <button type="button" class="btn btn-sm" id="copyDohBtn">复制 DoH 清单</button>
             </div>
             <div class="chip-row" id="domainCategoryChips"></div>
@@ -384,7 +399,7 @@
         <div class="section-head">
           <div>
             <h2>24 个域名与随包清单的对照</h2>
-            <p>这 24 个服务商主机名只用来对照内置的 30 条规则，不代表个人访问记录。未单列的域名仍可能命中其他规则，不能据此推断流量去向。连接器和云服务按实际使用情况核对。</p>
+            <p>这 24 个服务商主机名只用来对照内置的 34 条规则，不代表个人访问记录。未单列的域名仍可能命中其他规则，不能据此推断流量去向。连接器和云服务按实际使用情况核对。</p>
           </div>
         </div>
         <div class="chip-row" id="auditFilters" role="group" aria-label="按匹配方式筛选"></div>

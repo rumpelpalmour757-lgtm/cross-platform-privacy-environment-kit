@@ -845,14 +845,40 @@ def build_tri_state_summary(report):
                 present_parts.append("Desktop")
             if has_cli:
                 present_parts.append("CLI")
+            detail = (
+                f"Native host Claude footprint detected ({', '.join(present_parts)}). File presence "
+                "alone does not establish runtime behavior."
+            )
+            desktop_tel = boundary_data.get("claudeDesktopTelemetry")
+            if has_desktop and isinstance(desktop_tel, dict):
+                tel_signals = [
+                    label for key, label in (
+                        ("antDidPresent", "ant-did"),
+                        ("sentryStatePresent", "sentry"),
+                        ("fcachePresent", "fcache"),
+                        ("crashpadUploadLatched", "crashpadUploadLatched"),
+                    )
+                    if desktop_tel.get(key) is True
+                ]
+                if tel_signals:
+                    detail += (
+                        " Desktop 1p telemetry artifacts observed ("
+                        + ", ".join(tel_signals)
+                        + "); CLI anti-telemetry switches do not disable Desktop 1p telemetry."
+                    )
+                cowork = desktop_tel.get("coworkVmService")
+                if isinstance(cowork, dict) and cowork.get("installed") is True:
+                    detail += (
+                        " CoworkVMServiceStore installed "
+                        f"(status={cowork.get('status', 'unknown')}, startType={cowork.get('startType', 'unknown')})."
+                    )
             checks.append(_make_check(
                 "host_client_boundary",
                 "client_boundary",
                 "Host native client boundary",
                 "gap",
                 "static_config",
-                f"Native host Claude footprint detected ({', '.join(present_parts)}). File presence "
-                "alone does not establish runtime behavior.",
+                detail,
             ))
         else:
             checks.append(_make_check(

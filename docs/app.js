@@ -49,7 +49,11 @@
     { rule: "domain:statsigapi.net", cat: "观测遥测" },
     { rule: "domain:claude.site", cat: "Artifact CDN" },
     { rule: "domain:cdnjs.cloudflare.com", cat: "Artifact CDN" },
-    { rule: "domain:cdn.jsdelivr.net", cat: "Artifact CDN" }
+    { rule: "domain:cdn.jsdelivr.net", cat: "Artifact CDN" },
+    { rule: "domain:claude.fedstart.com", cat: "核心业务" },
+    { rule: "domain:mcp.sentry.dev", cat: "核心业务" },
+    { rule: "domain:goodstack.io", cat: "身份核验" },
+    { rule: "domain:goodstack.org", cat: "身份核验" }
   ];
 
   const CLAUDE_ECOSYSTEM_DOMAINS = ECOSYSTEM_ITEMS.map((item) => item.rule);
@@ -89,6 +93,144 @@
     }
     rules.push({ remarks: "Remaining traffic", port: "0-65535", outboundTag: "proxy" });
     return rules.map((rule) => Object.assign({}, rule, { enabled: true }));
+  }
+
+  const ROUTING_CLIENT_FORMATS = [
+    { id: "v2rayn", label: "v2rayN（桌面 JSON）", ext: ".json", mime: "application/json;charset=utf-8" },
+    { id: "v2rayng", label: "v2rayNG（安卓精简 JSON）", ext: ".json", mime: "application/json;charset=utf-8" },
+    { id: "clash", label: "Clash / Mihomo（YAML）", ext: ".yaml", mime: "text/yaml;charset=utf-8" },
+    { id: "singbox", label: "Sing-box（1.11+ JSON）", ext: ".json", mime: "application/json;charset=utf-8" }
+  ];
+
+  function splitEcosystemEntries() {
+    const domains = CLAUDE_ECOSYSTEM_DOMAINS
+      .filter((item) => item.startsWith("domain:"))
+      .map((item) => item.slice("domain:".length));
+    const keywords = CLAUDE_ECOSYSTEM_DOMAINS
+      .filter((item) => item.startsWith("keyword:"))
+      .map((item) => item.slice("keyword:".length));
+    return { domains, keywords };
+  }
+
+  function buildV2rayngRules(opts) {
+    const externalFirstXray = Boolean(opts.externalFirstXray);
+    const globalProxy = Boolean(opts.globalProxy);
+    const claudeEcosystem = opts.claudeEcosystem === undefined ? true : Boolean(opts.claudeEcosystem);
+    if (externalFirstXray && globalProxy) {
+      throw new Error("externalFirstXray 与 globalProxy 不能同时启用");
+    }
+    const rules = [];
+    if (claudeEcosystem) {
+      rules.push(
+        { remarks: "Block QUIC", network: "udp", port: "443", outboundTag: "block" },
+        { remarks: "Claude+Google", domain: [...CLAUDE_ECOSYSTEM_DOMAINS, "geosite:google"], outboundTag: "proxy" },
+        { remarks: "Anthropic v4", ip: [...ANTHROPIC_IPV4_CIDRS], outboundTag: "proxy" },
+        { remarks: "Anthropic v6", ip: [...ANTHROPIC_IPV6_BLOCK], outboundTag: "block" }
+      );
+    }
+    rules.push({ remarks: "LAN IP", ip: ["geoip:private", "100.64.0.0/10"], outboundTag: "direct" });
+    if (globalProxy) {
+      rules.push({ remarks: "LAN Domain", domain: ["geosite:private"], outboundTag: "direct" });
+    } else {
+      if (externalFirstXray) {
+        rules.push(
+          { remarks: "LAN Domain", domain: ["geosite:private"], outboundTag: "direct" },
+          { remarks: "External Domain", domain: ["geosite:geolocation-!cn"], outboundTag: "proxy" },
+          { remarks: "CN Domain", domain: ["geosite:cn"], outboundTag: "direct" }
+        );
+      } else {
+        rules.push({ remarks: "LAN+CN Domain", domain: ["geosite:private", "geosite:cn"], outboundTag: "direct" });
+      }
+      rules.push({ remarks: "CN IP", ip: ["geoip:cn"], outboundTag: "direct" });
+    }
+    rules.push({ remarks: "Proxy Fallback", port: "0-65535", outboundTag: "proxy" });
+    return rules.map((rule) => Object.assign({}, rule, { enabled: true }));
+  }
+
+  function buildClashYaml(opts) {
+    const externalFirstXray = Boolean(opts.externalFirstXray);
+    const globalProxy = Boolean(opts.globalProxy);
+    const claudeEcosystem = opts.claudeEcosystem === undefined ? true : Boolean(opts.claudeEcosystem);
+    const proxyGroup = opts.proxyGroup || "PROXY";
+    if (externalFirstXray && globalProxy) {
+      throw new Error("externalFirstXray 与 globalProxy 不能同时启用");
+    }
+    const { domains, keywords } = splitEcosystemEntries();
+    const mode = globalProxy ? "global" : (externalFirstXray ? "external-first" : "split-cn");
+    const lines = [
+      "# Clash / Mihomo routing snippet (mode: " + mode + ", claude_ecosystem: " + String(claudeEcosystem) + ")",
+      "# Replace " + proxyGroup + " with your actual proxy group name if different.",
+      "rules:"
+    ];
+    if (claudeEcosystem) {
+      lines.push("  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT");
+      domains.forEach((dom) => lines.push("  - DOMAIN-SUFFIX," + dom + "," + proxyGroup));
+      keywords.forEach((kw) => lines.push("  - DOMAIN-KEYWORD," + kw + "," + proxyGroup));
+      ANTHROPIC_IPV4_CIDRS.forEach((cidr) => lines.push("  - IP-CIDR," + cidr + "," + proxyGroup + ",no-resolve"));
+      ANTHROPIC_IPV6_BLOCK.forEach((cidr6) => lines.push("  - IP-CIDR6," + cidr6 + ",REJECT,no-resolve"));
+    }
+    lines.push("  - GEOSITE,private,DIRECT");
+    LOCAL_NETWORKS.forEach((cidr) => {
+      const ruleType = cidr.includes(":") ? "IP-CIDR6" : "IP-CIDR";
+      lines.push("  - " + ruleType + "," + cidr + ",DIRECT,no-resolve");
+    });
+    if (!globalProxy) {
+      if (externalFirstXray) {
+        lines.push("  - GEOSITE,geolocation-!cn," + proxyGroup);
+      }
+      lines.push("  - GEOSITE,cn,DIRECT");
+      lines.push("  - GEOIP,CN,DIRECT,no-resolve");
+    }
+    lines.push("  - MATCH," + proxyGroup);
+    return lines.join("\n") + "\n";
+  }
+
+  function buildSingboxRoute(opts) {
+    const externalFirstXray = Boolean(opts.externalFirstXray);
+    const globalProxy = Boolean(opts.globalProxy);
+    const claudeEcosystem = opts.claudeEcosystem === undefined ? true : Boolean(opts.claudeEcosystem);
+    if (externalFirstXray && globalProxy) {
+      throw new Error("externalFirstXray 与 globalProxy 不能同时启用");
+    }
+    const { domains, keywords } = splitEcosystemEntries();
+    const rules = [];
+    if (claudeEcosystem) {
+      rules.push({ network: "udp", port: [443], action: "reject" });
+      const ecoRule = { domain_suffix: domains };
+      if (keywords.length) {
+        ecoRule.domain_keyword = keywords;
+      }
+      ecoRule.outbound = "proxy";
+      rules.push(ecoRule);
+      rules.push({ ip_cidr: [...ANTHROPIC_IPV4_CIDRS], outbound: "proxy" });
+      rules.push({ ip_cidr: [...ANTHROPIC_IPV6_BLOCK], action: "reject" });
+    }
+    rules.push({ ip_cidr: [...LOCAL_NETWORKS], outbound: "direct" });
+    if (!globalProxy) {
+      if (externalFirstXray) {
+        rules.push({ rule_set: ["geosite-geolocation-!cn"], outbound: "proxy" });
+      }
+      rules.push({ rule_set: ["geosite-cn", "geoip-cn"], outbound: "direct" });
+    }
+    return { route: { rules, final: "proxy" } };
+  }
+
+  function exportClientRules(clientFormat, opts) {
+    const fmt = String(clientFormat || "v2rayn").trim().toLowerCase();
+    const options = opts || {};
+    if (fmt === "v2rayn") {
+      return { content: JSON.stringify(buildRoutingRules(options), null, 2) + "\n", ext: ".json" };
+    }
+    if (fmt === "v2rayng") {
+      return { content: JSON.stringify(buildV2rayngRules(options)), ext: ".json" };
+    }
+    if (fmt === "clash") {
+      return { content: buildClashYaml(options), ext: ".yaml" };
+    }
+    if (fmt === "singbox") {
+      return { content: JSON.stringify(buildSingboxRoute(options), null, 2) + "\n", ext: ".json" };
+    }
+    throw new Error("Unsupported client format: " + clientFormat);
   }
 
   /* ==================== 与 build_kill_switch.py 严格同步的算法 ==================== */
@@ -391,7 +533,7 @@
       id: "android",
       label: "Android（v2rayNG）",
       badge: "8 条精简规则 + 二维码",
-      summary: "随包提供已修正拼写并补齐 30 项生态条目与显式兜底代理的 8 条精简规则集、低密度纯 ASCII 可扫二维码（v28）与离线结构校验脚本（只查结构，不逐条比对规则）。",
+      summary: "随包提供已修正拼写并补齐 34 项生态条目与显式兜底代理的 8 条精简规则集、低密度纯 ASCII 可扫二维码与离线结构校验脚本（只查结构，不逐条比对规则）。",
       files: ["mobile/android-v2rayng-claude-routing.json", "mobile/android-v2rayng-claude-routing-qr.png", "mobile/validate_android_v2rayng.py", "mobile/README.md"],
       commands: [
         "# 桌面端静态核验随包 Android 规则文件",
@@ -448,7 +590,7 @@
       num: 2,
       title: "统一路由、远端 DoH 与防 502 策略",
       scripts: ["build_routing.py", "routing-claude-ecosystem.json", "routing-claude-global.json", "claude-doh-domains.txt", "mobile/*"],
-      solves: "把 30 个核心与外围生态域及 160.79.104.0/21 置顶在国内直连规则之前并绑定远端 DoH，同时阻断 UDP/443 QUIC 与 Anthropic IPv6 502 前缀。",
+      solves: "把 34 个核心与外围生态域及 160.79.104.0/21 置顶在国内直连规则之前并绑定远端 DoH，同时阻断 UDP/443 QUIC 与 Anthropic IPv6 502 前缀。",
       tradeoff: "分流模式下把 cdnjs、jsdelivr、sentry.io、stripe.com 等公共域置顶代理，会让国内网站加载同类静态资源时稍有绕路；UDP/443 阻断对所有目的地生效，国内直连站点的 HTTP/3 也会回落到 TCP。"
     },
     {
@@ -474,7 +616,7 @@
       filename: "routing-claude-ecosystem.json",
       opts: { externalFirstXray: false, globalProxy: false, claudeEcosystem: true },
       validateCmd: "py -3 .\\build_routing.py validate .\\routing-claude-ecosystem.json --claude-ecosystem",
-      summary: "保留国内域名与 IP 直连，同时将 UDP/443、Anthropic IPv6（防 502）、30 项核心与外围生态条目以及 160.79.104.0/21 置顶在国内直连之前。推荐配合 LAN DNS Guard 与远端 DoH 使用。"
+      summary: "保留国内域名与 IP 直连，同时将 UDP/443、Anthropic IPv6（防 502）、34 项核心与外围生态条目以及 160.79.104.0/21 置顶在国内直连之前。推荐配合 LAN DNS Guard 与远端 DoH 使用。"
     },
     {
       id: "eco-global",
@@ -512,7 +654,7 @@
 
   const CHECKLIST_ITEMS = [
     { id: "win-backup", cat: "备份与应急验证", priority: "高", title: "改网前已完成客户端与本地数据快照备份", desc: "运行 config_snapshot.py 与 claude_local_data.py backup，并将快照存放在启用磁盘加密的本机私有目录（避开云同步目录）。" },
-    { id: "win-routing", cat: "Windows 网络与防火墙", priority: "高", title: "已导入并校验 v2rayN 路由规则与 30 项远程 DoH 域名", desc: "使用 build_routing.py validate 核验规则文件，确认核心与外围 30 项域名排在 geosite:cn 之前并绑定加密 DoH。" },
+    { id: "win-routing", cat: "Windows 网络与防火墙", priority: "高", title: "已导入并校验 v2rayN 路由规则与 34 项远程 DoH 域名", desc: "使用 build_routing.py validate 核验规则文件，确认核心与外围 34 项域名排在 geosite:cn 之前并绑定加密 DoH。" },
     { id: "win-dns-guard", cat: "Windows 网络与防火墙", priority: "高", title: "分流模式下已核对物理网卡路由器 53 端口防旁路与防自锁", desc: "运行 Manage-WindowsLanDnsGuard.ps1 -Action Status -IncludeAllPhysicalAdapters 与 Watch-WindowsTunnelGuard.ps1 -Action Evaluate；无 TUN 或连接酒店认证页 Wi-Fi 时使用 -Action Suspend 或 Watch 自适应挂起。" },
     { id: "win-any-wifi-dns", cat: "Windows 网络与防火墙", priority: "高", title: "切 Wi-Fi 与认证页保留 NCSI 探测、直连改用 IP-DoH 并关闭并发 DNS 风暴", desc: "确认 Inspect-WindowsFirewall.ps1 的 CaptivePortalDetectionLikelyEnabled 为 true 且无频繁 WLAN AutoConfig 4003 重置；客户端直连 DNS 可改用 TCP/443 IP 直连 DoH（如 223.5.5.5 / 1.12.12.12）+ UDP 兜底，启用 ServeStale 并关闭 ParallelQuery 并发双发。" },
     { id: "win-killswitch-dhcp", cat: "Windows 网络与防火墙", priority: "高", title: "启用断网开关且使用 DHCP 时已填写 -DhcpServer", desc: "防止 DHCP 续租被阻断导致租约到期突然断网（v0.3.8 起 Install 会自动拦截漏填）。" },
@@ -654,6 +796,7 @@
   let activePlatform = "windows";
   let activeLayer = 1;
   let activePreset = "eco-split";
+  let activeClientFormat = "v2rayn";
   let activeDomainCat = "全部";
   let activeCheckCat = "全部";
   let tipIndex = 0;
@@ -893,12 +1036,26 @@
 
   /* ==================== 渲染 Tab 2: 路由工作台 ==================== */
   function renderRouting() {
+    const clientChips = document.getElementById("routingClientChips");
     const chips = document.getElementById("routingPresetChips");
     const summary = document.getElementById("routingModeSummary");
     const title = document.getElementById("routingJsonTitle");
     const out = document.getElementById("routingJsonOutput");
     const hint = document.getElementById("routingValidateHint");
     if (!chips || !out) return;
+
+    if (clientChips) {
+      clientChips.innerHTML = ROUTING_CLIENT_FORMATS.map((fmt) => (
+        `<button type="button" class="chip ${fmt.id === activeClientFormat ? "active" : ""}" data-client-fmt="${fmt.id}" aria-pressed="${fmt.id === activeClientFormat}">${escapeHtml(fmt.label)}</button>`
+      )).join("");
+      clientChips.querySelectorAll(".chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeClientFormat = btn.dataset.clientFmt;
+          renderRouting();
+          restoreFocus(clientChips, '[data-client-fmt="' + activeClientFormat + '"]');
+        });
+      });
+    }
 
     chips.innerHTML = ROUTING_PRESETS.map((p) => (
       `<button type="button" class="chip ${p.id === activePreset ? "active" : ""}" data-preset="${p.id}" aria-pressed="${p.id === activePreset}">${escapeHtml(p.label)}</button>`
@@ -912,32 +1069,61 @@
     });
 
     const preset = ROUTING_PRESETS.find((p) => p.id === activePreset) || ROUTING_PRESETS[0];
-    const rules = buildRoutingRules(preset.opts);
-    const jsonStr = JSON.stringify(rules, null, 2);
-    const counts = { block: 0, proxy: 0, direct: 0 };
-    rules.forEach((r) => { counts[r.outboundTag] = (counts[r.outboundTag] || 0) + 1; });
+    const fmtMeta = ROUTING_CLIENT_FORMATS.find((f) => f.id === activeClientFormat) || ROUTING_CLIENT_FORMATS[0];
+    const exported = exportClientRules(activeClientFormat, preset.opts);
+    const outText = exported.content;
+    const dlName = activeClientFormat === "v2rayn"
+      ? preset.filename
+      : (activeClientFormat + "-" + preset.id + fmtMeta.ext);
+
+    let badgeHtml = "";
+    let cliHint = preset.validateCmd;
+    if (activeClientFormat === "v2rayn") {
+      const rules = buildRoutingRules(preset.opts);
+      const counts = { block: 0, proxy: 0, direct: 0 };
+      rules.forEach((r) => { counts[r.outboundTag] = (counts[r.outboundTag] || 0) + 1; });
+      badgeHtml = `
+        <span class="badge badge-danger">block × ${counts.block}</span>
+        <span class="badge badge-accent">proxy × ${counts.proxy}</span>
+        <span class="badge badge-ok">direct × ${counts.direct}</span>
+      `;
+    } else if (activeClientFormat === "v2rayng") {
+      const ngRules = buildV2rayngRules(preset.opts);
+      badgeHtml = `
+        <span class="badge badge-accent">Android 精简 ${ngRules.length} 条</span>
+        <span class="badge badge-ok">${outText.length} 字节单行 JSON</span>
+      `;
+      cliHint = "python3 build_routing.py export-client --format v2rayng" + (preset.opts.globalProxy ? " --global-proxy" : "") + (preset.opts.externalFirstXray ? " --external-first-xray" : "") + (preset.opts.claudeEcosystem ? "" : " --no-claude-ecosystem");
+    } else if (activeClientFormat === "clash") {
+      const ruleLines = outText.split("\n").filter((l) => l.startsWith("  - ")).length;
+      badgeHtml = `<span class="badge badge-ok">Clash / Mihomo YAML · ${ruleLines} 条规则</span>`;
+      cliHint = "python3 build_routing.py export-client --format clash" + (preset.opts.globalProxy ? " --global-proxy" : "") + (preset.opts.externalFirstXray ? " --external-first-xray" : "") + (preset.opts.claudeEcosystem ? "" : " --no-claude-ecosystem");
+    } else {
+      const sb = buildSingboxRoute(preset.opts);
+      badgeHtml = `<span class="badge badge-accent">Sing-box 1.11+ · ${sb.route.rules.length} 条规则 + final: proxy</span>`;
+      cliHint = "python3 build_routing.py export-client --format singbox" + (preset.opts.globalProxy ? " --global-proxy" : "") + (preset.opts.externalFirstXray ? " --external-first-xray" : "") + (preset.opts.claudeEcosystem ? "" : " --no-claude-ecosystem");
+    }
 
     summary.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px;">
-        <strong>${escapeHtml(preset.filename)}（共 ${rules.length} 条规则）</strong>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <span class="badge badge-danger">block × ${counts.block}</span>
-          <span class="badge badge-accent">proxy × ${counts.proxy}</span>
-          <span class="badge badge-ok">direct × ${counts.direct}</span>
-        </div>
+        <strong>${escapeHtml(dlName)} · ${escapeHtml(fmtMeta.label)}</strong>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">${badgeHtml}</div>
       </div>
       <div>${escapeHtml(preset.summary)}</div>
     `;
-    title.textContent = preset.filename + "（精确 JSON 预览）";
-    out.textContent = jsonStr;
-    hint.innerHTML = `导入前可用随包脚本校验：<code>${escapeHtml(preset.validateCmd)}</code>`;
+    title.textContent = dlName + "（实时预览）";
+    out.textContent = outText.trimEnd();
+    hint.innerHTML = `命令行同源导出/校验：<code>${escapeHtml(cliHint)}</code>`;
 
     const copyBtn = document.getElementById("copyRoutingJsonBtn");
     const dlBtn = document.getElementById("downloadRoutingJsonBtn");
-    copyBtn.onclick = () => copyText(jsonStr, "已复制 " + preset.filename);
+    copyBtn.textContent = activeClientFormat === "clash" ? "复制 YAML" : "复制 JSON";
+    dlBtn.textContent = "下载 " + fmtMeta.ext;
+    copyBtn.onclick = () => copyText(outText, "已复制 " + dlName);
     dlBtn.onclick = () => {
-      downloadFile(preset.filename, jsonStr + "\n", "application/json;charset=utf-8");
-      showToast("已下载 " + preset.filename);
+      const body = outText.endsWith("\n") ? outText : (outText + "\n");
+      downloadFile(dlName, body, fmtMeta.mime);
+      showToast("已下载 " + dlName);
     };
   }
 
@@ -965,7 +1151,7 @@
 
     const copyDoh = document.getElementById("copyDohBtn");
     if (copyDoh) {
-      copyDoh.onclick = () => copyText(CLAUDE_ECOSYSTEM_DOMAINS.join("\n") + "\n", "已复制 30 项远程 DoH 域名清单");
+      copyDoh.onclick = () => copyText(CLAUDE_ECOSYSTEM_DOMAINS.join("\n") + "\n", "已复制 " + CLAUDE_ECOSYSTEM_DOMAINS.length + " 项远程 DoH 域名清单");
     }
   }
 
@@ -1462,6 +1648,10 @@
       KIT_VERSION,
       buildReportCommand,
       buildRoutingRules,
+      buildV2rayngRules,
+      buildClashYaml,
+      buildSingboxRoute,
+      exportClientRules,
       auditBundledDomains,
       computeKillSwitchPlan,
       buildPlannerCommands,

@@ -27,9 +27,9 @@ $warnings = New-Object 'System.Collections.Generic.List[string]'
 $script:lookups = 0
 $script:unreadable = $false
 function New-TestRule {
-    param($Key, $DisplayName = 'unrelated', $Action = 'Allow', $Enabled = $true, $Direction = 'Outbound')
+    param($Key, $Name = 'fixture-private-rule', $DisplayName = 'unrelated', $Group = 'fixture-private-group', $Action = 'Allow', $Enabled = $true, $Direction = 'Outbound')
     [pscustomobject]@{
-        Key = $Key; Name = 'fixture-private-rule'; DisplayName = $DisplayName; Group = 'fixture-private-group'
+        Key = $Key; Name = $Name; DisplayName = $DisplayName; Group = $Group
         Action = $Action; Enabled = $Enabled; Direction = $Direction
     }
 }
@@ -40,6 +40,8 @@ function Get-NetFirewallRule {
         throw 'Expected a restricted outbound query'
     }
     New-TestRule 'name-only' -DisplayName 'Claude legacy'
+    New-TestRule 'store-allcap' -Name 'AnthropicPBC.Claude_19.56994.1.0_x64__fixture-private-Out-Allow-AllCapabilities' -DisplayName 'AnthropicPBC.Claude_fixture-private'
+    New-TestRule 'cage-proxy' -Name 'ClaudeCage-Mihomo-Outbound' -DisplayName 'ClaudeCage-Mihomo-Outbound'
     New-TestRule 'client'
     New-TestRule 'service'
     New-TestRule 'lookalikes'
@@ -59,6 +61,8 @@ function Get-NetFirewallApplicationFilter {
         $script:lookups++
         switch ($Rule.Key) {
             'name-only' { [pscustomobject]@{ Program = 'Any' } }
+            'store-allcap' { [pscustomobject]@{ Program = 'Any' } }
+            'cage-proxy' { [pscustomobject]@{ Program = 'C:\fixture-private\mihomo.exe' } }
             'client' {
                 [pscustomobject]@{ Program = 'C:\fixture-private\app\CLAUDE.EXE' }
                 [pscustomobject]@{ Program = 'Claude.exe' }
@@ -97,10 +101,11 @@ $summary = Get-EnabledOutboundRuleSummary
 [pscustomobject]@{ Summary = $summary; Lookups = $script:lookups } | ConvertTo-Json -Depth 5
 """)
         summary = data["Summary"]
-        self.assertEqual(summary["Counts"], {"Allow": 8, "Block": 1, "Other": 0})
-        self.assertEqual(data["Lookups"], 8)
+        self.assertEqual(summary["Counts"], {"Allow": 10, "Block": 1, "Other": 0})
+        self.assertEqual(data["Lookups"], 10)
         self.assertEqual(summary["Port53OutboundBlockCount"], 1)
-        self.assertEqual(summary["MsixClaudeAllowCount"], 1)
+        self.assertEqual(summary["MsixClaudeAllowCount"], 2)
+        self.assertEqual(summary["MsixClaudeAllCapabilitiesAllowCount"], 1)
         self.assertEqual(summary["ProgramChecks"], {"ClaudeExe": 1, "CoworkSvcExe": 1, "Unavailable": 4})
 
     def test_unreadable_rule_store_does_not_return_zero_counts(self):

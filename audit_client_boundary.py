@@ -47,6 +47,8 @@ AUDITED_ENV_KEYS = CLI_ANTI_TELEMETRY_KEYS + (
 )
 CORE_CONTROLS = ("telemetryOptOut", "errorReportingOptOut", "autoUpdatesDisabled",
                  "featureFlagsDisabled", "nonessentialTrafficDisabled")
+MSIX_CLAUDE_PREFIXES = ("claude_", "anthropicpbc.claude_")
+COWORK_VM_SERVICE_NAME = "CoworkVMServiceStore"
 MISSING = object()
 UNKNOWN = object()
 
@@ -112,11 +114,192 @@ def _has_msix_claude(local_appdata):
         return None
     packages = Path(local_appdata) / "Packages"
     try:
-        return any(entry.name.startswith("Claude_") for entry in packages.iterdir())
+        return any(entry.name.lower().startswith(MSIX_CLAUDE_PREFIXES) for entry in packages.iterdir())
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
         return None
+
+
+def _is_regular_dir(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return None
+    return True
+
+
+def _discover_windows_desktop_locations(appdata, local_appdata):
+    """Locate standard Roaming and relocated LocalAppData Claude Desktop directories without following links."""
+    presence = []
+    profile_dirs = []
+    unreadable_roots = 0
+
+    if appdata:
+        roaming_claude = Path(appdata) / "Claude"
+        roaming_state = _safe_exists(roaming_claude)
+        presence.append(roaming_state)
+        if roaming_state is True:
+            if _is_regular_dir(roaming_claude) is True:
+                profile_dirs.append(roaming_claude)
+            else:
+                unreadable_roots += 1
+    else:
+        presence.append(None)
+
+    if local_appdata:
+        local_base = Path(local_appdata)
+        claude_data = local_base / "Claude-Data"
+        claude_3p = local_base / "Claude-3p"
+        claude_logs = local_base / "Claude" / "logs"
+
+        data_state = _safe_exists(claude_data)
+        presence.append(data_state)
+        if data_state is True:
+            if _is_regular_dir(claude_data) is True:
+                try:
+                    children = sorted(claude_data.iterdir(), key=lambda p: p.name.lower())
+                except (OSError, ValueError):
+                    unreadable_roots += 1
+                else:
+                    found_child_dir = False
+                    for child in children:
+                        child_dir = _is_regular_dir(child)
+                        if child_dir is True:
+                            profile_dirs.append(child)
+                            found_child_dir = True
+                        elif child_dir is None:
+                            try:
+                                cinfo = os.lstat(child)
+                            except (OSError, ValueError):
+                                unreadable_roots += 1
+                            else:
+                                if (stat.S_ISDIR(cinfo.st_mode)
+                                        or getattr(cinfo, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                                    unreadable_roots += 1
+                    if not found_child_dir or _safe_exists(claude_data / "claude_desktop_config.json") is True:
+                        profile_dirs.append(claude_data)
+            else:
+                unreadable_roots += 1
+
+        data_3p_state = _safe_exists(claude_3p)
+        presence.append(data_3p_state)
+        if data_3p_state is True:
+            if _is_regular_dir(claude_3p) is True:
+                profile_dirs.append(claude_3p)
+            else:
+                unreadable_roots += 1
+
+        presence.append(_safe_exists(claude_logs))
+    else:
+        presence.append(None)
+
+    if not appdata and not local_appdata:
+        unreadable_roots += 1
+
+    return _any_switch(*presence), profile_dirs, unreadable_roots
+
+
+def _inspect_cowork_vm_service(sys_name):
+    """Read-only, redacted status check for the Windows CoworkVMServiceStore service."""
+    if sys_name != "Windows":
+        return {"installed": False, "status": "not_applicable", "startType": "not_applicable"}
+    if os.name != "nt":
+        return {"installed": None, "status": "unavailable", "startType": "unknown"}
+
+    start_map = {0: "boot", 1: "system", 2: "auto", 3: "manual", 4: "disabled"}
+    installed = None
+    start_type = "unknown"
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            rf"SYSTEM\CurrentControlSet\Services\{COWORK_VM_SERVICE_NAME}",
+        ) as key:
+            installed = True
+            try:
+                raw_start, _ = winreg.QueryValueEx(key, "Start")
+                if isinstance(raw_start, int):
+                    start_type = start_map.get(raw_start, "unknown")
+            except OSError:
+                start_type = "unknown"
+    except FileNotFoundError:
+        return {"installed": False, "status": "not_installed", "startType": "not_installed"}
+    except OSError:
+        installed = None
+
+    status = "unavailable"
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _ServiceStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwServiceType", wintypes.DWORD),
+                ("dwCurrentState", wintypes.DWORD),
+                ("dwControlsAccepted", wintypes.DWORD),
+                ("dwWin32ExitCode", wintypes.DWORD),
+                ("dwServiceSpecificExitCode", wintypes.DWORD),
+                ("dwCheckPoint", wintypes.DWORD),
+                ("dwWaitHint", wintypes.DWORD),
+            ]
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        advapi32.OpenSCManagerW.restype = wintypes.HANDLE
+        advapi32.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+        advapi32.OpenServiceW.restype = wintypes.HANDLE
+        advapi32.QueryServiceStatus.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ServiceStatus)]
+        advapi32.QueryServiceStatus.restype = wintypes.BOOL
+        advapi32.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+        advapi32.CloseServiceHandle.restype = wintypes.BOOL
+
+        state_map = {
+            1: "stopped", 2: "start_pending", 3: "stop_pending", 4: "running",
+            5: "continue_pending", 6: "pause_pending", 7: "paused",
+        }
+        scm = advapi32.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if scm:
+            svc = None
+            try:
+                svc = advapi32.OpenServiceW(scm, COWORK_VM_SERVICE_NAME, 0x0004)  # SERVICE_QUERY_STATUS
+                if svc:
+                    installed = True
+                    st = _ServiceStatus()
+                    if advapi32.QueryServiceStatus(svc, ctypes.byref(st)):
+                        status = state_map.get(st.dwCurrentState, "unknown")
+                else:
+                    err = ctypes.get_last_error()
+                    if err == 1060 and installed is not True:  # ERROR_SERVICE_DOES_NOT_EXIST
+                        return {"installed": False, "status": "not_installed", "startType": "not_installed"}
+            finally:
+                if svc:
+                    advapi32.CloseServiceHandle(svc)
+                advapi32.CloseServiceHandle(scm)
+    except (OSError, AttributeError, ValueError):
+        status = "unavailable"
+
+    return {"installed": installed, "status": status, "startType": start_type}
+
+
+def _extract_crashpad_latched(data, state):
+    if state == "absent":
+        return False
+    if state != "read" or not isinstance(data, dict):
+        return None
+    prefs = data.get("preferences")
+    if prefs is None:
+        return False
+    if not isinstance(prefs, dict):
+        return None
+    if "crashpadUploadLatched" not in prefs:
+        return False
+    value = prefs["crashpadUploadLatched"]
+    return value if type(value) is bool else None
 
 
 def _unique_object(pairs):
@@ -426,7 +609,15 @@ def _audit_privacy_controls(layers, env):
     return switches, controls
 
 
-def collect_boundary_audit(system=None, home=None, env=None, now_local=None, config_dir=None, project_dir=None):
+def collect_boundary_audit(
+    system=None,
+    home=None,
+    env=None,
+    now_local=None,
+    config_dir=None,
+    project_dir=None,
+    service_inspector=None,
+):
     sys_name = system or platform.system()
     env_map = os.environ if env is None else env
     home_dir = Path(home) if home is not None else Path.home()
@@ -473,31 +664,70 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
 
     desktop_appdata_present = False
     desktop_msix_present = False
-    desktop_config_dir = None
+    desktop_profile_dirs = []
+    desktop_unreadable_roots = 0
     if sys_name == "Windows":
         appdata = (env_map.get("APPDATA") or "").strip()
         local_appdata = (env_map.get("LOCALAPPDATA") or "").strip()
-        if appdata:
-            desktop_config_dir = Path(appdata) / "Claude"
-            desktop_appdata_present = _safe_exists(desktop_config_dir)
-        else:
-            desktop_appdata_present = None
+        desktop_appdata_present, desktop_profile_dirs, desktop_unreadable_roots = (
+            _discover_windows_desktop_locations(appdata, local_appdata)
+        )
         desktop_msix_present = _has_msix_claude(local_appdata)
     elif sys_name == "Darwin":
         desktop_config_dir = home_dir / "Library" / "Application Support" / "Claude"
         desktop_appdata_present = _safe_exists(desktop_config_dir)
+        if desktop_appdata_present is True:
+            if _is_regular_dir(desktop_config_dir) is True:
+                desktop_profile_dirs.append(desktop_config_dir)
+            else:
+                desktop_unreadable_roots += 1
     elif sys_name == "Linux":
         xdg_config = (env_map.get("XDG_CONFIG_HOME") or "").strip()
         base = Path(xdg_config) if xdg_config else (home_dir / ".config")
         desktop_config_dir = base / "Claude"
         desktop_appdata_present = _safe_exists(desktop_config_dir)
+        if desktop_appdata_present is True:
+            if _is_regular_dir(desktop_config_dir) is True:
+                desktop_profile_dirs.append(desktop_config_dir)
+            else:
+                desktop_unreadable_roots += 1
+    else:
+        desktop_unreadable_roots += 1
 
     desktop_mcp_count = 0
-    desktop_mcp_unreadable = int(desktop_config_dir is None)
-    if desktop_config_dir is not None:
-        data, state = _load_json_file(desktop_config_dir / "claude_desktop_config.json")
-        desktop_mcp_count = _mcp_entry_count(data)
-        desktop_mcp_unreadable = int(_mcp_incomplete(data, state))
+    desktop_mcp_unreadable = desktop_unreadable_roots
+    ant_did_states = []
+    sentry_states = []
+    fcache_states = []
+    crashpad_states = []
+    for profile_dir in desktop_profile_dirs:
+        data, state = _load_json_file(profile_dir / "claude_desktop_config.json")
+        desktop_mcp_count += _mcp_entry_count(data)
+        desktop_mcp_unreadable += int(_mcp_incomplete(data, state))
+        crashpad_states.append(_extract_crashpad_latched(data, state))
+        ant_did_states.append(_safe_exists(profile_dir / "ant-did"))
+        sentry_states.append(_any_switch(
+            _safe_exists(profile_dir / "sentry" / "session.json"),
+            _safe_exists(profile_dir / "sentry" / "scope_v3.json"),
+            _safe_exists(profile_dir / "sentry"),
+        ))
+        fcache_states.append(_safe_exists(profile_dir / "fcache"))
+
+    if desktop_unreadable_roots > 0 or desktop_appdata_present is None:
+        ant_did_states.append(None)
+        sentry_states.append(None)
+        fcache_states.append(None)
+        crashpad_states.append(None)
+
+    inspect_service = _inspect_cowork_vm_service if service_inspector is None else service_inspector
+    cowork_vm_service = inspect_service(sys_name)
+    desktop_telemetry = {
+        "antDidPresent": _any_switch(*ant_did_states) if ant_did_states else False,
+        "sentryStatePresent": _any_switch(*sentry_states) if sentry_states else False,
+        "fcachePresent": _any_switch(*fcache_states) if fcache_states else False,
+        "crashpadUploadLatched": _any_switch(*crashpad_states) if crashpad_states else False,
+        "coworkVmService": cowork_vm_service,
+    }
     cli_mcp_count = _mcp_entry_count(settings_data)
     cli_mcp_unreadable = int(_mcp_incomplete(settings_data, settings_state))
     for state_file in cli_state_files:
@@ -528,6 +758,15 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
     }
 
     desktop_present = desktop_appdata_present or desktop_msix_present
+    desktop_1p_signals = [
+        label for key, label in (
+            ("antDidPresent", "ant-did"),
+            ("sentryStatePresent", "sentry"),
+            ("fcachePresent", "fcache"),
+            ("crashpadUploadLatched", "crashpadUploadLatched"),
+        )
+        if desktop_telemetry[key] is True
+    ]
     project_settings_present = any(state != "absent" for _, state in layers[1:])
     cli_present = cli_dir_present or cli_state_present or project_settings_present or settings_state != "absent"
     warnings = []
@@ -535,6 +774,20 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         warnings.append(
             "Native Claude Desktop data footprint detected. Desktop-launched sessions may use different "
             "settings. File presence does not establish which client is running or which requests it makes."
+        )
+    if desktop_1p_signals:
+        warnings.append(
+            "Claude Desktop 1p telemetry/crash artifacts observed ("
+            + ", ".join(desktop_1p_signals)
+            + "). CLI anti-telemetry environment switches (such as DISABLE_TELEMETRY or "
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC) do not disable Claude Desktop 1p telemetry."
+        )
+    if isinstance(cowork_vm_service, dict) and cowork_vm_service.get("installed") is True:
+        warnings.append(
+            "Windows CoworkVMServiceStore service is installed "
+            f"(status={cowork_vm_service.get('status', 'unknown')}, "
+            f"startType={cowork_vm_service.get('startType', 'unknown')}). "
+            "Review service permissions and firewall rules separately from user-session CLI settings."
         )
     if None in (cli_dir_present, cli_state_present, desktop_appdata_present, desktop_msix_present):
         warnings.append("Some client locations could not be checked. No definitive absence can be established there.")
@@ -613,6 +866,7 @@ def collect_boundary_audit(system=None, home=None, env=None, now_local=None, con
         "cliSettingsSources": {scope: state for scope, (_, state) in settings_layers.items()},
         "cliSettingsReadState": settings_state,
         "localMcpBridges": local_mcp_bridges,
+        "claudeDesktopTelemetry": desktop_telemetry,
         "boundaryNotes": warnings or [
             "No native Claude Desktop or CLI data footprints were observed in default host locations."
         ],

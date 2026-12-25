@@ -26,7 +26,7 @@
 
 <p align="center">
   <a href="https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit/blob/main/CHANGELOG.md"><img alt="版本 v0.8.4" src="docs/images/home/badge-version.svg" width="95" height="26"></a>
-  <a href="claude-doh-domains.txt"><img alt="生态置顶条目 30 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
+  <a href="claude-doh-domains.txt"><img alt="生态置顶条目 34 项" src="docs/images/home/badge-domains.svg" width="113" height="26"></a>
   <a href="#验证到哪一步"><img alt="离线单元测试" src="docs/images/home/badge-tests.svg" width="106" height="26"></a>
   <img alt="需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26">
   <a href="LICENSE"><img alt="许可 MIT" src="docs/images/home/badge-license.svg" width="79" height="26"></a>
@@ -39,7 +39,9 @@
   <a href="docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md"><img alt="干净版综合报告" src="docs/images/home/cta-report.svg" width="151" height="38"></a>
 </p>
 
-![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 30 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
+![跨平台网络隐私与本机环境工具包四层架构图：从只读边界与链路体检，到跨端 34 项生态条目置顶路由与加密 DNS，再到 Windows 物理网卡防 DNS 旁路与含 DHCP 保护的断网开关，以及本地私有权限配置快照与离线交互展示台](docs/images/architecture-cover.svg)
+
+![开箱即用预览：桌面一键体检窗口三态汇总卡片、状态筛选条、单行排查建议，以及 34 项生态规则一键导出 v2rayN / v2rayNG / Clash·Mihomo / Sing-box 四端格式与账号导出复盘](docs/images/desktop-preview.svg)
 
 **Claude 客户端隐私研究 · 公开脱敏版**　[在线阅读](docs/CLAUDE-PRIVACY-REVIEW.md) · [下载 PDF](docs/claude-privacy-review.pdf)
 
@@ -55,9 +57,10 @@
 
 先完整解压工具包。电脑需要 Python 3.10 或更高版本和 Tk 图形组件。Windows 双击 [Start-Check.cmd](Start-Check.cmd)，macOS 和 Linux 在解压目录运行 `python3 -B desktop_check.py`。没有 Tk 时可用下方命令行。
 
-1. 点「一键离线体检」。工具只读本机设置，不改网络或防火墙。窗口不会自动保存原始报告。
+1. 点「一键离线体检」。工具只读本机设置，不改网络或防火墙。顶部三态汇总卡片（已通过 / 存在缺口 / 待核实）和筛选条可直接定位缺口项，选中任意行可在下方看对应排查建议。窗口不会自动保存原始报告。
 2. 看「结论」旁的「依据」。例如，IPv6 从未尝试连接时显示「未实测」，发起连接后超时显示「实测超时」。两种情况都归为「待核实」。
-3. 点「导出脱敏结论」，选一个新的 HTML 文件名。**对外只发分享版**，默认名为 `privacy-summary.html`。桌面窗口不会覆盖同名文件。
+3. 点「导出多端路由…」可将 34 项生态规则一键预览、复制或另存为 **v2rayN**、**v2rayNG**、**Clash / Mihomo（YAML）** 或 **Sing-box（1.11+ JSON）**；点「恢复与验收… → 账号导出复盘」可离线脱敏核查官方账号导出包；底栏可一键打开随包离线工作台。
+4. 点「导出脱敏结论」，选一个新的 HTML 文件名。**对外只发分享版**，默认名为 `privacy-summary.html`。桌面窗口不会覆盖同名文件。
 
 「连续采样 30 秒」会在确认后联网，测试站点能看到来源 IP。等窗口提示后再手动切换 Wi-Fi，确保换网前有可用的连接记录。点「停止」后，当前检查可能还需片刻才能返回。手机上的网页工作台只提供说明和命令，不能直接读取你的设备。
 
@@ -125,7 +128,7 @@ Wi-Fi 只在本次进程内比较网络名称，不扫描周边网络，不把�
 解压工具包后，双击 [docs/index.html](docs/index.html)，打开「五端检查与报告」。可以分别核对苹果手机和平板、Mac、Android、Windows、网页和命令行工具（CLI）。[五端隐私检查与外联记录（公开脱敏版）](docs/CLIENT-BOUNDARY-AND-LEAK-REPORT.md)把商店披露、安装包声明和历史联网实测分开列出。
 
 - **内容日志**　体检单会单独检查终端环境和用户设置中的 7 个 `OTEL_LOG_*` 选项。`cliContentLogging` 只记录状态和已知键名，不读取日志正文，不输出日志路径。`OTEL_LOG_SYSTEM_PROMPTS` 只在静态样本中发现，实际作用待核实。项目里出现的键名单列，不能据此推断程序实际记录了什么。可对照官方[环境变量](https://code.claude.com/docs/en/env-vars)、[设置范围](https://code.claude.com/docs/en/settings-reference)和[监控说明](https://code.claude.com/docs/en/monitoring-usage)。
-- **域名对照**　运行 `python3 build_routing.py audit-domains`（Windows 可用 `py -3` 替换 `python3`）。24 个样本中有 4 个直接匹配内置清单，3 个由上级域名覆盖，17 个未列入。这些主机名是服务商通用地址，不代表个人访问记录。未列入不代表发生了访问或泄漏。也可以加 `--domains-file claude-doh-domains.txt` 指定本地 UTF-8 文本，每行一条 `domain:` 或 `keyword:` 规则，最大 1 MiB。检查过程不联网、不写入配置。
+- **域名对照**　运行 `python3 build_routing.py audit-domains`（Windows 可用 `py -3` 替换 `python3`）。24 个样本中有 5 个直接匹配内置清单，4 个由上级域名覆盖，15 个未列入。这些主机名是服务商通用地址，不代表个人访问记录。未列入不代表发生了访问或泄漏。也可以加 `--domains-file claude-doh-domains.txt` 指定本地 UTF-8 文本，每行一条 `domain:` 或 `keyword:` 规则，最大 1 MiB。检查过程不联网、不写入配置。
 
 ### 按平台选择入口
 
@@ -176,6 +179,10 @@ py -3 .\build_routing.py validate .\routing-template.json
 py -3 .\build_routing.py validate .\routing-claude-ecosystem.json --claude-ecosystem
 py -3 .\build_routing.py validate .\routing-claude-global.json --global-proxy --claude-ecosystem
 py -3 .\build_routing.py print-doh-domains
+# 一键导出多客户端格式（v2rayn / v2rayng / clash / singbox）：
+py -3 .\build_routing.py export-client --format clash --output .\clash-claude-split.yaml
+py -3 .\build_routing.py export-client --format singbox --output .\singbox-claude-split.json
+py -3 .\build_routing.py export-client --format v2rayng --output .\v2rayng-claude-split.json
 ```
 
 - 启用严格断网开关或要求最高出口一致性时，建议使用 [routing-claude-global.json](routing-claude-global.json)，将 `domainStrategy` 设为 `AsIs` 并把 [claude-doh-domains.txt](claude-doh-domains.txt) 绑定到远端加密 DNS。其他域名策略没有测过：选了遇到 IP 规则就先解析域名的策略（如 `IPOnDemand`）时，解析到两个 Anthropic IPv6 前缀的主机名可能在 IPv6 阻断那一条就被拦下，表现为打不开。
@@ -350,7 +357,7 @@ py -3 .\claude_local_data.py recover "<快照目录>" --destination "<已存在�
 | [Collect-WindowsEvidence.ps1](Collect-WindowsEvidence.ps1) · [Get-WindowsKillSwitchEvidence.ps1](Get-WindowsKillSwitchEvidence.ps1) | 统一体检在 Windows 上调用的只读采集器（汇总路由、DNS 与防火墙现状）；把一次受控探测与安全日志 5157 阻断事件关联起来的验收脚本 |
 | [desktop_check.py](desktop_check.py) · [Start-Check.cmd](Start-Check.cmd) | 本地图形体检、主动联网采样、脱敏分享 |
 | [network_monitor.py](network_monitor.py) · [live_network.py](live_network.py) · [share_report.py](share_report.py) | 持续采样、分阶段演练和固定字段导出 |
-| [environment_report.py](environment_report.py) · [audit_client_boundary.py](audit_client_boundary.py) · [audit_account_export.py](audit_account_export.py) · [inspect_unix_network.py](inspect_unix_network.py) | 统一三态环境体检与离线可打印 HTML 体检单导出、本地 MCP 桥接盘点、Claude 账号导出包离线脱敏自查（跨日时区冲突与短时多端切换）与跨平台只读网络审计 |
+| [environment_report.py](environment_report.py) · [audit_client_boundary.py](audit_client_boundary.py) · [audit_account_export.py](audit_account_export.py) · [risk_model.py](risk_model.py) · [inspect_unix_network.py](inspect_unix_network.py) | 统一三态环境体检与离线可打印 HTML 体检单导出、本地 MCP 桥接盘点、Claude 账号导出包离线脱敏自查、跨三层初级规则风险评估模型（`heuristic-v1`，含脱敏 JSONL 特征导出）与跨平台只读网络审计 |
 | [config_snapshot.py](config_snapshot.py) · [claude_local_data.py](claude_local_data.py) · [refresh_allowlists.py](refresh_allowlists.py) | 私有权限配置快照备份/还原（两者都拒绝符号链接；明文密钥检查只有 `claude_local_data.py` 有）与上游直连名单预览 |
 | [mobile/README.md](mobile/README.md) · `mobile/` | Android `v2rayNG` 8 条精简可扫规则（v28 纯 ASCII 二维码 + 显式代理兜底）、静态校验器与 iOS Shadowrocket 模板 |
 | [CHANGELOG.md](CHANGELOG.md) · [LICENSE](LICENSE) · [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) · [AUTO-UPDATE.md](AUTO-UPDATE.md) | 版本记录、MIT 许可、第三方参考声明与作者本机自动同步脚本的说明（默认不推送；脚本在 `tools/`，发布包里没有） |

@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1200" height="680" viewBox="0 0 1200 680" fill="none" role="img" aria-labelledby="dp-title dp-desc">
+  <title id="dp-title">桌面体检窗口与多客户端路由一键导出预览</title>
+  <desc id="dp-desc">左侧展示桌面图形体检窗口的三态汇总卡片、筛选条、16 项只读检查列表与单项排查提示；右侧展示同源 34 项生态规则一键导出为 v2rayN、v2rayNG、Clash/Mihomo 与 Sing-box 四类格式。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+      .mono { font-family: "Cascadia Code", "Consolas", "SFMono-Regular", monospace; }
+      .ink { fill: #1B2B3D; }
+      .muted { fill: #556474; }
+      .white { fill: #FFFFFF; }
+      .acc { fill: #1D5F8A; }
+      .ok { fill: #116249; }
+      .gap { fill: #A43219; }
+      .unk { fill: #8A5A12; }
+    </style>
+  </defs>
+
+  <!-- 背景底板 -->
+  <rect x="1" y="1" width="1198" height="678" rx="18" fill="#F6F4EE" stroke="#DFDACE"/>
+  <path d="M36 36H70" stroke="#1D5F8A" stroke-width="3.5" stroke-linecap="round"/>
+  <text x="82" y="41" class="acc" font-size="13.5" font-weight="700" letter-spacing="1">OPEN-BOX DESKTOP &amp; MULTI-CLIENT PREVIEW · 100% MIT</text>
+  <text x="36" y="76" class="ink" font-size="25" font-weight="700">开箱即用：桌面一键体检 + 四端路由一键导出</text>
+  <text x="1164" y="74" class="muted" text-anchor="end" font-size="14">零闭源黑箱 · 默认离线只读 · 双击 Start-Check.cmd 即用</text>
+
+  <!-- 左侧：桌面体检窗口 -->
+  <g transform="translate(36, 102)">
+    <rect x="0" y="0" width="700" height="542" rx="14" fill="#FFFEFB" stroke="#CFC9BA" stroke-width="1.5"/>
+    <!-- 顶栏 -->
+    <path d="M0 14C0 6.268 6.268 0 14 0H686C693.732 0 700 6.268 700 14V56H0V14Z" fill="#1F2A44"/>
+    <circle cx="24" cy="28" r="6" fill="#E06C65"/>
+    <circle cx="44" cy="28" r="6" fill="#E5B567"/>
+    <circle cx="64" cy="28" r="6" fill="#5CB88A"/>
+    <text x="86" y="34" class="white" font-size="15.5" font-weight="700">网络隐私体检  ·  桌面本地窗口</text>
+    <text x="676" y="33" fill="#BBD9EE" text-anchor="end" font-size="12.5">离线只读 · 不改防火墙</text>
+
+    <!-- 操作按钮行 -->
+    <g transform="translate(20, 72)">
+      <rect x="0" y="0" width="126" height="34" rx="7" fill="#1D5F8A"/>
+      <text x="63" y="22" class="white" text-anchor="middle" font-size="13" font-weight="700">一键离线体检</text>
+      <rect x="136" y="0" width="136" height="34" rx="7" fill="#EEF3F7" stroke="#CBD7E2"/>
+      <text x="204" y="22" class="ink" text-anchor="middle" font-size="12.5">连续采样 30 秒…</text>
+      <rect x="282" y="0" width="126" height="34" rx="7" fill="#E7F2F9" stroke="#99C2DE"/>
+      <text x="345" y="22" class="acc" text-anchor="middle" font-size="12.5" font-weight="700">导出多端路由…</text>
+      <rect x="418" y="0" width="114" height="34" rx="7" fill="#EEF3F7" stroke="#CBD7E2"/>
+      <text x="475" y="22" class="ink" text-anchor="middle" font-size="12.5">恢复与验收…</text>
+      <rect x="598" y="0" width="62" height="34" rx="7" fill="#F2F1EC" stroke="#D8D4C9"/>
+      <text x="629" y="22" class="muted" text-anchor="middle" font-size="12.5">停止</text>
+    </g>
+
+    <!-- 三态 KPI 卡片 -->
+    <g transform="translate(20, 120)">
+      <rect x="0" y="0" width="210" height="68" rx="10" fill="#EDF7F2" stroke="#B7DFC9"/>
+      <text x="16" y="24" class="ok" font-size="12.5" font-weight="700">已通过</text>
+      <text x="16" y="54" class="ok" font-size="24" font-weight="700">已核实项</text>
+      <text x="194" y="50" class="ok" text-anchor="end" font-size="12">点击筛选</text>
+
+      <rect x="225" y="0" width="210" height="68" rx="10" fill="#FDF1EE" stroke="#EBBAB0"/>
+      <text x="241" y="24" class="gap" font-size="12.5" font-weight="700">存在缺口（优先处理）</text>
+      <text x="241" y="54" class="gap" font-size="24" font-weight="700">缺口项</text>
+      <text x="419" y="50" class="gap" text-anchor="end" font-size="12">点击筛选</text>
+
+      <rect x="450" y="0" width="210" height="68" rx="10" fill="#FCF6EA" stroke="#E7CE9B"/>
+      <text x="466" y="24" class="unk" font-size="12.5" font-weight="700">待核实 / 外部盲区</text>
+      <text x="466" y="54" class="unk" font-size="24" font-weight="700">未实测项</text>
+      <text x="644" y="50" class="unk" text-anchor="end" font-size="12">诚实保留</text>
+    </g>
+
+    <!-- 筛选条 -->
+    <g transform="translate(20, 200)">
+      <rect x="0" y="0" width="70" height="24" rx="12" fill="#1F2A44"/>
+      <text x="35" y="16" class="white" text-anchor="middle" font-size="11.5" font-weight="600">全部 (16)</text>
+      <rect x="78" y="0" width="84" height="24" rx="12" fill="#F2F1EC" stroke="#D8D4C9"/>
+      <text x="120" y="16" class="gap" text-anchor="middle" font-size="11.5">仅看缺口</text>
+      <rect x="170" y="0" width="76" height="24" rx="12" fill="#F2F1EC" stroke="#D8D4C9"/>
+      <text x="208" y="16" class="ok" text-anchor="middle" font-size="11.5">仅看通过</text>
+      <rect x="254" y="0" width="84" height="24" rx="12" fill="#F2F1EC" stroke="#D8D4C9"/>
+      <text x="296" y="16" class="unk" text-anchor="middle" font-size="11.5">仅看待核实</text>
+    </g>
+
+    <!-- 检查列表 -->
+    <g transform="translate(20, 234)">
+      <rect x="0" y="0" width="660" height="190" rx="8" fill="#FFFFFF" stroke="#D8DFE6"/>
+      <rect x="1" y="1" width="658" height="30" rx="7" fill="#E7F2F9"/>
+      <text x="14" y="21" class="ink" font-size="12" font-weight="700">检查项（共 16 项）</text>
+      <text x="430" y="21" class="ink" font-size="12" font-weight="700">结论</text>
+      <text x="530" y="21" class="ink" font-size="12" font-weight="700">依据</text>
+
+      <!-- 行 1 -->
+      <text x="14" y="54" class="ink" font-size="12.5">本机网络证据采集</text>
+      <text x="430" y="54" class="ok" font-size="12.5" font-weight="700">已通过</text>
+      <text x="530" y="54" class="muted" font-size="12">本机配置</text>
+      <!-- 行 2 -->
+      <rect x="1" y="64" width="658" height="30" fill="#F4F8FB"/>
+      <text x="14" y="84" class="ink" font-size="12.5">宿主机原生客户端边界</text>
+      <text x="430" y="84" class="gap" font-size="12.5" font-weight="700">存在缺口</text>
+      <text x="530" y="84" class="muted" font-size="12">静态配置</text>
+      <!-- 行 3 -->
+      <text x="14" y="114" class="ink" font-size="12.5">本地 MCP / 宿主机桥接</text>
+      <text x="430" y="114" class="gap" font-size="12.5" font-weight="700">存在缺口</text>
+      <text x="530" y="114" class="muted" font-size="12">静态配置</text>
+      <!-- 行 4 -->
+      <rect x="1" y="124" width="658" height="30" fill="#F4F8FB"/>
+      <text x="14" y="144" class="ink" font-size="12.5">连续网络采样（30 秒）</text>
+      <text x="430" y="144" class="unk" font-size="12.5" font-weight="700">待核实</text>
+      <text x="530" y="144" class="muted" font-size="12">未实测</text>
+      <!-- 行 5 -->
+      <text x="14" y="174" class="ink" font-size="12.5">出口 IP 历史信誉与代理池库</text>
+      <text x="430" y="174" class="unk" font-size="12.5" font-weight="700">待核实</text>
+      <text x="530" y="174" class="muted" font-size="12">外部盲区</text>
+    </g>
+
+    <!-- 选中行中文排查建议 -->
+    <g transform="translate(20, 434)">
+      <rect x="0" y="0" width="660" height="44" rx="8" fill="#F6F9FC" stroke="#CFE0EC"/>
+      <text x="14" y="18" class="acc" font-size="11.5" font-weight="700">选中项排查建议（纯静态说明，不含敏感信息）：</text>
+      <text x="14" y="35" class="muted" font-size="11.5">高敏会话建议与宿主机原生客户端分离；如需核查导出包与三层风险，可点「恢复与验收…」。</text>
+    </g>
+
+    <!-- 底栏 -->
+    <g transform="translate(20, 492)">
+      <rect x="0" y="0" width="128" height="32" rx="7" fill="#EEF3F7" stroke="#CBD7E2"/>
+      <text x="64" y="21" class="ink" text-anchor="middle" font-size="12">打开离线工作台</text>
+      <text x="142" y="21" class="muted" font-size="12">只导出脱敏结论与依据标签，不写原始记录</text>
+      <rect x="524" y="0" width="136" height="32" rx="7" fill="#117258"/>
+      <text x="592" y="21" class="white" text-anchor="middle" font-size="12.5" font-weight="700">导出脱敏结论…</text>
+    </g>
+  </g>
+
+  <!-- 右侧：多客户端路由一键导出 + 账号复盘 -->
+  <g transform="translate(756, 102)">
+    <!-- 卡片 1：四客户端导出 -->
+    <rect x="0" y="0" width="408" height="332" rx="14" fill="#FFFEFB" stroke="#CFC9BA" stroke-width="1.5"/>
+    <text x="20" y="34" class="ink" font-size="16.5" font-weight="700">34 项生态规则 · 四客户端一键导出</text>
+    <text x="20" y="55" class="muted" font-size="12.5">与 build_routing.py 同源，支持命令行、桌面窗与离线网页</text>
+
+    <!-- 客户端标签 -->
+    <g transform="translate(20, 70)">
+      <rect x="0" y="0" width="84" height="28" rx="6" fill="#1D5F8A"/>
+      <text x="42" y="18" class="white" text-anchor="middle" font-size="12" font-weight="700">v2rayN</text>
+      <rect x="92" y="0" width="86" height="28" rx="6" fill="#E7F2F9" stroke="#99C2DE"/>
+      <text x="135" y="18" class="acc" text-anchor="middle" font-size="12" font-weight="700">v2rayNG</text>
+      <rect x="186" y="0" width="90" height="28" rx="6" fill="#EDF7F2" stroke="#9FD4B8"/>
+      <text x="231" y="18" class="ok" text-anchor="middle" font-size="12" font-weight="700">Clash/Mihomo</text>
+      <rect x="284" y="0" width="84" height="28" rx="6" fill="#FCF6EA" stroke="#E2C383"/>
+      <text x="326" y="18" class="unk" text-anchor="middle" font-size="12" font-weight="700">Sing-box</text>
+    </g>
+
+    <!-- 代码片段示意 -->
+    <rect x="20" y="110" width="368" height="162" rx="8" fill="#1B2436"/>
+    <text x="34" y="134" class="mono" fill="#8FB8DA" font-size="11.5"># Clash / Mihomo YAML (rules:)</text>
+    <text x="34" y="154" class="mono" fill="#F0B98D" font-size="11.5">- AND,((NETWORK,UDP),(DST-PORT,443)),REJECT</text>
+    <text x="34" y="174" class="mono" fill="#A9E0BE" font-size="11.5">- DOMAIN-SUFFIX,claude.ai,PROXY</text>
+    <text x="34" y="194" class="mono" fill="#A9E0BE" font-size="11.5">- DOMAIN-SUFFIX,withpersona.com,PROXY</text>
+    <text x="34" y="214" class="mono" fill="#A9E0BE" font-size="11.5">- IP-CIDR,160.79.104.0/21,PROXY,no-resolve</text>
+    <text x="34" y="234" class="mono" fill="#F0B98D" font-size="11.5">- IP-CIDR6,2607:6bc0::/48,REJECT,no-resolve</text>
+    <text x="34" y="254" class="mono" fill="#DCE6F2" font-size="11.5">- GEOSITE,cn,DIRECT  /  - MATCH,PROXY</text>
+
+    <text x="20" y="294" class="muted" font-size="12">· Android 随包 v28 纯 ASCII 二维码（1,486 B）离线直扫</text>
+    <text x="20" y="314" class="muted" font-size="12">· 命令行：<tspan class="mono" fill="#1D5F8A">build_routing.py export-client --format clash</tspan></text>
+
+    <!-- 卡片 2：事后取证与风险模型 -->
+    <rect x="0" y="350" width="408" height="192" rx="14" fill="#FFFEFB" stroke="#CFC9BA" stroke-width="1.5"/>
+    <text x="20" y="384" class="ink" font-size="16" font-weight="700">事后导出复盘 &amp; 三层初级风险模型</text>
+    <text x="20" y="408" class="muted" font-size="12.5">· <tspan class="mono" fill="#1B2B3D">audit_account_export.py</tspan>：零联网解析导出包，自动脱敏</text>
+    <text x="30" y="428" class="muted" font-size="12">检查跨日时区穿帮、短时多端/多网段切换与手机验证基线</text>
+    <text x="20" y="454" class="muted" font-size="12.5">· <tspan class="mono" fill="#1B2B3D">risk_model.py</tspan>（<tspan class="mono" fill="#1D5F8A">heuristic-v1</tspan>）：融合本机 + 日志 + 导出</text>
+    <text x="30" y="474" class="muted" font-size="12">输出可解释摩擦等级 + 4 项固定盲区，可导出脱敏 JSONL</text>
+    <rect x="20" y="492" width="368" height="34" rx="7" fill="#EDF7F2" stroke="#B7DFC9"/>
+    <text x="204" y="513" class="ok" text-anchor="middle" font-size="12" font-weight="700">纯文本全开源 · 零闭源 .so · 零遥测上报 · 零外部 CDN</text>
+  </g>
+</svg>
