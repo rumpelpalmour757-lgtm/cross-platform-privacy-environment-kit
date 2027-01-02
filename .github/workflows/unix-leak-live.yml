@@ -20,6 +20,7 @@ jobs:
         include:
           - { os: ubuntu-latest, build: linux-amd64, sha256: 330664c1c5e10594ca2800a92365459afff3edaf1fae23d8231704f9c136bdb6 }
           - { os: macos-15, build: darwin-arm64, sha256: 78918bc5ca590f6a49b0b225aea9c29d11d2239e547549fff0aa4b2d266ef50c }
+          - { os: macos-15-intel, build: darwin-amd64, sha256: 602f597092772871f6d86b7ab8ee182addc978467ab2373cfc779f6526acfd46 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
