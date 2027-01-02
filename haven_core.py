@@ -987,7 +987,9 @@ def setup(state):
     """The first-run list. `kind` says what the window may offer: nothing, install, or a page to open."""
     name, supported = system_name()
     client = running_client() or ("v2rayN" if client_settings(state) else None)
-    old = WINDOWS and (Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / "Claude Haven Workbench").exists()
+    # What an earlier edition put into the system, and who can take it out again.
+    old, remover = {True: (Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / "Claude Haven Workbench", "可以在它里面卸载"),
+                    False: (Path("/Library/LaunchDaemons/org.claudehaven.machine-watch.plist"), "用旧安装包里的 Uninstall.command 卸载")}[WINDOWS]
     rows = [
         {"name": "系统", "state": "ok" if supported else "warn", "note": name + ("，可以用" if supported else "，太旧，部分功能可能用不了")},
         {"name": "运行环境", "state": "ok", "note": "安装包自带，不用另装" if WINDOWS or MAC else "系统自带，安装时已经补齐"},
@@ -996,9 +998,9 @@ def setup(state):
         {"name": "Claude Code", **({"state": "ok", "note": "已经装好"} if claude_program()
                                    else {"state": "add", "note": "没找到，从官方下载", "install": "claude"})},
     ]
-    if WINDOWS:
-        rows.append({"name": "旧版本", "state": "warn" if old else "ok",
-                     "note": "还留着旧的工作台，可以在它里面卸载" if old else "没有残留"})
+    if WINDOWS or MAC:
+        left = old.exists()
+        rows.append({"name": "旧版本", "state": "warn" if left else "ok", "note": f"还留着旧版，{remover}" if left else "没有残留"})
     return {"rows": rows, "missing": sum(r["state"] in ("add", "self") for r in rows),
             "install": [r["install"] for r in rows if r.get("install")]}
 
@@ -1178,6 +1180,39 @@ def phones():
             "iphone": image(Path(__file__).with_name("ui") / "iphone-qr.svg", "svg+xml"),
             "rules": [{"name": r["remarks"], "way": WAYS[r["outboundTag"]]} for r in json.loads(phone_file("android"))],
             "url": IPHONE_URL, "dns": "https://cloudflare-dns.com/dns-query"}
+
+
+# The same rules as on the home page, for the programs on a computer.
+RULES = {"v2rayn": "已经保存。在 v2rayN 的「设置」里打开「路由设置」，添加一组规则，再从文件导入。",
+         "clash": "已经保存。用之前，把里面的 PROXY 换成你自己那个代理组的名字。",
+         "singbox": "已经保存。sing-box 启动前还要备好规则集文件，仓库说明里有下载办法。"}
+
+
+def rule_file(kind):
+    import build_routing
+    content, ending = build_routing.export_client_rules(kind)
+    return f"claude-haven-{kind}{ending}", content.encode("utf-8"), RULES[kind]
+
+
+# Whole-computer routing, which this kit's own tunnel does for programs that ignore the system proxy.
+WHOLE = {"none": ("off", "没设置"), "live": ("ok", "开着"), "active": ("warn", "开着，还没确认网络"), "idle": ("warn", "设置好了，没在运行"),
+         "record": ("warn", "只留有设置记录"), "unread": ("unknown", UNSURE)}
+
+
+def whole():
+    if not WINDOWS:
+        return None
+    import machine_network
+    state = machine_network.profile()
+    tone, value = WHOLE[state]
+    return {"state": tone, "value": value, "set": state != "none", "running": state in ("live", "active")}
+
+
+def whole_change(undo):
+    import machine_network
+    if machine_network.launch(machine_network.UNDO if undo else machine_network.INSTALL):
+        return {"done": True, "text": "已经打开向导，它会一步步问你。做完后回来点重新检查。"}
+    return {"done": False, "text": "向导没有打开。没有改任何设置。"}
 
 
 def open_folder(path):

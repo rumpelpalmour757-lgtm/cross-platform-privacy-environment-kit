@@ -29,15 +29,16 @@ internal static class Setup
 {
     const string App = "Claude Haven", Exe = App + ".exe", TaskName = "ClaudeHavenMachineWatch";
     const string Owner = "Claude Haven machine monitor v1 ", Service = "S-1-5-19";
-    const string Account = "HavenProtected", Comment = "Claude Haven dedicated account";
     static readonly string Programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
     static readonly string Menu = Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
     static readonly string Install = Path.Combine(Programs, App), Binary = Path.Combine(Install, Exe);
     static readonly string Receipt = Path.Combine(Install, ".haven-install"), State = Path.Combine(Install, "state");
     static readonly string Desktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
     static readonly string[] Shortcuts = { Path.Combine(Menu, App + ".lnk"), Path.Combine(Desktop, App + ".lnk") };
-    const string RemoveExe = "卸载.exe", GuardExe = "专用保护.exe";
-    static readonly string Remover = Path.Combine(Install, RemoveExe), GuardTool = Path.Combine(Install, GuardExe);
+    const string RemoveExe = "卸载.exe";
+    static readonly string Remover = Path.Combine(Install, RemoveExe);
+    // Up to v0.9.0 the application could also guard a separate Windows account. This file marks that it did.
+    static readonly string OldGuard = Path.Combine(Programs, "ClaudeHavenAccountGuard", "desktop.install");
     const string AppsKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + App;
     static readonly Assembly Self = Assembly.GetExecutingAssembly();
     static readonly List<string> Entries = new List<string>();
@@ -130,7 +131,7 @@ internal static class Setup
             {
                 Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0, why);
                 if (installed && (path == State || path == Receipt)) continue;
-                if (installed && (path == Remover || path == GuardTool)) { Regular(path); continue; }
+                if (installed && path == Remover) { Regular(path); continue; }
                 string digest;
                 Require(Digests.TryGetValue(path.Substring(root.Length + 1), out digest), why);
                 if (digest == "-")
@@ -468,11 +469,8 @@ internal static class Setup
                 }
                 stage = 23;
                 Verify(Install, false);
-                foreach (string path in new[] { GuardTool, Remover })
-                {
-                    Unpack(package, Path.GetFileName(path), path);
-                    tools.Add(path);
-                }
+                Unpack(package, RemoveExe, Remover);
+                tools.Add(Remover);
             }
             Directory.CreateDirectory(State, Permissions(true));
             state = true;
@@ -508,48 +506,17 @@ internal static class Setup
         }
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct UserInfo
-    {
-        public string Name, FullName, Description;
-        public uint Flags;
-        public IntPtr Sid;
-    }
-    [DllImport("netapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    static extern uint NetUserGetInfo(string server, string account, uint level, out IntPtr buffer);
-    [DllImport("netapi32.dll")]
-    static extern uint NetApiBufferFree(IntPtr buffer);
-
-    static bool AccountExists()
-    {
-        IntPtr buffer;
-        uint result = NetUserGetInfo(null, Account, 23, out buffer);
-        if (result == 2221) return false; // NERR_UserNotFound
-        Require(result == 0, "无法读取本机专用账户。");
-        try
-        {
-            var user = (UserInfo)Marshal.PtrToStructure(buffer, typeof(UserInfo));
-            Require(user.Name == Account && user.Description == Comment && (user.Flags & 2) == 0,
-                    "已有同名账户不符合条件，未更改该账户。");
-            return true;
-        }
-        finally { NetApiBufferFree(buffer); }
-    }
-
     // An earlier version that this setup can replace. v0.9.0 had the same receipt and task, but no Settings entry.
     static bool Updatable() { return Exists(Install) && Exists(Receipt) && Listed() == Exists(Remover); }
 
-    static void WaitForWindow()
+    static void WaitForWindow(Running open = Running.Other | Running.Guard)
     {
         var timer = Stopwatch.StartNew();
         for (;;)
         {
-            var running = Processes();
-            bool open = (running & Running.Other) != 0;
-            if (!open && (running & Running.Guard) == 0) return;
+            if ((Processes() & open) == 0) return;
             if (timer.Elapsed.TotalSeconds < 15) { Thread.Sleep(250); continue; }  // A closed window needs a moment to end.
-            throw new Failure(open ? "Claude Haven 窗口还开着。请关闭后再试一次。"
-                                   : "专用保护进程仍在运行，没有改动程序文件。");
+            throw new Failure("Claude Haven 窗口还开着。请关闭后再试一次。");
         }
     }
 
@@ -574,8 +541,17 @@ internal static class Setup
                     && old <= new Version(Self.GetName().Version.ToString(3)), "已经装着更新的版本，没有改动。");
         }
         stage = 51;
-        Require(!Exists(Path.Combine(Programs, "ClaudeHavenAccountGuard")), "专用账户保护开着。请先在旧版工具里撤销，再更新。");
-        Require(!OwnsNetwork(id), "整机网络正由 Claude Haven 管理。请先在旧版工具里撤销，再更新。");
+        Require(!OwnsNetwork(id), "整机网络正由 Claude Haven 管理。请先在 Claude Haven 里撤销，再更新。");
+        if (Exists(OldGuard))
+        {
+            // This version has no such guard. The installed version still knows how to take its own one back.
+            WaitForWindow(Running.Other);
+            // v0.9.0 can give up while its own port is still closing. It continues where it stopped.
+            for (int i = 0; i < 3 && Exists(OldGuard); i++) Run(Binary, "--guard-remove", false);
+            Require(!Exists(OldGuard) && !Exists(Path.GetDirectoryName(OldGuard)),
+                    "专用账户保护没有撤掉，程序没有更新。请先注销那个账户，再试一次。");
+            notice += "专用账户保护已经撤掉。那个账户以后照常上网，账户和里面的文件都还在。";
+        }
         stage = 55;
         if (!Exists(RecoveryFolder) || ForeignRecovery()) { ReplaceApp(id, wasListed, listing); return; }
         // Its settings, its history and the protection in force stay. The task belongs to one installation number.
@@ -662,28 +638,6 @@ internal static class Setup
         }
     }
 
-    static void Guard()
-    {
-        stage = 30;
-        Require(!quiet, "专用保护需要本人确认。");
-        if (!Confirm("要启用 Claude 专用保护吗？只限制专用账户联网，需要配置本机代理。请先注销专用账户。")) return;
-        Installed();
-        stage = 31;
-        if (!AccountExists())
-        {
-            if (!Confirm("新建标准账户 HavenProtected？请在 Windows 控制台输入两次新账户密码。"
-                         + "卸载后会保留这个账户。选「否」只保留基础监测。")) return;
-            // net.exe prompts in its own console. No password enters this process.
-            Require(Run(Path.Combine(Environment.SystemDirectory, "net.exe"),
-                        "user " + Account + " * /add \"/comment:" + Comment + "\"", true) == 0 && AccountExists(),
-                    "未能创建专用账户。基础监测仍可用。");
-        }
-        stage = 32;
-        Installed();
-        int result = Run(Binary, "--guard-install", false);
-        Require(result == 0 || result == 2, "专用保护未完成。请先核对配置，基础监测仍可用。");
-    }
-
     // A whole-computer network profile belongs to this copy only if it carries this receipt.
     static bool OwnsNetwork(string id)
     {
@@ -700,7 +654,6 @@ internal static class Setup
 
     static void DeleteTools(string id)
     {
-        if (Exists(GuardTool)) { Regular(GuardTool); File.Delete(GuardTool); }
         if (!Exists(Remover)) return;
         Regular(Remover);
         if (!Remover.Equals(Self.Location, StringComparison.OrdinalIgnoreCase)) { File.Delete(Remover); return; }
@@ -739,20 +692,6 @@ internal static class Setup
     {
         stage = 40;
         string id = Installed();
-        string guard = Path.Combine(Programs, "ClaudeHavenAccountGuard");
-        if (Exists(guard))
-        {
-            Local(guard);
-            string marker = Path.Combine(guard, "desktop.install");
-            if (Exists(marker))
-            {
-                stage = 41;
-                Regular(marker);
-                Require(!quiet, "移除专用保护需要本人确认。");
-                Require(Run(Binary, "--guard-remove", false) == 0 && !Exists(marker),
-                        "专用保护尚未移除，已保留程序和基础监测。");
-            }
-        }
         stage = 46;
         RemoveRecovery();  // First, because it can hold the whole computer offline.
         if (OwnsNetwork(id))
@@ -853,6 +792,8 @@ internal static class Setup
             if (!quiet && !Confirm(update
                     ? "这台电脑已经装过 Claude Haven。要更新到这一版吗？\n\n"
                       + "你的选择和备份都会留着。中途失败会换回原来的版本。网络不会断。"
+                      + (Exists(OldGuard) ? "\n\n这台电脑开着专用账户保护。新版取消了这个功能，更新时会先撤掉它。"
+                                            + "请先注销那个账户。账户和里面的文件都会留着。" : "")
                     : "要在这台电脑上安装 Claude Haven 吗？\n\n"
                       + "会装好 Claude Haven，并在开机时检查网络状态。不改代理、路由、时区和防火墙，网络不会断。\n"
                       + "中途失败会自动撤回。以后可在「设置 > 应用」里卸载。")) return 0;
@@ -861,13 +802,10 @@ internal static class Setup
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
             if (!quiet) OpenApp();
 #elif REMOVE
-            if (!quiet && !Confirm("要卸载 Claude Haven 吗？\n\n由它配置的专用保护、防泄漏、自动恢复和整机网络会一并撤销，"
-                                 + "请先注销专用账户。你的代理软件、账户和个人文件都会保留。")) return 0;
+            if (!quiet && !Confirm("要卸载 Claude Haven 吗？\n\n由它配置的防泄漏、自动恢复和整机网络会一并撤销。"
+                                 + "你的代理软件和个人文件都会保留。")) return 0;
             Work("正在卸载，请稍候…", RemoveApp);
             if (!quiet) MessageBox.Show("已卸载 Claude Haven。", App);
-#elif GUARD
-            Connect();
-            Guard();
 #else
 #error A fixed action is required.
 #endif

@@ -169,6 +169,15 @@ def check():
         return {"matched": False, "message": "无法读取系统时区。请检查系统工具及读取权限，手动核对台北时区与自动时区开关。"}
 
 
+def fixed():
+    """True only when Taipei is confirmed and the computer will not change it by itself."""
+    system = platform.system()
+    if system not in ("Windows", "Darwin"):
+        return False
+    state = _observe(system)
+    return state.taipei is True and state.plus_eight is True and state.automatic is False
+
+
 def apply():
     """Called only after explicit confirmation. Never change the clock or time sync."""
     try:

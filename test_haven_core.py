@@ -656,6 +656,61 @@ class MacTests(unittest.TestCase):
             self.assertEqual(check.path('192.168.1.1'), 'unknown')
 
 
+class MovedToolsTests(unittest.TestCase):
+    """What only the older window could do before it went."""
+    def test_rules_for_a_computer_are_the_repository_s_own(self):
+        import build_routing
+        api = haven_window.Api(core.State())
+        with patch.object(api, '_save', side_effect=lambda *a: a):
+            for kind, ending in (('v2rayn', '.json'), ('clash', '.yaml'), ('singbox', '.json')):
+                name, data, text = api.rule_file(kind)
+                self.assertEqual((data.decode(), name), (build_routing.export_client_rules(kind)[0], f'claude-haven-{kind}{ending}'))
+                self.assertIn('已经保存', text)
+            self.assertEqual(json.loads(api.rule_file('v2rayn')[1]),
+                             json.loads((Path(core.__file__).with_name('routing-claude-ecosystem.json')).read_bytes()))
+            self.assertRaises(ValueError, api.rule_file, '../x')
+
+    def test_whole_computer_routing_says_what_it_read_and_only_opens_the_guide(self):
+        import machine_network
+        with patch.object(core, 'WINDOWS', False):
+            self.assertIsNone(core.whole())
+        api = haven_window.Api(core.State())
+        with patch.object(core, 'WINDOWS', True):
+            for state, shown, kept, running in (('none', 'off', False, False), ('live', 'ok', True, True), ('active', 'warn', True, True),
+                                                ('idle', 'warn', True, False), ('record', 'warn', True, False), ('unread', 'unknown', True, False)):
+                with patch.object(machine_network, 'profile', return_value=state):
+                    seen_ = api.whole()
+                    self.assertEqual((seen_['state'], seen_['set'], seen_['running']), (shown, kept, running))
+            for what, command in (('set', machine_network.INSTALL), ('undo', machine_network.UNDO)):
+                for opened in (True, False):
+                    with patch.object(machine_network, 'launch', return_value=opened) as launch:
+                        self.assertIs(api.whole(what)['done'], opened)
+                        launch.assert_called_once_with(command)
+
+    def test_no_way_back_to_the_older_window_or_the_dedicated_account(self):
+        page = haven_window.document()
+        for word in ('旧版工具', '旧版界面', '专用账户', 'classic'):
+            self.assertNotIn(word, page)
+        source = Path(haven_window.__file__).read_text('utf-8')
+        self.assertNotIn('desktop_check', source)
+        with patch.object(core, 'WINDOWS', True), patch.object(haven_window, '_webview2', return_value=None), \
+                patch.object(haven_window, '_tell') as tell, patch.object(haven_window, '_ask', return_value=False) as ask:
+            self.assertFalse(haven_window.available())
+            tell.assert_not_called()
+            with patch.object(haven_window, '_add_webview2', side_effect=OSError):
+                ask.return_value = True
+                self.assertFalse(haven_window.available())
+            self.assertIn('没有装上', tell.call_args.args[0])
+
+    def test_first_run_names_an_older_edition_that_is_still_there(self):
+        with TemporaryDirectory() as folder, patch.object(core, 'WINDOWS', True), patch.object(core, 'system_name', return_value=('Windows 11', True)), \
+                patch.object(core, 'running_client', return_value='v2rayN'), patch.object(core, 'claude_program', return_value=Path('x')), \
+                patch.object(core, 'client_settings', return_value=None), patch.dict(os.environ, ProgramFiles=folder):
+            self.assertEqual(core.setup({})['rows'][-1]['note'], '没有残留')
+            (Path(folder) / 'Claude Haven Workbench').mkdir()
+            self.assertEqual(core.setup({})['rows'][-1]['state'], 'warn')
+
+
 class PhoneTests(unittest.TestCase):
     def test_the_app_hands_out_the_repository_files_unchanged(self):
         root = Path(core.__file__).with_name('mobile')

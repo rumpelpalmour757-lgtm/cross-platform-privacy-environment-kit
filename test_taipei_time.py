@@ -211,5 +211,18 @@ class NativeAdapterTests(unittest.TestCase):
                 tz._run("some-tool-on-path")
 
 
+class Fixed(unittest.TestCase):
+    def test_only_explicit_taipei_with_automatic_off_passes(self):
+        with patch.object(tz, "apply") as apply:
+            for name in ("Darwin", "Windows", "Linux"):
+                for zone in (True, False):
+                    for offset in (True, False):
+                        for automatic in (True, False, None):
+                            with patch.object(tz.platform, "system", return_value=name), \
+                                    patch.object(tz, "_observe", return_value=tz._State(zone, offset, automatic)):
+                                self.assertEqual(tz.fixed(), name != "Linux" and zone and offset and automatic is False)
+            apply.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

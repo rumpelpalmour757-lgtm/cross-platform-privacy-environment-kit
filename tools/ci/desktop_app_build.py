@@ -19,8 +19,6 @@ TARGETS = {
     "macos-arm64": ("darwin", "arm64"),
     "linux": ("linux", "x86_64"),
 }
-COLLECTORS = ("audit_client_boundary.py", "claude_local_data.py", "Collect-WindowsEvidence.ps1",
-              "inspect_unix_network.py")
 
 
 def run(command, *, cwd=ROOT, **options):
@@ -68,9 +66,9 @@ def freeze(toolkit, work, mac):
         sys.executable, "-I", "-B", "-m", "PyInstaller", "--clean", "--noconfirm",
         "--onedir", "--windowed", "--noupx", "--name", APP,
         "--paths", toolkit, "--distpath", dist, "--workpath", work / "build", "--specpath", work,
-        "--icon", toolkit / ("docs/images/logo.png" if mac else "docs/images/logo.ico"), "--add-data", f"{toolkit / 'docs'}:docs",
+        "--icon", toolkit / ("docs/images/logo.png" if mac else "docs/images/logo.ico"),
+        "--add-data", f"{toolkit / 'docs/images'}:docs/images",
         "--add-data", f"{toolkit / 'ui'}:ui", "--add-data", f"{toolkit / 'leak-check.html'}:.",
-        "--add-data", f"{toolkit / 'workbench.ico'}:.",
         "--add-data", f"{toolkit / 'config_snapshot.py'}:.",  # Each v2rayN backup takes a copy along to restore itself.
         *(x for name in ("android-v2rayng-claude-routing.json", "android-v2rayng-claude-routing-qr.png",
                          "shadowrocket-local-proxy.conf") for x in ("--add-data", f"{toolkit / 'mobile' / name}:mobile")),
@@ -79,13 +77,9 @@ def freeze(toolkit, work, mac):
     for name in ("pywebview", "bottle", "proxy_tools", "typing_extensions", "truststore",
                  *(("pyobjc-core",) if mac else ("pythonnet", "clr_loader", "cffi"))):
         command.extend(["--copy-metadata", name])  # Their licence texts travel with the application.
-    for name in (*COLLECTORS, *(() if mac else ("Manage-WindowsKillSwitch.ps1",))):
-        command.extend(["--add-data", f"{toolkit / name}:collectors"])
+    if not mac:
+        command.extend(["--add-data", f"{toolkit / 'Manage-WindowsKillSwitch.ps1'}:collectors"])
     if mac:
-        terminal = work / "Claude-Code.command"
-        terminal.write_bytes(b"#!/bin/sh\nexec '/Applications/Claude Haven.app/Contents/MacOS/Claude Haven' --protected-cli\n")
-        terminal.chmod(0o755)
-        command.extend(["--add-data", f"{terminal}:."])
         command.extend(["--osx-bundle-identifier", BUNDLE_ID, "--target-arch", platform.machine()])
     env = dict(os.environ, PYINSTALLER_CONFIG_DIR=str(work / "cache"),
                PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR="1",
@@ -101,20 +95,9 @@ def verify_mac(bundle):
     if info["CFBundleIdentifier"] != BUNDLE_ID or info["CFBundleExecutable"] != APP:
         raise ValueError("Wrong application metadata")
     exe = app / "Contents/MacOS" / APP
-    if not os.access(app / "Contents/Resources/Claude-Code.command", os.X_OK):
-        raise ValueError("Missing protected Terminal entry")
     run(["/usr/bin/lipo", exe, "-verify_arch", platform.machine()])
     run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--all-architectures", app])
     return exe
-
-
-def archive_and_verify(bundle, archive, verified):
-    verify_mac(bundle)
-    run([sys.executable, "-I", "-B", "tools/desktop/macos/seal.py", bundle])
-    # ditto preserves the app's relative framework links and executable bits.
-    run(["/usr/bin/ditto", "-c", "-k", "--norsrc", bundle, archive])
-    run(["/usr/bin/ditto", "-x", "-k", archive, verified])
-    return verify_mac(verified)
 
 
 def version():
@@ -179,8 +162,7 @@ def smoke(exe, cwd):
     # Run outside the checkout using the extracted files. No source imports,
     # account data, online checks or privileged operations are needed.
     for arguments, expected in ((["--self-test"], 0), (["--monitor", "unexpected"], 2),
-                                (["--protected-cli"], 2),
-                                (["--guard-install", "unexpected"], 2)):
+                                (["--guard-install"], 2), (["--classic"], 2)):
         result = subprocess.run([exe, *arguments], cwd=cwd, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=100)
         if result.returncode != expected or (expected == 0 and result.stdout.strip() != b"HAVEN_DESKTOP_OK"):
@@ -197,34 +179,24 @@ def main():
     output = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "haven-desktop"
     output.mkdir()
     bundle = output / "bundle"
-    verified = output / "verified"
     mac = sys.platform == "darwin"
-    archive = output / f"Claude-Haven-{target}.zip"  # macOS only: the edition with the dedicated account guard.
     setup = output / {"win32": f"Claude-Haven-Setup-{target}.exe", "darwin": f"Claude-Haven-{target}.dmg",
                       "linux": f"Claude-Haven-{target}.deb"}[sys.platform]
     toolkit = stage_sources(bundle, mac)
     if sys.platform == "linux":
         linux_package(toolkit, setup)
         return finished(setup)
-    # The older window looks for its icon under the name that the source deployment gives it.
-    shutil.copyfile(toolkit / "docs/images/logo.ico", toolkit / "workbench.ico")
     freeze(toolkit, output / "work", mac)
-    if mac:
-        exe = archive_and_verify(bundle, archive, verified)
-        if not (verified / "Toolkit/desktop_check.py").is_file():
-            raise ValueError("Missing toolkit")
-    else:
-        exe = bundle / APP / f"{APP}.exe"
+    exe = verify_mac(bundle) if mac else bundle / APP / f"{APP}.exe"
     smoke(exe, output)
     (mac_image if mac else windows_setup)(bundle, setup)
-    finished(*((setup, archive) if mac else (setup,)))
+    finished(setup)
 
 
-def finished(*paths):
-    for path in paths:
-        with path.open("rb") as f:
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
-        print(f"Built. SHA-256 {digest}  {path.name}  {path.stat().st_size / 2**20:.1f} MiB")
+def finished(path):
+    with path.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    print(f"Built. SHA-256 {digest}  {path.name}  {path.stat().st_size / 2**20:.1f} MiB")
 
 
 if __name__ == "__main__":

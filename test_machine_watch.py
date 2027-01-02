@@ -10,8 +10,8 @@ import machine_watch as app
 
 class HostWatch(unittest.TestCase):
     def test_start_offline_then_wifi_mobile_and_resume(self):
-        with patch.object(app, 'platform_filter') as adapter, patch.object(app, 'routes') as routes, \
-                patch.object(app, 'fixed_taipei', return_value=True), patch.object(app.time, 'monotonic') as now:
+        with patch.object(app, '_platform') as adapter, patch.object(app, 'routes') as routes, \
+                patch.object(app.taipei_time, 'fixed', return_value=True), patch.object(app.time, 'monotonic') as now:
             tokens = [None, b'wifi', b'wifi', b'mobile', b'mobile', None, b'mobile', b'mobile']
             adapter.return_value.network_token.side_effect = tokens
             routes.side_effect = ['tun', 'mixed', 'direct', 'tun']
@@ -27,8 +27,8 @@ class HostWatch(unittest.TestCase):
             self.assertNotIn('mobile', str(values))
 
     def test_invalid_uplink_or_missing_route_never_reuses_an_old_result(self):
-        with patch.object(app, 'platform_filter') as adapter, patch.object(app, 'routes') as routes, \
-                patch.object(app, 'fixed_taipei', side_effect=[True, False, OSError()]):
+        with patch.object(app, '_platform') as adapter, patch.object(app, 'routes') as routes, \
+                patch.object(app.taipei_time, 'fixed', side_effect=[True, False, OSError()]):
             adapter.return_value.network_token.side_effect = [b'a', OSError(), b'', 'bad', b'b', b'c']
             routes.side_effect = ['tun', OSError(), 'direct']
             monitor = app.Monitor()
@@ -95,7 +95,7 @@ class HostWatch(unittest.TestCase):
 
     def test_nonservice_invocation_is_read_only(self):
         with patch.object(app, 'service_identity', return_value=False), patch.object(app, 'publish') as write, \
-                patch.object(app, 'platform_filter') as probe:
+                patch.object(app, '_platform') as probe:
             self.assertNotEqual(app.run(), 0)
             write.assert_not_called()
             probe.assert_not_called()

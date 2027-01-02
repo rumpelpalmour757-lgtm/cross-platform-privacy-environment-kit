@@ -103,7 +103,7 @@ def _opened():
     return [(f'{family} opened', layer, True, 15, []) for family, layer in LAYERS.items()]
 
 
-class _Engine(wfp._Engine):
+class _Engine:
     def __init__(self, dynamic=False):
         self.api, self.handle = wfp._dll('fwpuclnt'), wfp.PTR()
         session = _Session(flags=1) if dynamic else None  # FWPM_SESSION_FLAG_DYNAMIC

@@ -82,7 +82,7 @@ def identify_window():
 
 class Home:
     """One ordinary-user window. The recording lives across page changes."""
-    PAGES = {'home': '环境总览', 'network': '网络与分流', 'safety': '防护与账户',
+    PAGES = {'home': '环境总览', 'network': '网络与分流', 'safety': '防护与时区',
              'observe': '断流观察', 'events': '事件回看', 'resources': '系统资源', 'backup': '备份与还原'}
 
     def __init__(self, root, *, refresh=True):
@@ -239,10 +239,6 @@ class Home:
                    ('导出分流规则…', lambda: desktop_check.RoutingExportDialog(self.root)),
                    ('检查出口…', self.probe)])
         self.table('network')
-        self.card('safety', 'Claude 专用账户',
-                  '需要独立的本机标准账户和本机代理。启用后限制该账户下的出站连接，其他账户保留各自设置。请先注销专用账户。',
-                  [('启用专用保护…', lambda: self.launch('--guard-install')),
-                   ('撤销专用保护…', lambda: self.launch('--guard-remove'))])
         self.card('safety', '时区和出口保护',
                   '手动出口核对只检查当前路径。变更系统时区会影响所有账户。规则已启用不代表拦截已经实测。',
                   [('时区与出口核对…', self.guard), ('双账户与规则复核…', self.review)])
@@ -263,7 +259,7 @@ class Home:
                 (title, lambda c=client, m=mode: self.files(c, m))
                 for title, mode in [('新建快照…', 'backup'), ('验证…', 'verify'), ('提取到新目录…', 'recover')]])
         self.card('backup', '撤销本工作台的整机设置',
-                  '停止本工作台托管的隧道，移除对应的登录任务，按记录还原时区。可能短暂断网。专用保护请到防护与账户中单独撤销。',
+                  '停止本工作台托管的隧道，移除对应的登录任务，按记录还原时区。可能短暂断网。',
                   [('撤销整机设置…', lambda: self.launch(machine_network.UNDO))])
 
     def textbox(self, key):

@@ -65,6 +65,8 @@ if (name === 'install') {
     await picture('sos');
     await page('guard');
     answer.guard = [await read(`seen.tiles.guard.value`)];
+    await until(`!!me.whole`, 30);
+    answer.whole = [await read(`me.whole.value`), await text('.sws')];
     await picture('guard');
     await press('[data-act=startup]');
     await until(`me.startup === true`, 15);
@@ -89,9 +91,10 @@ if (name === 'install') {
     await picture('phone-code');
     await press('#big button');
     await press('[data-act=phone][data-arg=iphone]');
-    answer.phone = await text('.sws');
+    answer.phone = await text('.page');
     await picture('phone-iphone');
     await page('more');
+    answer.settings = await text('.page');
     await picture('settings');
   } else if (name === 'resume') {
     await page('guard');

@@ -522,11 +522,6 @@ class DesktopCheck:
         state.pack(anchor="w", pady=12)
         ttk.Label(body, text="联网后自动检查，切换网络后重新读取。继续使用原来的网络代理和国内分流。"
                   "路由抽查无法证明外网连通或应用已受保护。", wraplength=440).pack(anchor="w")
-        ttk.Separator(body).pack(fill="x", pady=15)
-        ttk.Label(body, text="Claude 专用保护", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
-        ttk.Label(body, text="可在安装时单独开启。启用后，守护会在后台核对账户隔离、台北时区和代理出口。"
-                  "使用 Claude 时请从专用账户打开本软件，查看实时放行状态。",
-                  wraplength=440).pack(anchor="w", pady=10)
         ttk.Button(body, text="关闭", command=window.destroy).pack(anchor="e")
 
         def update():
@@ -651,15 +646,6 @@ class DesktopCheck:
 
 
 def main():
-    import haven_start
-    if haven_start.dedicated_login():
-        result = haven_start.main()
-        if result == 1 and getattr(sys, "frozen", False):
-            from tkinter import messagebox
-            messagebox.showerror("Claude Haven · 专用保护尚未就绪",
-                                 "尚未确认专用保护，已取消启动。请注销专用账户，回到管理员账户确认已完成"
-                                 "专用保护设置。Mac 首次配置后需要重启。")
-        return result
     try:
         import tkinter as tk
         from tkinter import ttk

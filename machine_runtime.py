@@ -3,7 +3,6 @@ import ctypes as c
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import stat
@@ -14,7 +13,7 @@ import time
 import workbench_deploy
 
 from config_snapshot import check_ancestors, checked_stat
-import haven_service as service
+import haven_system
 import machine_inventory
 import machine_tunnel as tunnel
 import net_probe
@@ -24,11 +23,11 @@ import windows_haven
 
 
 def home():
-    return service._known(0x26) / 'Claude Haven Network'
+    return haven_system._known(0x26) / 'Claude Haven Network'
 
 
 def _options():
-    system = service._system()
+    system = haven_system._system()
     return dict(env={'SystemRoot': str(system.parent), 'WINDIR': str(system.parent),
                      'TEMP': str(system.parent / 'Temp'), 'TMP': str(system.parent / 'Temp'),
                      'PATH': str(system), 'PSModulePath': str(system / 'WindowsPowerShell/v1.0/Modules')},
@@ -36,7 +35,7 @@ def _options():
 
 
 def ps(script, **values):
-    system = service._system()
+    system = haven_system._system()
     opt = _options()
     opt['env'].update(values)
     prefix = ("$ErrorActionPreference='Stop'; $ProgressPreference=$WarningPreference='SilentlyContinue'; "
@@ -109,7 +108,7 @@ def _zone_state():
     if kind != winreg.REG_DWORD or start not in (2, 3, 4):
         raise ValueError
     # tzutil /g includes the optional _dstoff suffix.
-    name = zone._run(service._system() / 'tzutil.exe', '/g')
+    name = zone._run(haven_system._system() / 'tzutil.exe', '/g')
     if not re.fullmatch(r"[A-Za-z0-9._ +()'-]{1,160}", name):
         raise ValueError
     return {'name': name, 'start': start}
@@ -122,7 +121,7 @@ def restore_zone(before):
     current = _zone_state()
     # Restore only values still at our target. Preserve intervening user changes.
     if current['name'] == zone.WINDOWS_ZONE and current['name'] != before['name']:
-        zone._run(service._system() / 'tzutil.exe', '/s', before['name'])
+        zone._run(haven_system._system() / 'tzutil.exe', '/s', before['name'])
         if _zone_state()['name'] != before['name']:
             raise OSError
     if current['start'] == 4 and before['start'] in (2, 3):
@@ -514,7 +513,7 @@ def provision(exe, profile, change_zone, verify, step):
     ready = False
     written = []
     try:
-        service._run(service._system() / 'icacls.exe', folder, '/inheritance:r', '/grant:r',
+        haven_system._run(haven_system._system() / 'icacls.exe', folder, '/inheritance:r', '/grant:r',
                      '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
         for name, data in [*payload.items(), ('receipt.json', tunnel.encode(record))]:
             written.append(name)
