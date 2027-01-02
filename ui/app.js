@@ -197,30 +197,45 @@ function cleaning() {
   if (!c) return head(clean.text ? '现在不能清理' : '正在看', clean.text || '只看，不动任何东西', back + (clean.text ? button('clean', '再看一次', 1) : ''));
   const two = (group, id, on, yes, no) => `<div class="bt pick">${[[1, yes], [0, no]].map(([v, t]) => `<button data-act="cleanpick" data-arg="${esc(`${group} ${v} ${id}`)}" aria-pressed="${!!on === !!v}"${working ? ' disabled' : ''}>${t}</button>`).join('')}</div>`;
   const row = (name, note, size, pick, warn = '') => `<div><div><b>${esc(name)}</b><p>${esc(note)}</p>${warn && `<p class="effect">${warn}</p>`}</div><div class="amount">${esc(size)}</div>${pick}</div>`;
-  const total = c.caches.reduce((n, r) => n + (clean.caches[r.id] ? r.bytes : 0), clean.data ? c.data.bytes : 0);
-  return head(busy ? '正在备份和核对' : `选中了 ${bytes(total)}`, busy ? '还没有清理任何东西' : '现在只是看，什么都没动', back + button('cleanrun', busy ? '已完成 0%' : '备份，然后清理', 1))
+  const full = c.standard?.desktop;
+  const total = c.caches.reduce((n, r) => n + (clean.caches[r.id] ? r.bytes : 0), clean.full_desktop ? full.bytes : clean.data ? c.data.bytes : 0);
+  return head(busy ? '正在备份和核对' : clean.reset_id && !total ? '已选重置设备 ID' : `选中了 ${bytes(total)}`, busy ? '还没有清理任何东西' : '现在只是看，什么都没动', back + button('cleanrun', busy ? '已完成 0%' : '备份，然后清理', 1))
     + (c.open ? '<div class="note"><b>Claude 还开着</b><br>先自己关掉所有 Claude Code 窗口，再从菜单里退出 Claude 桌面版。软件不会替你关。</div>' : '')
     + `<h4>缓存和日志</h4><div class="sws">${c.caches.map(r => row(r.title, `${r.note}，${r.count} 个文件`, bytes(r.bytes), two('caches', r.id, clean.caches[r.id], '要清', '留着'))).join('') || '<div><p>没有可以清的，已经很干净。</p></div>'}</div>`
-    + `<h4>关掉用不上的工具</h4><p>这些每次打开都占 Claude 的上下文。关掉的随时能再打开。要看准数，在 Claude Code 里输入 /context。</p>`
+    + (c.standard?.warnings || []).map(note => `<div class="note">${esc(note)}</div>`).join('')
+    + '<h4>开局上下文</h4><p>这里只估算说明长度，不读聊天内容或统计使用频率。实际占用可在 Claude Code 输入 /context 查看。</p>'
+    + (c.tips?.length ? `<div class="note">${c.tips.map(esc).join('<br>')}</div>` : '')
     + `<div class="sws">${c.switches.map(r => row(`${SWITCHES[r.kind]}：${r.title}`, r.note, r.size === null ? '待核实' : `约 ${r.size} 个字符`, two('switches', r.id, clean.switches[r.id], '开着', '关掉'))).join('') || `<div><p>${esc(c.note) || '没有装能关的插件、技能或外部工具。'}</p></div>`}`
     + (c.own ? `<div><div><b>你自己写的说明</b><p>CLAUDE.md 和规则文件。这里只告诉你有多长，不会改。</p></div><div class="amount">约 ${c.own} 个字符</div></div>` : '') + '</div>'
     + (c.program ? `<h4>退出登录</h4><div class="sws">${row('退出 Claude Code 的登录', '用 Claude 官方的退出方式，默认不退。', '', two('one', 'out', clean.out, '退出', '不退'), '退出后要重新登录，这一步不能撤回。')}</div>` : '')
+    + (c.standard && c.reset_available && c.program ? `<div class="sws">${row('清除旧账号缓存', '先用官方方式退出 Claude Code，再清除当前配置和自动备份中列明的 22 项账号缓存。', '', two('one', 'clear_account_cache', clean.clear_account_cache, '清除', '保留'), clean.clear_account_cache ? '已同时选择退出。撤回不会恢复账号缓存，Haven 不删除钥匙串条目。' : '')}</div>` : '')
+    + (c.reset_available ? `<h4>本地设备 ID</h4><div class="sws">${row('Claude Code 设备 ID', '只改当前配置和对应的自动备份，不影响电脑硬件或桌面版。', '', two('one', 'reset_id', clean.reset_id, '重置', '保留'), clean.reset_id ? '撤回不会恢复旧 ID。这项只改本地 ID。' : '')}</div>`
+      : ['windows', 'mac'].includes(me.system) ? '<div class="note">未找到能安全重置设备 ID 的 Claude Code 配置，已保留原状。</div>' : '')
     + '<h4>Claude 桌面版</h4><div class="sws">'
-    + (c.data.count ? row('清空桌面版数据', `${c.data.count} 个文件，能撤回。`, bytes(c.data.bytes), two('one', 'data', clean.data, '要清', '留着'),
-      'Code 的会话列表、没选文件夹时写的文件、Cowork 的会话和记忆、桌面版里装的扩展、技能和插件，都会一起移走。登录不会退，要退请在桌面版的菜单里点退出登录。') : '')
+    + (c.data.count ? row('清理桌面版数据，保留登录', `${c.data.count} 个文件，能撤回。`, bytes(c.data.bytes), two('one', 'data', clean.data, '要清', '留着'),
+      '会移走 Code 会话列表、没选文件夹时写的文件、Cowork 会话和记忆等。桌面版保留登录。') : '')
+    + (full ? row('清理桌面版数据和本机登录状态', `${full.count} 个文件，之后要重新登录。只处理本机，不会撤销其他设备的登录。`, bytes(full.bytes), two('one', 'full_desktop', clean.full_desktop, '要清', '留着'),
+      '会移走会话列表、未选文件夹时写的文件、Cowork 会话、记忆和虚拟机等数据。备份含私人资料，这部分不会随撤回自动恢复。') : '')
     + ({ msix: row('移除桌面版应用', '用 Windows 自己的卸载。', '', two('one', 'app', clean.app, '移除', '留着'), `${c.along ? 'Windows 会连数据一起删，所以上面那些会先备份、移走。' : ''}这一步撤不回，要用得重新安装。`),
       exe: row('移除桌面版应用', '用它自己的卸载程序。', '', two('one', 'app', clean.app, '移除', '留着'), '这一步撤不回，要用得重新安装。'),
       mac: row('移除桌面版应用', '把它移到备份文件夹，能撤回。', '', two('one', 'app', clean.app, '移除', '留着')),
       deb: row('移除桌面版应用', '用系统自己的卸载，会问你管理员密码。', '', two('one', 'app', clean.app, '移除', '留着'), '这一步撤不回，要用得重新安装。') }[c.app]
       || `<div><p>${c.app ? '没读出来桌面版装没装，这一项先不显示。' : '没有找到桌面版应用。'}</p></div>`) + '</div>'
-    + '<div class="note"><b>这些都不碰</b><br>Claude Code 的聊天记录、CLAUDE.md、Skills、Hooks 和项目文件。设备 ID 和时区也不改。</div>';
+    + '<div class="note"><b>这些都不碰</b><br>Claude Code 的聊天记录、CLAUDE.md、Skills、Hooks 和项目文件。不改系统时区或硬件标识。</div>';
 }
 
 function cleaned() {
-  const all = clean.lines.every(l => l[2]);
+  const all = !clean.backupFailed && clean.lines.length > 0 && clean.lines.every(l => l[2] === true);
+  const moved = clean.lines.length > 0 && clean.moved !== false;
+  const backup = clean.backupFailed ? '备份副本未能通过核对，' : '完整备份已保存在这台电脑上，';
+  let advice = '请保留这次的完整备份，等核对清楚后再处理。';
+  if (clean.backupFailed) advice = '请保留这次的文件夹，重新备份后再清理。';
+  else if (all && moved && clean.batch) advice = `用几天没问题，再自己把那个文件夹删掉。<br>只删这次的备份子文件夹「${esc(clean.batch)}」，保留上一级文件夹和其他备份。`;
   return head(all ? '清理好了' : '有一部分没做完', '没选的都没动', (clean.id ? button('cleanundo', '撤回这次清理', '', clean.id) : '') + button('cleanback', '完成', 1))
     + `<div class="ls">${clean.lines.map(([name, text, ok]) => `<div>${mark(ok ? 'ok' : 'warn')}<b>${esc(name)}</b><span>${esc(text)}</span></div>`).join('')}</div>`
-    + '<div class="note">移走的文件先放在备份文件夹里，所以现在还没有省出空间。用几天没问题，再自己把那个文件夹删掉。</div>'
+    + `<div class="note">${backup}里面可能有登录信息和聊天记录，请勿分享。</div>`
+    + '<div class="note">' + (moved ? '移走的文件先放在备份文件夹里，所以现在还没有省出空间。' : '备份文件夹仍会占用磁盘空间。')
+    + advice + '</div>'
     + '<div><button class="link" data-act="open" data-arg="backups">打开备份文件夹</button></div>';
 }
 
@@ -372,16 +387,22 @@ const acts = {
       const list = await call('clean_look');
       if (!list.done) { clean.text = list.text; return; }
       const states = (rows, value) => Object.fromEntries(rows.map(r => [r.id, value(r)]));
-      clean = { list, caches: states(list.caches, () => true), switches: states(list.switches, r => r.on), out: false, data: false, app: false };
+      if (list.standard) Object.assign(list, { caches: list.standard.caches, data: list.standard.data });
+      clean = { list, caches: states(list.caches, () => true), switches: states(list.switches, r => r.on),
+        out: false, reset_id: false, clear_account_cache: false, data: false, full_desktop: false, app: false };
     });
     $('.page').scrollTop = 0;
   },
   cleanpick(arg) {
     const [, group, on, id] = arg.match(/^(\w+) ([01]) (.*)$/s);
     if (group === 'one') clean[id] = on === '1'; else clean[group][id] = on === '1';
-    if (clean.list.along) {  // Windows deletes the data with the app.
+    if (id === 'clear_account_cache' && clean.clear_account_cache) clean.out = true;
+    if (id === 'out' && !clean.out) clean.clear_account_cache = false;
+    if (id === 'data' && clean.data) clean.full_desktop = false;
+    if (id === 'full_desktop' && clean.full_desktop) clean.data = false;
+    if (clean.list.along && !clean.full_desktop) {  // Windows deletes the data with the app.
       if (id === 'app' && clean.app) clean.data = true;
-      if (id === 'data' && !clean.data) clean.app = false;
+      if (['data', 'full_desktop'].includes(id) && !clean.data) clean.app = false;
     }
     show();
   },
@@ -390,7 +411,8 @@ const acts = {
   async cleanrun() {
     const before = Object.fromEntries(clean.list.switches.map(r => [r.id, r.on]));
     const choice = { caches: Object.keys(clean.caches).filter(k => clean.caches[k]),
-      switches: Object.fromEntries(Object.entries(clean.switches).filter(([k, v]) => v !== before[k])), sign_out: clean.out, data: clean.data, app: clean.app };
+      switches: Object.fromEntries(Object.entries(clean.switches).filter(([k, v]) => v !== before[k])), sign_out: clean.out, reset_id: clean.reset_id, data: clean.data, app: clean.app };
+    if (clean.list.standard) Object.assign(choice, { standard: true, clear_account_cache: clean.clear_account_cache, full_desktop: clean.full_desktop });
     const timer = setInterval(async () => {
       const done = await call('clean_progress'), box = $('[data-act="cleanrun"]');
       if (working === 'cleanrun' && box) box.textContent = `已完成 ${done}%`;
@@ -402,17 +424,22 @@ const acts = {
     const private_ = `备份里有聊天记录${copy.login ? '和登录信息' : ''}，别发给别人。`;
     const links = copy.links ? `有 ${copy.links} 个链接只记下了指向，链接那头的文件不在备份里。` : '';
     if (!await ask('备份好了，开始清理吗？', `完整备份 ${copy.size}，逐个文件核对过。\n\n${copy.list.map(t => `· ${t}`).join('\n')}\n\n${private_}${links}`, '开始清理')) {
+      await call('clean_cancel');
       return toast('没有清理，什么都没动。这份备份留着了，在备份页的列表里。');
     }
     let answer = await work('cleanapply', () => call('clean_apply'));
     while (answer?.again) {
-      if (!await ask('先把 Claude 关掉', `${answer.text}\n\n备份还在，不用重做。`, '关好了，开始清理')) return;
+      if (!await ask('先把 Claude 关掉', `${answer.text}\n\n备份还在，不用重做。`, '关好了，开始清理')) return call('clean_cancel');
       answer = await work('cleanapply', () => call('clean_apply'));
     }
-    if (answer?.done) { clean = { lines: answer.lines, id: answer.id }; show(); }
+    if (answer?.done) {
+      clean = { lines: Array.isArray(answer.lines) ? answer.lines : [], moved: answer.moved === true,
+        backupFailed: answer.backup_failed === true, batch: answer.id, id: answer.undo === false ? null : answer.id };
+      show();
+    }
   },
   async cleanundo(id) {
-    if (!await ask('撤回清理？', '移走的文件会放回原位，关掉的会打开。已经有新文件的位置不会覆盖。退出的登录不能撤回，要自己重新登录。请先关掉 Claude。', '撤回')) return;
+    if (!await ask('撤回清理？', '移走的文件会放回原位，关掉的会打开。已经有新文件的位置不会覆盖。不会恢复旧设备 ID 或登录状态。请先关掉 Claude。', '撤回')) return;
     const answer = await work('cleanundo' + id, () => call('clean_undo', id));
     if (answer?.done) clean = null;
     copiesNow();

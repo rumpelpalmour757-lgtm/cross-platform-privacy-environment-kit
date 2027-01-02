@@ -143,6 +143,26 @@ def _smoke(report):
     return _emit("HAVEN_DESKTOP_OK\n")
 
 
+def _keychain_smoke():
+    """Only one fixed, disposable GitHub-hosted Mac fixture. Never fall back to the login keychain."""
+    if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
+        return 2
+    fixture = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "haven-keychain-ci" / "fake.keychain-db"
+    if not fixture.is_file() or fixture.resolve(strict=True) != fixture:
+        return 3
+    import Security
+    import haven_mac_keychain
+    code, ref = Security.SecKeychainOpen(os.fsencode(fixture), None)
+    if code or ref is None:
+        return 4
+    code, flags = Security.SecKeychainGetStatus(ref, None)
+    if code or not flags & Security.kSecUnlockStateStatus:
+        return 5
+    message, ok = haven_mac_keychain.check_after_logout(Path.home() / ".claude", keychain=ref)
+    return _emit(json.dumps([message, ok]) + "\n")
+
+
 def main():
     if sys.platform == "darwin":
         # A frozen OpenSSL can retain the build machine's Python install
@@ -150,6 +170,8 @@ def main():
         os.environ["SSL_CERT_FILE"] = _MAC_CA
         os.environ.pop("SSL_CERT_DIR", None)
     argv = sys.argv[1:]
+    if argv == ["--self-test-keychain"]:
+        return _keychain_smoke() if getattr(sys, "frozen", False) else 2
     if argv == ["--monitor"]:
         from machine_watch import run
         return run()

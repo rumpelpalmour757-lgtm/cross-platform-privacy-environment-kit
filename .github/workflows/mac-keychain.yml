@@ -1,0 +1,56 @@
+name: Mac 钥匙串与安装包实测
+on:
+  pull_request:
+    paths:
+      - 'haven_mac_keychain.py'
+      - 'haven_cleanup*.py'
+      - 'haven_account_cache.py'
+      - 'haven_device_id.py'
+      - 'haven_telemetry_check.py'
+      - 'haven_opening_audit.py'
+      - 'ui/app.js'
+      - 'tools/ci/mac_keychain_live.py'
+      - 'tools/ci/desktop_app_entry.py'
+      - '.github/workflows/mac-keychain.yml'
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'rumpelpalmour757-lgtm/claude-haven' && github.event.pull_request.head.repo.full_name == github.repository
+    name: 假条目只读核对 · ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x64
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: 用临时目录和假数据验证清理、保护和撤回
+        run: >-
+          python -B -m unittest -v test_cleanup_scope test_account_cache_cleanup
+          test_telemetry_check test_opening_audit test_cleanup_choices
+      - name: 安装与桌面版相同的打包工具
+        run: >-
+          python -I -B -m pip install --disable-pip-version-check --only-binary=:all: --no-binary=proxy_tools
+          -r tools/desktop/requirements.txt
+          pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 pillow==12.2.0
+      - name: 源码实测 · 空钥匙串和同名假条目，独立复查是否保留
+        run: python -I -B -u tools/ci/mac_keychain_live.py source
+      - name: 用仓库原有流程构建并核对 DMG
+        if: ${{ !cancelled() }}
+        run: python -I -B tools/ci/desktop_app_build.py ${{ matrix.target }}
+      - name: 挂载 DMG · 验签并运行包内应用，复测空条目和假条目
+        if: ${{ !cancelled() }}
+        run: python -I -B -u tools/ci/mac_keychain_live.py dmg
