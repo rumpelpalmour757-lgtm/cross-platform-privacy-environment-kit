@@ -140,6 +140,8 @@ def _remove(executable):
                     pass
             except ConnectionRefusedError:
                 break
+            except TimeoutError:  # Windows retries on loopback before it refuses. Silence is not an answer yet.
+                pass
             time.sleep(.25)
         else:
             raise TimeoutError

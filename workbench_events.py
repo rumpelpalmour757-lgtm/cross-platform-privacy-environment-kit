@@ -86,6 +86,10 @@ def timeline(rows, focus=None):
     return '\n'.join(lines)
 
 
-def read(focus=None):
+def collect():
     data = [json.loads(line) for line in ps(_QUERY).decode('utf-8-sig').splitlines() if line]
-    return timeline({row['channel']: row for row in data}, focus)
+    return {row['channel']: row for row in data}
+
+
+def read(focus=None):
+    return timeline(collect(), focus)

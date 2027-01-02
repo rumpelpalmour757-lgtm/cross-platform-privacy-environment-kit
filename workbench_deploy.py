@@ -262,8 +262,29 @@ def _verify(root, python):
     return token
 
 
+def _frozen():
+    return getattr(sys, 'frozen', False) is True
+
+
+def _packaged():
+    """The double-click installer's own copy. Its program is both interpreter and entry."""
+    import machine_setup  # Only bundled code can reach this. The deployment driver stays standalone.
+    exe = machine_setup._executable()
+    for path in (exe.parent, exe, exe.parent / MARKER):
+        _protected(path)
+    return exe
+
+
+def arguments(entry, command):
+    """Fixed arguments for the program returned first by runtime_paths()."""
+    return command if _frozen() else f'-I -S -B "{entry}" {command}'
+
+
 def runtime_paths():
     """Validate the running deployed copy before returning the fixed UAC/task targets."""
+    if _frozen():
+        exe = _packaged()
+        return exe, exe
     root, python = _paths()
     _require(Path(__file__) == root / 'workbench_deploy.py' and Path(sys.argv[0]) == root / ENTRY,
              '请从已部署的桌面入口打开工作台。')

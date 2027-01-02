@@ -27,7 +27,21 @@ def launch(command):
     python, exe = workbench_deploy.runtime_paths()
     api = ctypes.WinDLL('shell32').ShellExecuteW
     api.restype = ctypes.c_void_p
-    return (api(None, 'runas', str(python), f'-I -S -B "{exe}" {command}', str(exe.parent), 1) or 0) > 32
+    arguments = workbench_deploy.arguments(exe, command)
+    if workbench_deploy._frozen() and command == '--guard-install':
+        # The packaged helper also offers to create the dedicated account first.
+        python, arguments = exe.with_name('专用保护.exe'), None
+    return (api(None, 'runas', str(python), arguments, str(exe.parent), 1) or 0) > 32
+
+
+def uninstall():
+    """Open the packaged uninstaller. It asks again before removing anything."""
+    if sys.platform != 'win32' or not workbench_deploy._frozen():
+        return False
+    exe = workbench_deploy.runtime_paths()[1]
+    api = ctypes.WinDLL('shell32').ShellExecuteW
+    api.restype = ctypes.c_void_p
+    return (api(None, 'runas', str(exe.with_name('卸载.exe')), None, None, 1) or 0) > 32
 
 
 def describe(data):
