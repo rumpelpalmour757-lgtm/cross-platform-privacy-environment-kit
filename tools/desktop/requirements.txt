@@ -1,0 +1,16 @@
+# Shown in the system's own web view. Bundled into the installers, never needed by the source tools.
+pywebview==6.2.1
+bottle==0.13.5
+proxy_tools==0.1.0
+typing_extensions==4.16.0
+truststore==0.10.5
+pythonnet==3.2.1; sys_platform == "win32"
+clr_loader==0.3.1; sys_platform == "win32"
+cffi==2.1.1; sys_platform == "win32"
+pycparser==3.13; sys_platform == "win32"
+pyobjc-core==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-WebKit==13.1; sys_platform == "darwin"
+pyobjc-framework-Security==13.1; sys_platform == "darwin"
+pyobjc-framework-UniformTypeIdentifiers==13.1; sys_platform == "darwin"

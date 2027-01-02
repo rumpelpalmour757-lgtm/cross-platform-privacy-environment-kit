@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Haven
+Comment=See where the network breaks, and back up settings
+Comment[zh_CN]=看清网络断在哪里，备份和还原配置
+Exec=/usr/bin/python3 -B -s /opt/claude-haven/haven_window.py
+Icon=claude-haven
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=claude-haven

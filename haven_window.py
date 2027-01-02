@@ -1,0 +1,232 @@
+"""The main window: four pages drawn by the system's own web view. All checks are in haven_core.
+
+The page is one document built from ui/. It loads nothing from the network, and a content policy
+keeps it that way. It can call only the public methods of Api.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from threading import Event, Lock, Thread
+import time
+
+import haven_core as core
+
+TITLE = "Claude Haven"
+UI = Path(__file__).with_name("ui")
+# Microsoft's small online installer for the web view that Windows 11 already has.
+WEBVIEW2 = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+
+def document():
+    page, style, script = ((UI / name).read_text("utf-8") for name in ("index.html", "app.css", "app.js"))
+    return page.replace("/*style*/", style).replace("/*script*/", script)
+
+
+class Api:
+    """What the page may ask for. Each call runs on its own thread and answers with plain data."""
+
+    def __init__(self, state=None):
+        self._state = state or core.State()
+        self._watch = core.Watch(self._state, self._tell)
+        self._stop, self._busy, self._result, self._window = Event(), Lock(), None, None
+
+    def _tell(self, title, text):
+        Thread(target=core.notify, args=(title, text), daemon=True).start()
+
+    def _alone(self, action, *args):
+        """Two changes never run at once."""
+        if not self._busy.acquire(blocking=False):
+            return {"done": False, "text": "上一步还没做完，等一下。"}
+        try:
+            return action(*args)
+        except Exception as error:  # Never show a path or an address from a traceback.
+            self._state.failed(error)
+            return {"done": False, "text": "没有完成，请再试一次。"}
+        finally:
+            self._busy.release()
+
+    def start(self):
+        system = "windows" if core.WINDOWS else "mac" if core.MAC else "linux"
+        return {"ready": self._state["ready"], "online": self._state["online"], "remind": self._state["remind"],
+                "system": system, "version": core.version()}
+
+    def setup(self):
+        return core.setup(self._state)
+
+    def install(self, name):
+        return self._alone(core.install_claude) if name == "claude" else {"done": False, "text": "没有这一项。"}
+
+    def enter(self, online):
+        self._state.set(ready=True, online=bool(online))
+        return True
+
+    def check(self):
+        try:
+            self._result = core.check(self._state["online"])
+        except Exception as error:
+            self._state.failed(error)
+            raise
+        return self._result
+
+    def now(self):
+        """Cheap: only what the window already noticed."""
+        kind = self._watch.open and self._watch.open[1]
+        return {"bars": self._watch.bars, "break": core.BREAKS.get(kind)}
+
+    def today(self):
+        return core.today(self._state)
+
+    def log(self):
+        """Windows' own log around the break: fixed words and times."""
+        import workbench_events
+        return workbench_events.read()
+
+    def restart(self):
+        return self._alone(core.restart_proxy)
+
+    def guard(self, on):
+        return self._alone(core.set_guard, bool(on))
+
+    def remind(self, on):
+        self._state.set(remind=bool(on))
+        return self._state["remind"]
+
+    def online(self, on):
+        self._state.set(online=bool(on))
+        return self._state["online"]
+
+    def startup(self, on=None):
+        return core.startup() if on is None else core.set_startup(bool(on))
+
+    def backups(self):
+        return core.backups()
+
+    def verified(self, identity):
+        return core.verified(identity)
+
+    def back_up(self, kind):
+        return self._alone(core.back_up, kind, self._state) if kind in core.KINDS else None
+
+    def restore(self, identity):
+        return self._alone(core.restore, identity)
+
+    def open(self, name):
+        if name == "leak":
+            core.open_leak_check()
+        elif name == "backups":
+            core.open_folder(core.config_snapshot.default_backup_root())
+        elif name in core.PAGES:
+            core.open_page(name)
+        elif name == "classic":
+            subprocess.Popen([*core.application(), "--classic"])
+        elif name == "remove" and core.WINDOWS:
+            import machine_network
+            machine_network.uninstall()
+
+    def phones(self):
+        return core.phones()
+
+    def phone_file(self, kind):
+        return self._save(core.PHONE_FILES[kind], core.phone_file(kind), "已经保存。里面只有规则，没有线路和订阅。")
+
+    def export(self):
+        if not self._result:
+            return {"done": False, "text": "先检查一次，再导出。"}
+        name = f"Claude-Haven-{time.strftime('%Y%m%d-%H%M')}.txt"
+        return self._save(name, core.report(self._result, self._state).encode(),
+                          "已经保存。里面没有地址、网络名字和口令，可以发给帮你的人。")
+
+    def _save(self, name, data, text):
+        import webview
+        chosen = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name)
+        if not chosen:
+            return {"done": False, "text": ""}
+        Path(chosen if isinstance(chosen, str) else chosen[0]).write_bytes(data)
+        return {"done": True, "text": text}
+
+
+def _webview2():
+    """Version of the system web view, or None. The two places Microsoft documents."""
+    import winreg
+    guid = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node" "\\" + guid), (winreg.HKEY_CURRENT_USER, "Software\\" + guid)):
+        try:
+            with winreg.OpenKey(root, key) as handle:
+                value = winreg.QueryValueEx(handle, "pv")[0]
+        except OSError:
+            continue
+        if value and value != "0.0.0.0":
+            return value
+    return None
+
+
+def _ask(text):
+    import ctypes
+    return ctypes.WinDLL("user32.dll").MessageBoxW(None, text, TITLE, 0x24) == 6
+
+
+def _add_webview2():
+    """Download, check that Microsoft signed it, install for this person."""
+    core.powershell(f"""
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+$file = Join-Path ([IO.Path]::GetTempPath()) ('haven-' + [guid]::NewGuid().ToString('N') + '.exe')
+try {{
+    Invoke-WebRequest -UseBasicParsing -Uri '{WEBVIEW2}' -OutFile $file
+    $signed = Get-AuthenticodeSignature -LiteralPath $file
+    if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {{ throw 'signature' }}
+    $done = Start-Process -FilePath $file -ArgumentList '/silent','/install' -Wait -PassThru
+    if ($done.ExitCode -ne 0) {{ throw 'install' }}
+}} finally {{ Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }}""", timeout=900)
+    return _webview2()
+
+
+def available():
+    """False sends the person to the older window, which needs no web view."""
+    if core.WINDOWS and not _webview2():
+        if not _ask("这台电脑缺一个显示界面用的 Windows 组件（WebView2）。\n\n从微软官方下载并装上吗？大约需要一两分钟。\n\n选「否」会打开旧版界面。"):
+            return False
+        try:
+            return bool(_add_webview2())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+    try:
+        import webview  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def main():
+    import webview
+    if core.WINDOWS:
+        import ctypes
+        # Otherwise the taskbar cannot match this window with its shortcut.
+        ctypes.WinDLL("shell32.dll").SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p("ClaudeHaven.Workbench"))
+    elif not core.MAC:
+        from gi.repository import GLib
+        GLib.set_prgname("claude-haven")  # The desktop matches windows to menu entries by this name.
+    api = Api()
+    screen = webview.screens[0] if webview.screens else None
+    width, height = (min(1100, screen.width - 40), min(760, screen.height - 90)) if screen else (1100, 760)
+    api._window = webview.create_window(TITLE, html=document(), js_api=api, width=width, height=height,
+                                        min_size=(min(880, width), min(600, height)), background_color="#ffffff")
+    watcher = Thread(target=api._watch.run, args=(api._stop,), daemon=True)
+    watcher.start()
+    try:
+        webview.start(gui={"windows": "edgechromium", "linux": "gtk"}.get(api.start()["system"]),
+                      icon=str(Path(__file__).with_name("docs") / ("images/logo.ico" if core.WINDOWS else "images/logo.png")))
+    finally:
+        api._stop.set()
+    return 0
+
+
+if __name__ == "__main__":
+    # How the Linux package starts. The frozen builds come through tools/ci/desktop_app_entry.py.
+    if sys.argv[1:] == ["--boot-check"]:
+        sys.exit(core.boot_check())
+    if sys.argv[1:] or not available():
+        import desktop_check
+        sys.exit(desktop_check.main())
+    sys.exit(main())

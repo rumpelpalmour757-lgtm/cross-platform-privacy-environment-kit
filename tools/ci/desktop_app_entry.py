@@ -12,6 +12,10 @@ import tempfile
 
 _COLLECT = ["-E", "-s", "-S", "-B", "-X", "utf8"]
 _GUARD = ("--guard-install", "--guard-remove", "--guard-listen", "--guard-supervise")
+_NETWORK = ("--network-install", "--network-undo", "--network-start")
+_RECOVERY = ("--recovery-on", "--recovery-watch", "--recovery-off", "--recovery-run",
+             "--protect-normal", "--protect-strict", "--protect-gate", "--protect-off",
+             "--recovery-pause", "--recovery-resume", "--recovery-remove")
 _MAC_CA = "/etc/ssl/cert.pem"
 
 
@@ -95,8 +99,15 @@ def _smoke(report):
     docs = Path(desktop_check.__file__).resolve().with_name("docs")
     if any(not (docs / name).is_file() for name in ("index.html", "app.js", "styles.css")):
         return 5
+    import haven_window
+    import truststore  # noqa: F401
+    import webview  # noqa: F401
+    haven_window.core.phones(), haven_window.core.phone_file("iphone")  # Raises when a bundled rule file is missing.
+    if any(mark in haven_window.document() for mark in ("/*style*/", "/*script*/")) or not (
+            Path(haven_window.__file__).with_name("leak-check.html").is_file()):
+        return 11
     for name in ("audit_client_boundary.py", "claude_local_data.py", "Collect-WindowsEvidence.ps1",
-                 "inspect_unix_network.py"):
+                 "inspect_unix_network.py", *(["Manage-WindowsKillSwitch.ps1"] if sys.platform == "win32" else [])):
         if not report._ensure_unlinked_script(report.ROOT / name):
             return 6
     # Exercise the real process boundary and result decoding. An empty fixture
@@ -110,6 +121,16 @@ def _smoke(report):
         if (result.get("status") != "collected" or data.get("files") != 0
                 or data.get("contents_read") is not False or data.get("user_config_present") is not True):
             return 7
+    if sys.platform == "win32":
+        import desktop_home
+        window = tk.Tk()
+        try:
+            home = desktop_home.Home(window, refresh=False)
+            for page in home.PAGES:
+                home.select(page)
+                window.update_idletasks()
+        finally:
+            window.destroy()
     window = tk.Tk()
     window.withdraw()
     try:
@@ -140,15 +161,42 @@ def main():
         import machine_setup
         return machine_setup.main(argv[0])
 
+    if len(argv) == 1 and argv[0] in _NETWORK and sys.platform == "win32":
+        import machine_network
+        return machine_network.main(argv[0])
+
+    if len(argv) == 1 and argv[0] in _RECOVERY and sys.platform == "win32":
+        try:
+            import network_recovery
+        except ModuleNotFoundError as error:
+            if error.name != "network_recovery":
+                raise
+            return 2  # This version was packaged without the background recovery.
+        return network_recovery.main(argv[0])
+
     import environment_report as report
     # Resolve the directory (a PyInstaller Frameworks -> Resources symlink
     # on macOS), never individual files. Preserve the collector link checks.
     report.ROOT = (Path(sys._MEIPASS) / "collectors").resolve(strict=True)
+    if argv == ["--boot-check"]:
+        import haven_core
+        return haven_core.boot_check()
     if argv == ["--self-test"]:
         return _smoke(report)
-    if argv:
+    classic = argv == ["--classic"]
+    if argv and not classic:
         return _child(argv, report.ROOT)
     import desktop_check
+    import haven_start
+    if haven_start.dedicated_login():
+        return desktop_check.main()
+    if not classic:
+        import haven_window
+        if haven_window.available():
+            return haven_window.main()
+    if sys.platform == "win32":
+        import desktop_home
+        return desktop_home.main()
     return desktop_check.main()
 
 

@@ -37,6 +37,15 @@
 
 > 注：社区第三方研究由各自作者维护，观点与测试版本随时间变化，本仓库不对第三方链接的持续可用性或结论准确性作背书。
 
+## 安装包里带的运行部件
+
+源码仓库不含这些部件。打包时按 `tools/desktop/requirements.txt` 里固定的版本装入，许可全文随安装包放在各自的 `*.dist-info` 目录里。
+
+- Python 与 Tcl/Tk、PyInstaller 启动器
+- [pywebview](https://github.com/r0x0r/pywebview)（BSD-3-Clause）、bottle（MIT）、proxy_tools（MIT）、typing_extensions（PSF-2.0）、truststore（MIT）
+- Windows 版另有 pythonnet、clr_loader（MIT）与 Microsoft WebView2 SDK 的加载组件。显示界面用的是系统自带的 WebView2，安装包不含浏览器
+- 苹果电脑版另有 PyObjC（MIT），用系统自带的 WebKit
+
 ## Windows 整机向导所用的外部资源
 
 下列程序和数据由上游独立分发，不随工作台分发。仅在用户选择创建托管隧道时从 GitHub 获取，下载地址和摘要固定在 machine_tunnel.py。各自的授权和署名以上游为准，仓库的 MIT 许可不涵盖这些资源。

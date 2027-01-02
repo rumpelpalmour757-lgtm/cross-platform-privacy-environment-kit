@@ -25,6 +25,8 @@ jobs:
             target: macos-arm64
           - os: macos-15-intel
             target: macos-x64
+          - os: ubuntu-latest
+            target: linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,56 +37,28 @@ jobs:
           python-version: '3.13'
       - name: 安装打包工具
         run: >-
-          python -I -B -m pip install --disable-pip-version-check --only-binary=:all:
+          python -I -B -m pip install --disable-pip-version-check --only-binary=:all: --no-binary=proxy_tools
+          -r tools/desktop/requirements.txt
           pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 pillow==12.2.0
+      - name: 给 Linux 准备一块虚拟屏幕
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy xvfb xauth fonts-noto-cjk imagemagick xdotool openbox
       - name: 打包、解压、在离线模式启动真实应用
         run: python -I -B tools/ci/desktop_app_build.py ${{ matrix.target }}
-      - name: Windows 安装、检查后台刷新并卸载
+      - name: Windows 双击安装包的安装、撤回、打开与卸载
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Set-Location (Join-Path $env:RUNNER_TEMP 'haven-desktop/verified')
-          $folder = Join-Path $env:ProgramFiles 'Claude Haven'
-          $status = Join-Path $folder 'state/status.json'
-          function Invoke-HavenSetup([string]$Name) {
-            python -I -B -c 'import subprocess,sys; r=subprocess.run([sys.argv[1],"--non-interactive"], capture_output=True,timeout=150); sys.stderr.buffer.write(r.stderr); sys.exit(r.returncode)' (Resolve-Path $Name).Path
-            if ($LASTEXITCODE) { throw "Installer failed ($LASTEXITCODE)" }
-          }
-          Invoke-HavenSetup '.\安装.exe'
-          try {
-            python -I -B -c 'import subprocess, pathlib; base = pathlib.Path.cwd(); assert subprocess.run([base/"安装.exe","--non-interactive"],capture_output=True,timeout=90).returncode == 21; assert subprocess.run([base/"专用保护.exe","--non-interactive"],capture_output=True,timeout=30).returncode == 30'
-            if ($LASTEXITCODE) { throw 'Unexpected duplicate installation or silent protection' }
-            $before = (Get-Content -Raw -LiteralPath $status | ConvertFrom-Json).tick
-            Start-Sleep -Seconds 28
-            $after = Get-Content -Raw -LiteralPath $status | ConvertFrom-Json
-            if ($null -eq $before -or $after.tick -le $before -or
-                ($after.psobject.Properties.Name | Sort-Object) -join ',' -ne 'network,tick,time,timezone') {
-              throw 'Invalid or stale background status'
-            }
-            if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-              throw 'Requires hosted runner'
-            }
-            $bytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
-            $secret = ConvertTo-SecureString ('a9Z!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
-            $fixture = New-LocalUser -Name 'HavenProtected' -Password $secret -Description 'Claude Haven dedicated account'
-            try {
-              $group = Get-LocalGroup -SID 'S-1-5-32-545'
-              if ($fixture.SID.Value -notin @(Get-LocalGroupMember -Group $group | ForEach-Object { $_.SID.Value })) {
-                Add-LocalGroupMember -Group $group -Member $fixture
-              }
-              python -I -B "$env:GITHUB_WORKSPACE/tools/ci/desktop_guard_live.py"
-              if ($LASTEXITCODE) { throw 'Packaged guard failed' }
-            } finally {
-              Remove-LocalUser -SID $fixture.SID
-            }
-          } finally {
-            Invoke-HavenSetup '.\卸载.exe'
-          }
-          if ((Test-Path -LiteralPath $folder) -or
-              (Get-ScheduledTask -TaskName 'ClaudeHavenMachineWatch' -ErrorAction SilentlyContinue)) {
-            throw 'Incomplete removal'
-          }
+        run: python -I -B -X utf8 tools/ci/desktop_setup_live.py
+      - name: 苹果电脑和 Linux 安装包的安装、打开与卸载
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session --' || '' }} python -I -B tools/ci/desktop_unix_live.py
+      - name: 上传界面截图
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-${{ matrix.target }}
+          path: ${{ runner.temp }}/haven-desktop/screens/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: macOS 安装、检查后台刷新并卸载
         if: runner.os == 'macOS'
         shell: bash
@@ -113,10 +87,11 @@ jobs:
           test ! -e '/Applications/Claude Haven.app'
           test ! -e '/Library/Application Support/Claude Haven'
           test ! -e '/Library/LaunchDaemons/org.claudehaven.machine-watch.plist'
-      - name: 上传通过验收的桌面压缩包
+      - name: 上传通过验收的安装包
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ runner.temp }}/haven-desktop/Claude-Haven-${{ matrix.target }}.zip
-          archive: false
+          name: installers-${{ matrix.target }}
+          path: ${{ runner.temp }}/haven-desktop/Claude-Haven-*${{ matrix.target }}.*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14

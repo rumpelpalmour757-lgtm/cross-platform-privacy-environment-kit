@@ -1,12 +1,14 @@
-"""Build the three offline Windows launchers around the exact frozen payload."""
+"""Build the one-file Windows installer around the exact frozen payload."""
 import ctypes
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 def inventory(root):
@@ -31,7 +33,16 @@ def inventory(root):
     return "".join(scan(root))
 
 
-def build(bundle):
+def package(target, app, helpers):
+    with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for path in sorted(app.rglob("*")):
+            if path.is_file():
+                archive.write(path, "app/" + path.relative_to(app).as_posix())
+        for path in helpers:
+            archive.write(path, path.name)
+
+
+def build(app, icon, version, target):
     if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise RuntimeError("Build only on a hosted Windows runner")
@@ -40,22 +51,24 @@ def build(bundle):
         raise OSError("Cannot locate Windows")
     compiler = Path(windows.value) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     source = Path(__file__).resolve().parent
-    actions = {"INSTALL": "安装.exe", "GUARD": "专用保护.exe", "REMOVE": "卸载.exe"}
-    if any(os.path.lexists(bundle / name) for name in actions.values()):
-        raise FileExistsError("Existing launcher")
-    with tempfile.TemporaryDirectory(dir=bundle.parent) as folder:
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or os.path.lexists(target):
+        raise ValueError("Invalid version or existing installer")
+    with tempfile.TemporaryDirectory(dir=target.parent) as folder:
         work = Path(folder)
-        (work / "inventory.tsv").write_bytes(inventory(bundle / "Claude Haven").encode())
-        for action, name in actions.items():
+        (work / "inventory.tsv").write_bytes(inventory(app).encode())
+        (work / "version.cs").write_text(f'[assembly: System.Reflection.AssemblyVersion("{version}.0")]', "ascii")
+
+        def compile(action, name, *extra):
             subprocess.run([
                 compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
-                "/reference:System.Windows.Forms.dll,System.Management.dll,System.Web.Extensions.dll,Microsoft.CSharp.dll",
-                "/resource:inventory.tsv,HavenPayload", "/win32manifest:" + str(source / "setup.manifest"),
-                "/define:" + action, "/out:" + name, source / "Setup.cs",
-            ], cwd=work, check=True, timeout=60)
-        for name in actions.values():
-            (work / name).rename(bundle / name)
+                "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Management.dll,"
+                "System.Web.Extensions.dll,Microsoft.CSharp.dll,System.IO.Compression.dll",
+                "/resource:inventory.tsv,HavenPayload", *extra, "/win32icon:" + str(icon),
+                "/win32manifest:" + str(source / "setup.manifest"),
+                "/define:" + action, "/out:" + name, source / "Setup.cs", "version.cs",
+            ], cwd=work, check=True, timeout=120)
+            return work / name
 
-
-if __name__ == "__main__":
-    build(Path(sys.argv[1]).absolute())
+        helpers = [compile("GUARD", "专用保护.exe"), compile("REMOVE", "卸载.exe")]
+        package(work / "package.zip", app, helpers)
+        compile("INSTALL", "setup.exe", "/resource:package.zip,HavenPackage").rename(target)

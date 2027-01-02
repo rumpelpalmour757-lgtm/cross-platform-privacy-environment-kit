@@ -105,6 +105,13 @@ def _unix_kind(address):
 def path(address):
     """tunnel, direct, other (an adapter we do not know), blocked (by a local firewall), none (no route) or unknown."""
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    if sys.platform == "darwin" and ipaddress.ip_address(address).is_private:
+        # macOS asks the person for "local network" permission as soon as a program connects towards the
+        # router, even without sending. The routing table answers the same question silently.
+        try:
+            return _unix_kind(address)
+        except (KeyError, OSError, TypeError, ValueError):
+            return "unknown"
     try:
         # Connecting a UDP socket sends nothing. The system only picks a route, or says there is none.
         with socket.socket(family, socket.SOCK_DGRAM) as sock:
@@ -139,11 +146,11 @@ def _route_pair(name):
     return tuple(map(path, DESTINATIONS[name]))
 
 
-def _family(name, pair=None):
+def _family(name, pair=None, ask=True):
     first, second = pair if pair is not None else _route_pair(name)
     for kind in ("direct", "other", "unknown", "blocked"):  # the weaker half decides
         if kind in (first, second):
-            return "blocked" if kind == "direct" and _refused(name) else kind
+            return "blocked" if ask and kind == "direct" and _refused(name) else kind
     return first if first == second else "unknown"
 
 
@@ -214,13 +221,14 @@ def _ask(server, port=53):
     return "silent"
 
 
-def collect():
+def collect(ask=True):
+    """ask=False only reads this computer's own tables. Nothing is sent, so whether anything answers stays open."""
     before = {name: _route_pair(name) for name in DESTINATIONS}
-    paths = {name: _family(name, pair) for name, pair in before.items()}
+    paths = {name: _family(name, pair, ask) for name, pair in before.items()}
     seen = {**paths, "tunnelUp": link.observe_tunnel(), "reply": None, "changed": False}
     if "tunnel" in paths.values():
         replies = []
-        for server in [s for s in _servers() if path(s) == "tunnel"][:2]:
+        for server in [s for s in _servers() if path(s) == "tunnel"][:2] if ask else []:
             replies.append(_ask(server))
             if replies[-1] == "answered":
                 break
@@ -228,7 +236,7 @@ def collect():
             if state in replies:
                 seen["reply"] = state
                 break
-        seen["changed"] = paths != {name: _family(name) for name in DESTINATIONS}
+        seen["changed"] = paths != {name: _family(name, ask=ask) for name in DESTINATIONS}
     elif seen["tunnelUp"] is True:
         # The adapter may have connected while we were reading the routes.
         # Re-read local routes only. Do not add DNS or TCP probes.

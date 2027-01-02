@@ -30,7 +30,7 @@ class Setup(unittest.TestCase):
                 patch.object(sys, 'platform', 'win32'), patch.object(sys, 'frozen', True, create=True), \
                 patch.object(service, '_stop') as stop, patch.object(setup, '_rules') as rules, \
                 patch('socket.create_connection') as connect, patch('time.sleep'), \
-                patch('time.monotonic', side_effect=[0, 1, 31, 32, 33]):
+                patch('time.monotonic', side_effect=[0, 1, 31, 32, 33, 34]):
             folder = service.home()
             (folder / 'desktop.install').write_bytes(service.MARKER)
             for file in ('launch.key', 'broker.json'):
@@ -39,11 +39,11 @@ class Setup(unittest.TestCase):
                 setup._remove(Path('app'))
             self.assertTrue((folder / 'remove.pending').exists())
             rules.assert_not_called()
-            connect.side_effect = ConnectionRefusedError
+            connect.side_effect = [TimeoutError, ConnectionRefusedError]  # Windows may time out before it refuses.
             setup._remove(Path('app'))
             self.assertFalse(folder.exists())
             self.assertEqual([c.args[0] for c in connect.call_args_list],
-                             [(setup.haven_guard.LOOPBACK, setup.haven_guard.DEFAULT_PORT)] * 2)
+                             [(setup.haven_guard.LOOPBACK, setup.haven_guard.DEFAULT_PORT)] * 3)
             self.assertEqual(rules.call_args_list, [call(False)])
             stop.assert_called_once()
 

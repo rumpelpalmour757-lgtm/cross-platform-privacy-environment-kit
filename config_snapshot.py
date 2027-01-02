@@ -615,7 +615,8 @@ python3 -I -B config_snapshot.py recover . --destination ..
 
 
 def write_restore_launcher(stage, original_source):
-    shutil.copyfile(Path(__file__).resolve(), stage / "config_snapshot.py")
+    # A packaged program carries this file as data, because its own modules are not files.
+    shutil.copyfile(Path(__file__).resolve().with_suffix(".py"), stage / "config_snapshot.py")
     helper_record = hash_regular_file(stage / "config_snapshot.py")
     (stage / FIRST_AID_NAME).write_text(first_aid_text(), encoding="utf-8")
     launcher = f'''"""Offline, config-only restore for this snapshot."""
