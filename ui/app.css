@@ -121,3 +121,4 @@ dialog h3 { font-size: 20px; } dialog p { margin: 9px 0 18px; white-space: pre-l
   animation: turn .8s linear infinite; vertical-align: -2px; margin-right: 8px; }
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 3s !important; transition: none !important; } }
+#ask select, #ask input { width: 100%; margin: 0 0 16px; padding: 9px 12px; font: inherit; color: inherit; background: #fff; border: 2px solid var(--frame); border-radius: 10px; }

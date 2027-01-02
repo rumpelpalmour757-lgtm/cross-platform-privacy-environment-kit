@@ -55,7 +55,11 @@ class Api:
     def setup(self):
         return core.setup(self._state)
 
-    def install(self, name):
+    def install(self, name, link=""):
+        if name == "v2rayn":
+            return self._alone(core.install_v2rayn, link, self._state)
+        if name == "recovery":
+            return self._alone(core.set_recovery, True)
         return self._alone(core.install_claude) if name == "claude" else {"done": False, "text": "没有这一项。"}
 
     def enter(self, online):
@@ -88,6 +92,15 @@ class Api:
 
     def guard(self, on):
         return self._alone(core.set_guard, bool(on))
+
+    def recovery(self, on):
+        return self._alone(core.set_recovery, bool(on))
+
+    def guard_offer(self):
+        return core.guard_offer(self._state)
+
+    def guard_asked(self):
+        self._state.set(asked=True)
 
     def remind(self, on):
         self._state.set(remind=bool(on))
@@ -140,6 +153,12 @@ class Api:
         elif name == "remove" and core.WINDOWS:
             import machine_network
             machine_network.uninstall()
+
+    def routing(self):
+        return core.routing(self._state)
+
+    def set_routing(self, program, group):
+        return self._alone(core.set_routing, program, group or None, self._state)
 
     def phones(self):
         return core.phones()

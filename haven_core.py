@@ -28,6 +28,7 @@ import config_snapshot
 import exit_check
 import machine_inventory
 import machine_setup
+import proxy_routing
 from config_snapshot import SnapshotError
 
 WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
@@ -35,7 +36,8 @@ HOST, WAIT = "example.com", 5
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 # Programs that carry other programs' traffic. Names are those the older pages already know.
 CLIENTS = {name: title for name, title in {**machine_inventory._LAUNCHERS, **machine_inventory._CORES}.items()
-           if name not in ("cage", "tailscaled")} | {"clash verge": "Clash Verge"}
+           if name not in ("cage", "tailscaled")} | {
+               name: title for title, names in proxy_routing.PROGRAMS.values() for name in names}
 PAGES = {
     "v2rayn": "https://github.com/2dust/v2rayN/releases/latest",
     "killswitch": "https://github.com/rumpelpalmour757-lgtm/claude-haven/blob/main/WINDOWS-KILL-SWITCH.md",
@@ -66,8 +68,8 @@ def state_file():
 
 
 class State:
-    """Three choices, where v2rayN is, the breaks seen while the window was open, and what failed inside it."""
-    DEFAULTS = {"ready": False, "online": True, "remind": True, "client": None, "breaks": [], "errors": []}
+    """A few choices, where v2rayN is, the breaks seen while the window was open, and what failed inside it."""
+    DEFAULTS = {"ready": False, "online": True, "remind": True, "asked": False, "client": None, "breaks": [], "errors": []}
 
     def __init__(self, path=None):
         self.path, self.lock, self.data = path or state_file(), Lock(), dict(self.DEFAULTS, breaks=[], errors=[])
@@ -76,7 +78,7 @@ class State:
         except (OSError, ValueError):
             return
         if isinstance(saved, dict):
-            self.data.update({k: saved[k] for k in ("ready", "online", "remind") if type(saved.get(k)) is bool})
+            self.data.update({k: saved[k] for k in ("ready", "online", "remind", "asked") if type(saved.get(k)) is bool})
             if isinstance(saved.get("client"), str):
                 self.data["client"] = saved["client"]
             rows = saved.get("breaks")
@@ -616,7 +618,7 @@ def strong():
                 "recovery": _recovery(network_recovery, now)}
     except Exception:  # Unread is an answer of its own. It is never shown as off.
         return {"leak": None, "protect": None, "starting": False, "why": "没读到它现在的状态",
-                "recovery": {"state": "unknown", "value": UNSURE, "note": "没读到自动恢复现在的状态"}}
+                "recovery": {"state": "unknown", "value": UNSURE, "note": "没读到自动恢复现在的状态", "mode": None}}
 
 
 def _recovery(module, now):
@@ -628,7 +630,7 @@ def _recovery(module, now):
     note = module.CAUSES.get(cause, "没能确认是什么原因") if cause else ""
     if words and "，" in words:  # A whole sentence: what is wrong, and what to do.
         words, note = "需要留意", "。".join(filter(None, (words, note)))
-    return {"state": level, "value": words or UNSURE, "note": note}
+    return {"state": level, "value": words or UNSURE, "note": note, "mode": now.get("mode")}
 
 
 CUTS = ("strict", "closed", "open")  # With these, a proxy that stops takes the whole computer offline.
@@ -783,6 +785,38 @@ def set_guard(on):
     if not on and code is not None and _names_guard():
         text += OTHER
     return {"state": state, "text": text}
+
+
+def _cage():
+    """Is Cage running? None when that cannot be told."""
+    import network_recovery
+    return network_recovery._cage()
+
+
+def set_recovery(on):
+    """The automatic recovery in the background. It works on v2rayN, and never starts beside Cage."""
+    newer = strong()
+    if newer is None:
+        return {"done": False, "text": "这个系统上还没有自动恢复。"}
+    if on and (cage := _cage()) is not False:
+        return {"done": False, "text": "Cage 正在运行，自动恢复没有打开。退出 Cage 后再开。" if cage else
+                "没读到 Cage 有没有在运行，所以自动恢复先没有打开。"}
+    code = _background("--recovery-on" if on else "--recovery-off")
+    now = strong()["recovery"]
+    if now["mode"] == ("recover" if on else "off"):
+        return {"done": True, "text": "自动恢复已经打开。确认断流后，它会先清域名缓存，还不行就让 v2rayN 重启网络核心。" if on else "自动恢复已经关了。"}
+    if code in (None, 2):
+        return {"done": False, "text": "自动恢复没有改。" + REFUSED}
+    return {"done": False, "text": ("自动恢复没有打开成功。" if on else "自动恢复没有关掉。") + f"它现在的状态：{now['value']}。"}
+
+
+def guard_offer(state):
+    """Ask about the strong protection once, and only where it can work: v2rayN runs, no Cage, nothing of the kind on."""
+    if not WINDOWS or state["asked"]:
+        return False
+    newer = strong()
+    return bool(newer and newer["leak"] == newer["protect"] == "off" and guard_state() == "absent"
+                and running_client() == "v2rayN" and _cage() is False)
 
 
 # --- A notice, and a look after sign-in --------------------------------------------------------------
@@ -962,6 +996,81 @@ def client_settings(state):
     return None
 
 
+# --- The repository's routing, in the proxy program this computer already has --------------------------
+
+def _proxy_programs(state):
+    try:
+        names = processes()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        names = {}
+    return proxy_routing.programs(names, client_settings(state))
+
+
+def routing(state):
+    """Every proxy program found, and whether our routing is in it. No path leaves this function."""
+    return [{**{k: v for k, v in row.items() if k != "folder"}, **proxy_routing.state(row)} for row in _proxy_programs(state)]
+
+
+def _in_use(row):
+    """Has v2rayN written a new configuration for its core since we changed the rules?"""
+    try:
+        return (row["folder"].parent / "binConfigs/config.json").stat().st_mtime
+    except OSError:
+        return 0
+
+
+def set_routing(program, group, state):
+    """Put the routing in, or take it out when `group` is None. The person agreed to this one change."""
+    row = next((r for r in _proxy_programs(state) if r["id"] == program), None)
+    if not row:
+        return {"done": False, "text": "没找到这个代理软件。先打开它，再试一次。"}
+    before = _in_use(row) if program == "v2rayn" else 0
+    try:
+        proxy_routing.change(row, group, state.path.with_name("routing"))
+    except proxy_routing.Refused as error:
+        return {"done": False, "text": str(error)}
+    done = f"生态分流已经放进 {row['name']}。" if group else f"已经从 {row['name']} 里拿掉，换回你原来的规则。"
+    if not row["running"]:
+        return {"done": True, "text": done + "下次打开它就生效。"}
+    if program == "verge":
+        return {"done": True, "text": done + "还差一步：在 Clash Verge 的「订阅」页，点右上角的火焰图标重新激活。"}
+    answer = restart_proxy()
+    for _ in range(30 if answer["done"] else 0):
+        if _in_use(row) > before:
+            return {"done": True, "text": done + "v2rayN 已经用上了。它窗口里的路由菜单要重开后才显示新名字。"}
+        time.sleep(.5)
+    return {"done": True, "text": done + "还差一步：在 v2rayN 窗口里点一次「重启服务」。"}
+
+
+def install_v2rayn(link, state):
+    """Only on a Windows computer without a proxy program, after the person agreed. `link` is never kept here."""
+    import v2rayn_setup
+
+    def shortcut(program):
+        powershell("$link = (New-Object -ComObject WScript.Shell).CreateShortcut("
+                   "[Environment]::GetFolderPath('Programs') + '\\v2rayN.lnk');"
+                   "$link.TargetPath = $env:HAVEN_TARGET; $link.WorkingDirectory = Split-Path $env:HAVEN_TARGET; $link.Save()",
+                   env={"HAVEN_TARGET": str(program)})
+    try:
+        nodes, good = v2rayn_setup.install(link, state.path.with_name("routing"),
+                                           lambda: site(v2rayn_setup.PORT) == "ok", shortcut)
+    except proxy_routing.Refused as error:
+        return {"done": False, "text": str(error)}
+    except Exception as error:
+        state.failed(error)  # The kind of error and our own line, never the link.
+        return {"done": False, "text": "v2rayN 没装上，已经撤回，没有留下半截。多半是 GitHub 打不开，或者下载断了。换个网络再试。"}
+    text = "v2rayN 装好了，生态分流已经放进去。"
+    if good:
+        text += f"订阅里有 {nodes} 个节点，已经连上，系统代理也开了。终端也要走代理时，在 v2rayN 窗口下方打开「启用 Tun」。"
+    elif nodes:
+        text += f"订阅里有 {nodes} 个节点，但第一个连不上，所以系统代理还没开。在 v2rayN 里换一个节点，再打开系统代理。"
+    elif link and link.strip():
+        text += "订阅没有取到节点，所以系统代理还没开。在 v2rayN 里检查订阅链接，再更新一次。"
+    else:
+        text += "还差你的订阅：在 v2rayN 的「订阅分组」里填进去，更新后选节点。"
+    return {"done": True, "text": text}
+
+
 def claude_program():
     name = "claude.exe" if WINDOWS else "claude"
     own = Path.home() / ".local/bin" / name
@@ -993,11 +1102,28 @@ def setup(state):
     rows = [
         {"name": "系统", "state": "ok" if supported else "warn", "note": name + ("，可以用" if supported else "，太旧，部分功能可能用不了")},
         {"name": "运行环境", "state": "ok", "note": "安装包自带，不用另装" if WINDOWS or MAC else "系统自带，安装时已经补齐"},
-        {"name": "代理软件", "state": "ok" if client else "self", "note": f"找到 {client}" if client else "没找到，要你自己装一个",
-         "page": None if client else "v2rayn"},
+        {"name": "代理软件", **(
+            {"state": "ok", "note": f"找到 {client}"} if client else
+            {"state": "add", "note": "没找到，帮你装 v2rayN", "install": "v2rayn"} if WINDOWS else
+            {"state": "self", "note": "没找到，要你自己装一个", "page": "v2rayn"})},
         {"name": "Claude Code", **({"state": "ok", "note": "已经装好"} if claude_program()
                                    else {"state": "add", "note": "没找到，从官方下载", "install": "claude"})},
     ]
+    rules = next((r for r in routing(state) if r["can"] == "put"), None)
+    if rules:
+        rows.insert(3, {"name": "生态分流", **(
+            {"state": "ok", "note": f"{rules['name']} 正在用"} if rules.get("on") else
+            {"state": "self", "note": rules["why"]} if rules.get("why") else
+            {"state": "warn", "note": f"已经放进 {rules['name']}，还没生效"} if rules["ours"] else
+            {"state": "add", "note": f"还没放进 {rules['name']}", "route": rules["id"]})})
+    newer = strong() if client in (None, "v2rayN") else None
+    if newer:
+        mode = newer["recovery"]["mode"]
+        cage = _cage() if mode in ("off", "watch") else None
+        rows.append({"name": "掉线自动恢复", **(
+            {"state": "ok", "note": "代理卡住时会自己处理"} if mode == "recover" else
+            {"state": "add", "note": "代理卡住时自己重启它", "install": "recovery"} if cage is False else
+            {"state": "warn", "note": "Cage 正在运行，先不打开" if cage else "没读到现在的状态，可以在防护页看"})})
     if WINDOWS or MAC:
         left = old.exists()
         rows.append({"name": "旧版本", "state": "warn" if left else "ok", "note": f"还留着旧版，{remover}" if left else "没有残留"})

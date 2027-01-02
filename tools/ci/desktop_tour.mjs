@@ -53,7 +53,8 @@ if (name === 'install') {
   await agree();
   await until(`!!document.querySelector('#toast').textContent`, 800);
   answer.toast = await text('#toast');
-  await picture(answer.toast.includes('装好了') ? 'first-run-done' : 'first-run-failed');
+  answer.rows = await read(`me.setup.rows.map(r => [r.name, r.state])`);
+  await picture(answer.toast.includes('没装上') ? 'first-run-failed' : 'first-run-done');
 } else {
   if (await read(`!!document.querySelector('[data-act=enter]')`)) await press('[data-act=enter]');
   await until(`!!document.querySelector('[data-page=home]')`);
@@ -117,6 +118,16 @@ if (name === 'install') {
     answer.guard.push(await read(`seen.tiles.guard.value`));
     answer.shown = await text('.sws');
     await picture(`background-${name}`);
+  } else if (name === 'recovery') {
+    await page('guard');
+    await press('[data-act=recovery]');
+    await agree();
+    await until(`!!document.querySelector('#toast').textContent`, 120);
+    answer.toast = await text('#toast');
+    await pause(500);
+    await until(idle, 90);
+    answer.shown = await text('.sws');
+    await picture('recovery-switched');
   } else if (name === 'state') {  // Only looks.
     await page('guard');
     answer.guard = await read(`seen.tiles.guard.value`);

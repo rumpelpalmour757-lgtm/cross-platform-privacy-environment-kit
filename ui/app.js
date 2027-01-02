@@ -21,8 +21,13 @@ function toast(text) {
   toast.timer = setTimeout(() => box.classList.remove('on'), 4000 + text.length * 90);
 }
 
-function ask(title, text, yes) {
-  const box = $('#ask');
+// With `choices` the answer is the chosen one, or '' for no.
+function ask(title, text, yes, choices = [], link = false) {
+  const box = $('#ask'), list = $('select', box);
+  $('input', box).hidden = !link;
+  $('input', box).value = '';
+  list.hidden = choices.length < 2;
+  list.innerHTML = choices.map(c => `<option>${esc(c)}</option>`).join('');
   $('h3', box).textContent = title;
   $('p', box).textContent = text;
   const [go, no] = box.querySelectorAll('button');
@@ -33,7 +38,7 @@ function ask(title, text, yes) {
     go.onclick = () => box.close('yes');
     no.onclick = () => box.close('no');
     box.oncancel = () => { box.returnValue = 'no'; };
-    box.onclose = () => done(box.returnValue === 'yes');
+    box.onclose = () => done(choices.length ? (box.returnValue === 'yes' ? choices[Math.max(0, list.selectedIndex)] : '') : box.returnValue === 'yes');
   });
 }
 
@@ -140,7 +145,7 @@ const draw = {
       + `<div class="tri"><button data-act="leak"><p>浏览器</p><b><i class="dot"></i><span class="link">打开检查页</span></b><small>结果在浏览器里看</small></button>${tile('域名查询', t.names)}${tile('IPv6', t.six)}</div>`
       + `<h4>防护开关</h4><div class="sws">`
       + (me.system === 'windows' ? `<div><div><b>断线保护</b><p>代理一断，就不让电脑直接上网。</p><p class="effect">会影响整台电脑，国内网站的直连也会被拦。换节点前要先暂停。</p>${t.guard && ['warn', 'unknown'].includes(t.guard.state) ? `<p class="effect">${esc(t.guard.value)}${t.guard.note ? '：' + esc(t.guard.note) : ''}</p>` : ''}</div>${flip('killswitch', g, '断线保护')}</div>` : '')
-      + (seen && seen.recovery ? `<div><div><b>自动恢复</b><p>后台一直看着有没有断线，记下来，或者帮你恢复。</p>${seen.recovery.note ? `<p class="effect">${esc(seen.recovery.note)}</p>` : ''}</div><b class="now"><i class="dot ${seen.recovery.state}"></i>${esc(seen.recovery.value)}</b></div>` : '')
+      + (seen && seen.recovery ? `<div><div><b>掉线自动恢复</b><p>后台看着网络。代理卡住时，先清域名缓存，还不行就让 v2rayN 重启网络核心。</p><p class="effect"><i class="dot ${seen.recovery.state}"></i>${esc(seen.recovery.value)}${seen.recovery.note ? '：' + esc(seen.recovery.note) : ''}</p><p class="sm">不换节点，不改分流。重启核心时会断网几秒。</p></div>${flip('recovery', seen.recovery.mode === 'recover', '掉线自动恢复')}</div>` : '')
       + (me.whole ? `<div><div><b>整机分流</b><p>让所有软件都按分流规则上网，不听系统代理的也管住。</p><p class="effect">会影响整台电脑。已经开着 v2rayN 的 TUN 时不用再开。</p></div><div class="bt"><b class="now"><i class="dot ${me.whole.state}"></i>${esc(me.whole.value)}</b>${me.whole.running ? '' : button('whole', me.whole.set ? '启动' : '设置', '', 'set')}${me.whole.set ? button('whole', '撤销', '', 'undo') : ''}</div></div>` : '')
       + `<div><div><b>掉线提醒</b><p>代理没有回应时，弹一条通知。这个窗口开着时才有用。</p><p class="sm">${me.online ? '不改任何设置。' : '联网检查关着时，只能发现虚拟网卡掉了或系统代理关了，发现不了代理没有回应。'}</p></div>${flip('remind', me.remind, '掉线提醒')}</div>`
       + `<div><div><b>开机自动检查</b><p>开机联网后查一遍，正常就不打扰。</p><p class="sm">只加一个你自己的开机启动项，随时能关。</p></div>${flip('startup', me.startup, '开机自动检查')}</div></div>`
@@ -182,7 +187,8 @@ const draw = {
   more() {
     const remove = { windows: '', mac: '退出后，把「应用程序」里的 Claude Haven 拖进废纸篓。', linux: '在系统的软件管理里找到 Claude Haven，点移除。' }[me.system];
     return head('设置', `Claude Haven ${me.version}`)
-      + `<div class="sws"><div><div><b>联网检查</b><p>检查时打开一次 example.com，再问一次域名服务器，看网站和代理通不通。窗口开着时，每 20 秒也会问一次代理。</p><p class="sm">关掉后一次都不发，也不碰代理的端口，只看这台电脑自己的设置。没查的地方会写“没有查”。</p></div>${flip('online', me.online, '联网检查')}</div>`
+      + `<h4>生态分流</h4><p class="sm">Claude 和其他国外网站走代理，国内和局域网直连。规则用仓库原有的，你的线路和订阅不动。</p><div class="sws">${programs()}</div>`
+      + `<h4>这个软件</h4><div class="sws"><div><div><b>联网检查</b><p>检查时打开一次 example.com，再问一次域名服务器，看网站和代理通不通。窗口开着时，每 20 秒也会问一次代理。</p><p class="sm">关掉后一次都不发，也不碰代理的端口，只看这台电脑自己的设置。没查的地方会写“没有查”。</p></div>${flip('online', me.online, '联网检查')}</div>`
       + `<div><div><b>再看一遍缺什么</b><p>回到第一次打开时的检查。</p></div><div class="bt">${button('first', '重新检查环境')}</div></div>`
       + `<div><div><b>卸载</b><p>${remove || '先关掉这个窗口再继续。备份会留着。'}</p></div>${me.system === 'windows' ? `<div class="bt">${button('remove', '卸载')}</div>` : ''}</div></div>`;
   },
@@ -240,6 +246,29 @@ function cleaned() {
     + '<div><button class="link" data-act="open" data-arg="backups">打开备份文件夹</button></div>';
 }
 
+function routeText(r) {
+  const clash = r.id !== 'v2rayn';
+  return (clash ? `生态分流会加在 ${r.name} 原来的规则前面。更新订阅后还在，随时能拿掉。` : 'v2rayN 里会多一套生态分流并换成用它。你原来的规则都留着，随时能换回去。')
+    + '线路和订阅不动，改之前先留一份备份。' + (r.running && !clash ? '它正在用，换的时候会断网几秒。' : '')
+    + (clash && r.groups.length > 1 ? '\n\n国外网站走哪个代理组？不确定就用第一个。' : '');
+}
+
+// What can be done with each proxy program this computer has, and what it does now.
+function programs() {
+  if (!me.routing) return '<div><div><p>正在看这台电脑上的代理软件。</p></div></div>';
+  if (!me.routing.length) return '<div><div><b>没找到代理软件</b><p>先装好并打开一次，再回到这里。</p></div></div>';
+  return me.routing.map(r => {
+    const text = r.why ? r.why : r.on ? '正在用仓库的生态分流。'
+      : r.ours ? (r.id === 'verge' ? '已经放进去，还没生效。在它的「订阅」页点右上角的火焰图标。' : '已经放进去，打开它就生效。')
+      : { put: '现在用的是它自己的规则。', export: '认得出，也能检查。规则要自己放，另存后在它里面导入。',
+        template: '不能代你放。另存配置，在它的「配置」里导入。这份配置全部走代理，只有局域网直连，和电脑上的生态分流不一样。',
+        look: '认得出，也能检查。还没有适合它的规则文件。' }[r.can];
+    const act = r.can === 'put' ? (r.ours ? button('unroute', '拿掉', '', r.id) : r.on || r.why ? '' : button('route', '放进去', 1, r.id))
+      : r.can === 'look' ? '' : button(r.can === 'template' ? 'savephone' : 'saverules', '另存', '', r.file);
+    return `<div><div><b>${esc(r.name)}</b><p>${esc(text)}</p>${r.running ? '' : '<p class="sm">现在没有开着。</p>'}</div><div class="bt">${act}</div></div>`;
+  }).join('');
+}
+
 function day(at, hour) {
   const d = new Date(at * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
   const name = days === 0 ? '今天' : days === 1 ? '昨天' : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
@@ -272,11 +301,11 @@ function show() {
 function first() {
   const list = me.setup ? me.setup.rows : null;
   const lack = list && me.setup.missing;
-  const rows = (list || []).map(r => `<div${r.state === 'add' || r.state === 'self' ? ' class="hi"' : ''}>${mark(r.state)}<b>${esc(r.name)}</b><span>${esc(r.note)}</span>${r.state === 'add' ? `<em class="tag">${working ? '正在安装' : '待安装'}</em>` : ''}${r.page ? `<button data-act="open" data-arg="${r.page}">官方下载页</button>` : ''}</div>`).join('');
-  const install = list && me.setup.install.length;
+  const rows = (list || []).map(r => `<div${r.state === 'add' || r.state === 'self' ? ' class="hi"' : ''}>${mark(r.state)}<b>${esc(r.name)}</b><span>${esc(r.note)}</span>${r.state === 'add' ? `<em class="tag">${working ? '正在处理' : r.install === 'recovery' ? '待打开' : '待安装'}</em>` : ''}${r.page ? `<button data-act="open" data-arg="${r.page}">官方下载页</button>` : ''}</div>`).join('');
+  const install = list && list.some(r => r.state === 'add');
   $('#app').innerHTML = `<section class="first">${logo(210)}<h2>第一次打开，<br>先把环境装好</h2><p>只看这台电脑，不上传。</p></section>
 <section class="page"><h3>${!list ? '正在检查' : lack ? `检查完了，还差 ${lack} 样` : '检查完了，都齐了'}</h3><div class="ls">${rows || '<div><span>正在看这台电脑上有什么。</span></div>'}</div>
-<div class="note"><b>代理线路要你自己填</b><br>线路在你的代理软件里填。我们不提供线路，也不会看到它。</div>
+<div class="note"><b>代理线路要你自己有</b><br>我们不提供线路。订阅链接只写进你电脑上的代理软件。</div>
 <div class="choice">${flip('firstonline', me.online, '联网检查')}<span>检查网络时，打开一次 example.com，再问一次域名服务器，看看通不通。关掉就一次都不发。以后在设置里能改。</span></div>
 <div class="bt">${install ? button('install', '全部装好', 1) + button('enter', '跳过，直接进去') : button('enter', '进入主界面', 1)}</div>
 <p class="sm">${install ? '中途失败会自动撤回，不留半截。' : ''}</p></section>`;
@@ -309,6 +338,11 @@ async function work(name, action) {
   show();
   if (answer) toast(answer.text);
   return answer;
+}
+
+async function routes() {
+  me.routing = await call('routing');
+  show();
 }
 
 async function copiesNow() {
@@ -360,6 +394,13 @@ const acts = {
     const on = state.value !== '开着', own = ['没开', '还没生效'].includes(state.value);  // The protection in the background asks or explains itself.
     if (!own && !await ask(on ? '恢复断线保护？' : '暂停断线保护？', on ? '恢复后，代理一断整台电脑都上不了网。Windows 会问你要不要允许。' : '暂停后，代理断开时电脑会直接上网，网站能看到真实 IP。Windows 会问你要不要允许。', on ? '恢复' : '暂停')) return;
     await work('guard', () => call('guard', on));
+    look();
+  },
+  async recovery() {
+    if (checking) return toast('先等检查完成。');
+    const on = seen.recovery.mode !== 'recover';
+    if (!await ask(on ? '打开掉线自动恢复？' : '关掉掉线自动恢复？', on ? '以后登录电脑就在后台看着网络。代理卡住时会自己处理，每次至少隔 5 分钟。Windows 会先问你允不允许，再确认一次，都点「是」。' : '后台不再看着网络，以前的记录会留着。Windows 会问你要不要允许。', on ? '打开' : '关掉')) return;
+    await work('recovery', () => call('recovery', on));
     look();
   },
   async release() {
@@ -448,20 +489,66 @@ const acts = {
     copiesNow();
   },
   async install() {
-    if (!await ask('从官方下载 Claude Code？', '会从 claude.ai 下载 Anthropic 的官方安装程序，只装给你这个用户。大约几分钟。登录要你自己来。', '下载并安装')) return;
+    // One question that names everything, then all of it.
+    const has = name => me.setup.install.includes(name), id = me.setup.rows.find(r => r.route)?.route;
+    me.routing = id ? await call('routing') : me.routing;
+    const r = id && me.routing.find(x => x.id === id), all = me.setup.install.length + (r ? 1 : 0);
+    const does = [
+      has('v2rayn') && '从 GitHub 官方页面下载 v2rayN（163 MB），核对后只装给你这个用户，放进生态分流。订阅能用时，再帮你打开系统代理。',
+      r && routeText(r),
+      has('recovery') && '打开掉线自动恢复：代理卡住时，让 v2rayN 自己重启网络核心，会断网几秒。不换节点，不改分流，随时能关。Windows 会先问你允不允许，再确认一次，都点「是」。',
+      has('claude') && '从 claude.ai 下载 Anthropic 的官方安装程序，只装给你这个用户，大约几分钟。登录要你自己来。',
+      has('v2rayn') && '下面填你自己的订阅链接。它只写进你电脑上的 v2rayN，不进记录，也不上传。',
+    ].filter(Boolean);
+    const answer = await ask(all > 1 ? '把缺的都装好？' : r ? `把生态分流放进 ${r.name}？` : has('v2rayn') ? '安装 v2rayN？' : has('claude') ? '从官方下载 Claude Code？' : '打开掉线自动恢复？',
+      does.join('\n\n'), has('v2rayn') || has('claude') ? '下载并安装' : r ? '放进去' : '打开', r && id !== 'v2rayn' ? r.groups : ['yes'], has('v2rayn'));
+    if (!answer) return;
+    const link = $('#ask input').value;
+    $('#ask input').value = '';
     await work('install', async () => {
       let text = '';
-      for (const name of me.setup.install) text += (await call('install', name)).text;
+      // The proxy first: the next download may need it.
+      if (has('v2rayn')) text += (await call('install', 'v2rayn', link)).text;
+      if (r) text += (await call('set_routing', id, answer)).text;
+      if (has('claude')) text += (await call('install', 'claude')).text;
+      if (has('recovery')) text += (await call('install', 'recovery')).text;
       me.setup = await call('setup');
       return { text };
     });
   },
-  async enter() { await call('enter', me.online); me.first = false; page = 'home'; look(); },
+  async route(id) {
+    const r = me.routing.find(x => x.id === id);
+    const group = await ask(`把生态分流放进 ${r.name}？`, routeText(r), '放进去', id === 'v2rayn' ? ['yes'] : r.groups);
+    if (!group) return;
+    await work('route' + id, () => call('set_routing', id, group));
+    routes();
+  },
+  async unroute(id) {
+    const r = me.routing.find(x => x.id === id);
+    if (!await ask(`从 ${r.name} 里拿掉生态分流？`, '换回你原来的规则。线路和订阅不动。' + (r.running && id === 'v2rayn' ? '它正在用，换的时候会断网几秒。' : ''), '拿掉')) return;
+    await work('unroute' + id, () => call('set_routing', id, null));
+    routes();
+  },
+  async enter() {
+    await call('enter', me.online);
+    me.first = false;
+    page = 'home';
+    await look();
+    offer('装好了，要打开断网保护吗？');
+  },
   async first() { me.first = true; me.setup = null; show(); me.setup = await call('setup'); show(); },
   async remove() {
     if (await ask('卸载 Claude Haven？', 'Windows 会问你要不要允许，然后卸载程序会再确认一次。备份会留着。请先关掉这个窗口。', '打开卸载程序')) call('open', 'remove');
   },
 };
+
+// Once in this computer's life, and only when it can work right away: a line that is not filled in yet means later.
+async function offer(title) {
+  if (me.online && seen?.stops[3].state !== 'ok' || !await call('guard_offer') || $('#ask').open || working) return;
+  const yes = await ask(title, '打开后，代理一断，整台电脑就断网，不会露出真实 IP。重启后也一样。国内网站会一起断，到「防护」页点「立即解除」就能恢复上网。\n\n只问这一次，以后可以在「防护」里改。', '打开');
+  await call('guard_asked');
+  if (yes) acts.killswitch();
+}
 
 const wholeNow = () => call('whole').then(w => { me.whole = w; show(); });
 
@@ -471,6 +558,7 @@ function go(name) {
   show();
   $('.page').scrollTop = 0;
   if (name === 'backup') copiesNow();
+  if (name === 'more') routes();
   if (name === 'phone' && !me.phones) call('phones').then(p => { me.phones = p; show(); });
   if (name === 'guard') { call('startup').then(on => { me.startup = on; show(); }); wholeNow(); }
 }
@@ -489,7 +577,7 @@ async function begin() {
   me = await call('start');
   me.first = !me.ready;
   show();
-  if (me.first) { me.setup = await call('setup'); show(); } else look();
+  if (me.first) { me.setup = await call('setup'); show(); } else { await look(); offer('要打开断网保护吗？'); }
   setInterval(async () => {
     const before = me.now?.break;
     me.now = await call('now');

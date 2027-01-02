@@ -42,9 +42,13 @@
 源码仓库不含这些部件。打包时按 `tools/desktop/requirements.txt` 里固定的版本装入，许可全文随安装包放在各自的 `*.dist-info` 目录里。
 
 - Python 与 Tcl/Tk、PyInstaller 启动器
-- [pywebview](https://github.com/r0x0r/pywebview)（BSD-3-Clause）、bottle（MIT）、proxy_tools（MIT）、typing_extensions（PSF-2.0）、truststore（MIT）
+- [pywebview](https://github.com/r0x0r/pywebview)（BSD-3-Clause）、bottle（MIT）、proxy_tools（MIT）、typing_extensions（PSF-2.0）、truststore（MIT）、PyYAML（MIT）
 - Windows 版另有 pythonnet、clr_loader（MIT）与 Microsoft WebView2 SDK 的加载组件。显示界面用的是系统自带的 WebView2，安装包不含浏览器
 - 苹果电脑版另有 PyObjC（MIT），用系统自带的 WebKit
+
+## 第一次打开时代装的 v2rayN
+
+只在电脑上没有代理软件，并且用户同意后，才从 [v2rayN 的官方发布页](https://github.com/2dust/v2rayN/releases/tag/8.0.7)下载，版本和摘要固定在 v2rayn_setup.py。它是 GPL-3.0 许可，不随我们的安装包分发，也没有改过。
 
 ## Windows 整机向导所用的外部资源
 
