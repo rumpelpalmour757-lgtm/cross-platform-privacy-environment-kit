@@ -98,6 +98,35 @@ function OwnedCores($data, $session, $scanAt) {
         }
     }
 }
+function ReadCards {
+    $global:nicRows = @()
+    foreach ($n in (Get-NetAdapter -IncludeHidden)) {
+        $type = 'other'
+        if ($n.HardwareInterface -eq $true) { $type='physical' }
+        elseif ($n.Name -match $pattern -or $n.InterfaceDescription -match $pattern) { $type='tun' }
+        $idx = [int]$n.ifIndex
+        if ($idx -gt 0 -and ($type -ne 'other' -or $n.Status -eq 'Up')) {
+            $target = $type -eq 'tun' -and $n.HardwareInterface -eq $false -and
+                ($n.Name -match $targetPattern -or $n.InterfaceDescription -match $targetPattern)
+            $virtual = $type -eq 'other' -and $n.HardwareInterface -eq $false -and
+                $n.Name -match '^vEthernet(?:\s+\(.+\))?(?:\s+#?\d+)?$' -and
+                $n.InterfaceDescription -match '^Hyper-V Virtual Ethernet Adapter(?: #\d+)?$'
+            $global:nicRows += [pscustomobject]@{index=$idx;kind=$type;nic=$n}
+            @{id=$idx;kind=$type;state=[string]$n.Status;target=[bool]$target;virtualUplink=[bool]$virtual;own=[bool]($n.Name -eq 'Haven-TUN')}
+        }
+    }
+}
+function ReadTwins {
+    # Adapters that share one index. No names: a short hash tells only whether it is the same one again.
+    foreach ($group in @($global:nicRows | Group-Object index | Where-Object { $_.Count -gt 1 })) {
+        foreach ($row in $group.Group) {
+            $text = [Text.Encoding]::UTF8.GetBytes([string]$row.nic.InterfaceGuid)
+            $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($text), 0, 4)
+            @{id=$row.index;kind=$row.kind;state=[string]$row.nic.Status;hidden=[bool]$row.nic.Hidden;ref=$hash.Replace('-','').ToLower()}
+        }
+    }
+}
+$hadTwins = $false
 while ([Console]::In.ReadLine() -eq 'tick') {
     $d = @{apps=$null;ownedCores=$null;sessionApps=$null;sessionCores=$null;cards=$null;routes=$null;proxy='unknown'}
     try {
@@ -122,20 +151,15 @@ while ([Console]::In.ReadLine() -eq 'tick') {
         try { $d.ownedCores = @(OwnedCores $d $session $scanAt) } catch { $d.ownedCores=$null }
     }
     try {
-        $d.cards = @(foreach ($n in (Get-NetAdapter -IncludeHidden)) {
-            $type = 'other'
-            if ($n.HardwareInterface -eq $true) { $type='physical' }
-            elseif ($n.Name -match $pattern -or $n.InterfaceDescription -match $pattern) { $type='tun' }
-            $idx = [int]$n.ifIndex
-            if ($idx -gt 0 -and ($type -ne 'other' -or $n.Status -eq 'Up')) {
-                $target = $type -eq 'tun' -and $n.HardwareInterface -eq $false -and
-                    ($n.Name -match $targetPattern -or $n.InterfaceDescription -match $targetPattern)
-                $virtual = $type -eq 'other' -and $n.HardwareInterface -eq $false -and
-                    $n.Name -match '^vEthernet(?:\s+\(.+\))?(?:\s+#?\d+)?$' -and
-                    $n.InterfaceDescription -match '^Hyper-V Virtual Ethernet Adapter(?: #\d+)?$'
-                @{id=$idx;kind=$type;state=[string]$n.Status;target=[bool]$target;virtualUplink=[bool]$virtual;own=[bool]($n.Name -eq 'Haven-TUN')}
-            }
-        })
+        $d.cards = @(ReadCards)
+        $twins = @(ReadTwins)
+        if ($twins.Count -and -not $hadTwins) {  # Can be a table that is just changing. Look once more.
+            [Threading.Thread]::Sleep(300)
+            $d.cards = @(ReadCards)
+            $twins = @(ReadTwins)
+        }
+        $hadTwins = $twins.Count -gt 0
+        if ($hadTwins) { $d.twins = $twins }
     } catch { $d.cards=$null }
     try {
         $d.routes = @(foreach ($r in (Get-NetRoute -PolicyStore ActiveStore)) {

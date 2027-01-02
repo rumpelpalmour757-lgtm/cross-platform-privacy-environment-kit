@@ -22,6 +22,7 @@ import v2rayn_recovery as inventory
 LABELS = {
     'client': '当前会话未见唯一客户端',
     'multiple': '其他客户端或隧道并存，或读数冲突，暂停归因',
+    'cards': '网卡列表有编号重复，分不清目标网卡，暂停归因',
     'ownerUnknown': '内核归属不明',
     'unknown': '系统读数不完整',
     'routeOwner': '路由与网卡记录不一致',
