@@ -1,4 +1,34 @@
-"""Compare pending cleanup with the verified backup without reading user file contents."""
+"""Compare cleanup inventories and report what actually moved."""
+from dataclasses import dataclass
+
+
+@dataclass
+class Moves:
+    """One result across a group of files, even when a later move must stop."""
+    moved: int = 0
+    size: int = 0
+    left: int = 0
+    unverified: int = 0
+    full: bool = False
+    backup_failed: bool = False
+
+    @property
+    def stopped(self):
+        return self.full or self.backup_failed
+
+    def report(self, result, title, size_words):
+        text = f"移走 {self.moved} 个文件，{size_words(self.size)}"
+        if self.left:
+            text += f"。{self.left} 个没动，正在用或刚变过"
+        if self.unverified:
+            text += f"。{self.unverified} 个原文件内容与备份时不符或无法核对，已留在原位"
+        if self.full:
+            text += "。磁盘满了，后面的没有继续"
+        if self.backup_failed:
+            text += "。备份副本内容不符或无法读取，已停止清理。对应的原文件留在原位"
+            result["backup_failed"] = True
+        result["moved"] |= self.moved > 0
+        result["lines"].append([title, text, not (self.left or self.unverified or self.stopped)])
 
 
 def selected_cache_files(rows, selected):

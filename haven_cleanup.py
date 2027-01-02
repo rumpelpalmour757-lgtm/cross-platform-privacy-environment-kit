@@ -554,34 +554,64 @@ def _place(source, target, seen):
         Path(_io(part)).unlink(missing_ok=True)
 
 
-def put_away(source, target, files, known):
-    """Move {name: [size, time]} aside. Returns moved, bytes, left and whether the disk filled up."""
-    moved = size = left = 0
+def _matches_content(path, record):
+    """Use the SHA-256 kept in memory at backup time, never a manifest read back from disk."""
+    if not record or len(record) != 3:
+        return False
+    path = Path(_io(path))
+    try:
+        config_snapshot.check_ancestors(path.parent)
+        return config_snapshot.hash_regular_file(path) == {"size": record[0], "sha256": record[2]}
+    except (OSError, SnapshotError):
+        return False
+
+
+def _check_copies(folder, roots, choice):
+    """Catch pre-existing damage before even the first change. Later moves still check their own copy."""
+    for slot, part in roots.items():
+        if slot == PAYLOAD:
+            names = choice.get("cache_files", ())
+        elif choice["data"] and slot.startswith("desktop-"):
+            names = (name for name in part["files"] if _goes(name))
+        else:
+            continue
+        for name in names:
+            if not _matches_content(folder / slot / name, part["files"].get(name)):
+                raise Refused("备份副本内容不符或无法读取，已停止清理。原文件都没动，请重新备份。")
+
+
+def put_away(source, target, files, known, backup, total=None):
+    """Check each pair immediately before the move. Only undo's newer files have no prior backup."""
+    if total is None:
+        total = haven_cleanup_result.Moves()
     for name, seen in files.items():
         # Only a file that the backup holds exactly as it is now.
         if name not in known or known[name][:2] != seen:
-            left += 1
+            total.left += 1
             continue
         try:
             if not _parents(target, name):
                 raise OSError(errno.ENOTDIR, "not a folder")
+            if backup is not None:
+                if not _matches_content(backup / name, known[name]):
+                    total.backup_failed = True
+                    break
+                if not _matches_content(source / name, known[name]):
+                    total.unverified += 1
+                    continue
             info = os.lstat(_io(source / name))
             if _kind(info) != "file" or not _same(info, seen):
-                left += 1
+                total.left += 1
                 continue
             _move(source / name, target / name)
-            moved, size = moved + 1, size + seen[0]
+            total.moved += 1
+            total.size += seen[0]
         except (OSError, Refused) as error:
-            left += 1
+            total.left += 1
             if isinstance(error, OSError) and _full(error):
-                return moved, size, left, True
-    return moved, size, left, False
-
-
-def _moved_line(title, result):
-    moved, size, left, full = result
-    return [title, f"移走 {moved} 个文件，{size_words(size)}" + (f"。{left} 个没动，正在用或刚变过" if left else "")
-            + ("。磁盘满了，后面的没有继续" if full else ""), not left and not full]
+                total.full = True
+                break
+    return total
 
 
 _ABSENT = {"absent": True}
@@ -660,10 +690,14 @@ def sign_out():
     return "这台电脑已经退出，下次要重新登录。"
 
 
-def clean(config, folder, manifest, choice):
+def clean(config, folder, manifest, choice, cancel=None):
     """After the person's one yes, in the order of the page."""
-    _closed(config)
     roots = manifest["roots"]
+    _check_copies(folder, roots, choice)
+    # Reading a large backup can take time. Recheck before touching any of the originals.
+    _closed(config)
+    if cancel is not None and cancel.is_set():
+        raise Refused("已取消，没有清理。")
     record, lines = {"version": 1, "sources": {slot: part["source"] for slot, part in roots.items()}, "settings": []}, []
     result = {"lines": lines, "moved": False}
     reset = choice.get("reset_id")
@@ -678,10 +712,10 @@ def clean(config, folder, manifest, choice):
             return result
     if choice["caches"]:
         files, changed = haven_cleanup_result.confirmed_caches(caches(config), choice)
-        moved, size, left, full = put_away(config, folder / REMOVED / PAYLOAD, files, roots[PAYLOAD]["files"])
-        result["moved"] = moved > 0
-        lines.append(_moved_line("缓存和日志", (moved, size, left + changed, full)))
-        if full:
+        counts = put_away(config, folder / REMOVED / PAYLOAD, files, roots[PAYLOAD]["files"], folder / PAYLOAD)
+        counts.left += changed
+        counts.report(result, "缓存和日志", size_words)
+        if counts.stopped:
             return result
     if choice["switches"]:
         try:
@@ -699,17 +733,16 @@ def clean(config, folder, manifest, choice):
         if reset and not reset.still_current():
             lines[0] = ["本地设备 ID", "退出后无法核实新 ID，已保留最新配置。请重新检查。", False]
     if choice["data"]:
-        total = [0, 0, 0, False]
+        total = haven_cleanup_result.Moves()
         try:
             for slot, path, files in haven_cleanup_result.desktop_batches(roots, desktop_data, _scan, _goes):
-                counts = put_away(path, folder / REMOVED / slot, files, roots[slot]["files"])
-                total = [*(a + b for a, b in zip(total[:3], counts)), total[3] or counts[3]]
-                result["moved"] |= counts[0] > 0
-                if counts[2] or counts[3]:
+                put_away(path, folder / REMOVED / slot, files, roots[slot]["files"], folder / slot, total)
+                if total.left or total.unverified or total.stopped:
                     break
-            lines.append(_moved_line("桌面版数据", total))
+            total.report(result, "桌面版数据", size_words)
         except (OSError, Refused, haven_cleanup_result.DesktopChanged):
-            lines.append(["桌面版数据", f"已移走 {total[0]} 个文件。数据有变化或无法读取，请保留备份，重新查看清单。", False])
+            result["moved"] |= total.moved > 0
+            lines.append(["桌面版数据", f"已移走 {total.moved} 个文件。数据有变化或无法读取，请保留备份，重新查看清单。", False])
     if choice["app"]:
         if (choice["data"] and not lines[-1][2]) or _goes_along(choice["app"]):
             lines.append(["桌面版应用", "数据没有全部移走，所以没有移除应用。", False])
@@ -760,7 +793,7 @@ def undo(folder):
             away = folder / f"newer-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:4]}" / place
             try:
                 newer = {name: seen for name, seen in _scan(target)["files"].items() if _goes(name)} if target.is_dir() else {}
-                _, _, left, _ = put_away(target, away, newer, newer)
+                left = put_away(target, away, newer, newer, None).left
             except (OSError, Refused):
                 newer, left = {}, 1
             if left:  # Then all of the new stays, and nothing old goes back.
@@ -933,8 +966,8 @@ class Cleanup:
         if self._cancel.is_set():
             return {"done": False, "text": "已取消，没有清理。"}
         ready, self._ready, self._plan = self._ready, None, None
-        answer = self._answer(lambda: {**clean(*ready), "id": ready[1].name, "undo": (ready[1] / RECORD).is_file()})
-        return answer
+        return self._answer(lambda: {**clean(*ready, cancel=self._cancel), "id": ready[1].name,
+                                     "undo": (ready[1] / RECORD).is_file()})
 
     def undo(self, identity):
         if identity not in {row["id"] for row in copies() if row["undo"]}:

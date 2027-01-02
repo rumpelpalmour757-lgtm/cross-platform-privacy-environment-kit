@@ -217,13 +217,17 @@ function cleaning() {
 }
 
 function cleaned() {
-  const all = clean.lines.length > 0 && clean.lines.every(l => l[2] === true);
+  const all = !clean.backupFailed && clean.lines.length > 0 && clean.lines.every(l => l[2] === true);
   const moved = clean.lines.length > 0 && clean.moved !== false;
+  const backup = clean.backupFailed ? '备份副本未能通过核对，' : '完整备份已保存在这台电脑上，';
+  let advice = '请保留这次的完整备份，等核对清楚后再处理。';
+  if (clean.backupFailed) advice = '请保留这次的文件夹，重新备份后再清理。';
+  else if (all && moved && clean.batch) advice = `用几天没问题，再自己把那个文件夹删掉。<br>只删这次的备份子文件夹「${esc(clean.batch)}」，保留上一级文件夹和其他备份。`;
   return head(all ? '清理好了' : '有一部分没做完', '没选的都没动', (clean.id ? button('cleanundo', '撤回这次清理', '', clean.id) : '') + button('cleanback', '完成', 1))
     + `<div class="ls">${clean.lines.map(([name, text, ok]) => `<div>${mark(ok ? 'ok' : 'warn')}<b>${esc(name)}</b><span>${esc(text)}</span></div>`).join('')}</div>`
-    + '<div class="note">完整备份已保存在这台电脑上，里面可能有登录信息和聊天记录，请勿分享。</div>'
-    + '<div class="note">' + (moved ? '移走的文件先放在备份文件夹里，所以现在还没有省出空间。' : '完整备份仍会占用磁盘空间。')
-    + (all && moved && clean.batch ? `用几天没问题，再自己把那个文件夹删掉。<br>只删这次的备份子文件夹「${esc(clean.batch)}」，保留上一级文件夹和其他备份。` : '请保留这次的完整备份，等核对清楚后再处理。') + '</div>'
+    + `<div class="note">${backup}里面可能有登录信息和聊天记录，请勿分享。</div>`
+    + '<div class="note">' + (moved ? '移走的文件先放在备份文件夹里，所以现在还没有省出空间。' : '备份文件夹仍会占用磁盘空间。')
+    + advice + '</div>'
     + '<div><button class="link" data-act="open" data-arg="backups">打开备份文件夹</button></div>';
 }
 
@@ -414,7 +418,7 @@ const acts = {
     }
     if (answer?.done) {
       clean = { lines: Array.isArray(answer.lines) ? answer.lines : [], moved: answer.moved === true,
-        batch: answer.id, id: answer.undo === false ? null : answer.id };
+        backupFailed: answer.backup_failed === true, batch: answer.id, id: answer.undo === false ? null : answer.id };
       show();
     }
   },
