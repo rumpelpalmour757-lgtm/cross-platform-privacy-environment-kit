@@ -583,6 +583,7 @@ def recovery():
 
             def arm():
                 assert command('--recovery-pause') == 0
+                folder.mkdir(exist_ok=True)
                 (folder / 'settings.json').write_bytes(strict)
                 assert online()
                 leak_guard.strict([str(core), *agent])
@@ -613,6 +614,12 @@ def recovery():
                 assert seen['guard'] == ['没开', '还没生效'] and '原因：' in seen['toast'] and '代理' in seen['shown'], seen
                 assert '已经打开' not in seen['toast'] and leak_guard.state() == 'off' and online(), seen
                 print('PASS a protection that is not in force is not called on, and its reason is shown', flush=True)
+                (folder / 'settings.json').write_text('{')
+                seen = tour('state')
+                assert seen['guard'] == '待核实' and seen['shown'].count('设置文件读不出来') == 2, seen
+                seen = tour('release')
+                assert '已经解除' in seen['toast'] and seen['guard'] == ['待核实', '没开'] and '设置文件' not in seen['shown'], seen
+                print('PASS damaged settings are shown as unread, not as switched off, and the release button clears them', flush=True)
                 arm()
                 run(FOLDER / '卸载.exe', 0)
                 assert leak_guard.state() == 'off' and online()

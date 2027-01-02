@@ -114,6 +114,11 @@ if (name === 'install') {
     answer.guard.push(await read(`seen.tiles.guard.value`));
     answer.shown = await text('.sws');
     await picture(`background-${name}`);
+  } else if (name === 'state') {  // Only looks.
+    await page('guard');
+    answer.guard = await read(`seen.tiles.guard.value`);
+    answer.shown = await text('.sws');
+    await picture('background-state');
   } else if (name === 'restore') {
     await page('backup');
     await until(`document.querySelectorAll('.ls [data-act=restore]').length > 0`, 30);
