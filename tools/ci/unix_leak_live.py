@@ -274,11 +274,12 @@ def main():
 
         # Only the name matters here. This is not Cage.
         cage = WORK / 'claude-cage'
-        cage.write_bytes(Path('/bin/sleep').read_bytes())
+        # On Linux /bin/sleep can be one program with many names, which does not work under another one.
+        cage.write_bytes(Path('/bin/sleep' if MAC else '/bin/dash').read_bytes())
         cage.chmod(0o755)
         if MAC:
             sh('codesign', '-f', '-s', '-', cage)
-        other = subprocess.Popen([cage, '600'])
+        other = subprocess.Popen([cage, '600'] if MAC else [cage, '-c', 'while :; do sleep 5; done'])
         time.sleep(1)
         assert other.poll() is None
         choose('strict')
