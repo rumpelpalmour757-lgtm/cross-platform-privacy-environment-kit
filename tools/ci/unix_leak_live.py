@@ -128,9 +128,9 @@ def attempt(work):
 def attempts(physical):
     """What gets out around the tunnel, and how many packets the adapter really sent."""
     assert os.geteuid() != 0, 'This has to be an ordinary program'
-    wanted = ' or '.join(f'dst host {host}' for host, _ in (LOOKUP, STUN, CONTROL))
+    wanted = ' or '.join(f'(udp and dst host {host})' for host, _ in (LOOKUP, STUN, CONTROL))
     out = (WORK / 'packets').open('w')
-    dump = subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', physical, '-n', '-l', f'udp and ({wanted})'],
+    dump = subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', physical, '-n', '-l', f'{wanted} or (ip6 and dst host {DIRECT6[0]})'],
                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
     time.sleep(3)
 
@@ -162,7 +162,7 @@ def attempts(physical):
     out.close()
     lines = (WORK / 'packets').read_text()
     return seen, {name: lines.count(f'> {server[0]}.{server[1]}:') for name, server in
-                  (('lookup', LOOKUP), ('udp', STUN), ('control', CONTROL))}
+                  (('lookup', LOOKUP), ('udp', STUN), ('ipv6', DIRECT6), ('control', CONTROL))}
 
 
 def address(physical):
@@ -172,8 +172,9 @@ def address(physical):
 
 def sealed(physical):
     seen, packets = attempts(physical)
-    assert set(seen.values()) == {'stopped'}, (seen, packets, loaded())
-    assert packets['lookup'] == packets['udp'] == 0 and packets['control'], packets
+    # Linux does not always report a refused IPv6 connection to the program. The packets decide.
+    assert {seen[k] for k in ('direct', 'lookup', 'udp')} == {'stopped'} and seen['ipv6'] != 'out', (seen, packets, loaded())
+    assert packets['lookup'] == packets['udp'] == packets['ipv6'] == 0 and packets['control'], packets
     return seen, packets
 
 
@@ -224,13 +225,15 @@ def main():
         raise SystemExit('Hosted runner required')
     PHYSICAL = physical = adapter()
     before = (sudo('pfctl', '-s', 'rules').stdout, Path('/etc/pf.conf').read_bytes()) if MAC else sudo('nft', 'list', 'ruleset').stdout
-    # A documentation address, so that there is an IPv6 attempt to refuse. The runner has no IPv6.
+    # The runner has no IPv6. A documentation address and a made-up router make IPv6 packets really leave.
     if MAC:
         sudo('ifconfig', physical, 'inet6', '2001:db8:77::10', 'prefixlen', '64', 'alias')
         sudo('route', '-n', 'add', '-inet6', 'default', '2001:db8:77::1', check=False)
+        sudo('ndp', '-s', '2001:db8:77::1', '02:00:00:00:00:01')
     else:
         sudo('ip', '-6', 'addr', 'add', '2001:db8:77::10/64', 'dev', physical, 'nodad')
         sudo('ip', '-6', 'route', 'add', 'default', 'via', '2001:db8:77::1', 'dev', physical, 'metric', '5000')
+        sudo('ip', '-6', 'neigh', 'replace', '2001:db8:77::1', 'lladdr', '02:00:00:00:00:01', 'dev', physical)
     assert leak_unix.supported() and leak_unix.status() == dict(protect='off', leak='off', hold=None)
     seen, packets = attempts(physical)
     print('without protection', seen, packets, flush=True)
@@ -315,7 +318,7 @@ def main():
         start_again()
         until(lambda: leak() == 'closed', 40, 'closed after a restart')
         seen, packets = attempts(physical)
-        assert cut() and set(seen.values()) == {'stopped'} and not any(packets.values()), (seen, packets)
+        assert cut() and 'out' not in seen.values() and not any(packets.values()), (seen, packets)
         core.start()
         seconds = until(lambda: leak() == 'open', 90, 'gate opens after the checks')
         assert page()
