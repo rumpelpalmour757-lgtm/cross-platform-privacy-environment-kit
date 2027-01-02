@@ -128,6 +128,41 @@ if (name === 'install') {
     await until(idle, 90);
     answer.shown = await text('.sws');
     await picture('recovery-switched');
+  } else if (name === 'drill') {
+    await page('guard');
+    await press('[data-act=drill]');
+    await until(`!!document.querySelector('#toast').textContent`, 120);
+    answer.toast = await text('#toast');
+    await pause(500);
+    await until(idle, 90);
+    await picture('drill');
+  } else if (name === 'settings') {
+    await page('guard');
+    answer.drill = await read(`document.querySelector('[data-act=drill]').disabled`);
+    await page('more');
+    await until(`me.zone && me.routing`, 60);
+    answer.zone = [await read('me.zone')];
+    await picture('settings-tools');
+    await press('[data-act=updates]');
+    await until(`!!document.querySelector('#toast').textContent || document.querySelector('#ask').open`, 60);
+    answer.updates = await read(`document.querySelector('#ask').open ? document.querySelector('#ask').innerText : document.querySelector('#toast').textContent`);
+    await picture('updates');
+    if (await read(`document.querySelector('#ask').open`)) await press('#ask button[value=no]');
+    await until(idle, 30);
+    await press('[data-act=export]');
+    await until(`document.querySelector('#ask').open`, 90);
+    answer.report = await text('#ask pre');
+    await picture('report');
+    await press('#ask button[value=no]');
+    await until(idle, 30);
+    await read(`document.querySelector('#toast').textContent = ''`);
+    await press('[data-act=zone]');
+    await agree();
+    await until(`!!document.querySelector('#toast').textContent`, 90);
+    await until(`me.zone !== ${JSON.stringify(answer.zone[0])}`, 30);
+    answer.zone.push(await read('me.zone'));
+    answer.toast = await text('#toast');
+    await picture('zone');
   } else if (name === 'state') {  // Only looks.
     await page('guard');
     answer.guard = await read(`seen.tiles.guard.value`);

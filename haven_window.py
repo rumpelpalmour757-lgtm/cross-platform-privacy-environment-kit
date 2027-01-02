@@ -29,7 +29,7 @@ class Api:
     def __init__(self, state=None):
         self._state = state or core.State()
         self._watch = core.Watch(self._state, self._tell)
-        self._stop, self._busy, self._result, self._window = Event(), Lock(), None, None
+        self._stop, self._busy, self._result, self._report, self._window = Event(), Lock(), None, "", None
         self._cleanup = haven_cleanup.Cleanup()
 
     def _tell(self, title, text):
@@ -95,6 +95,18 @@ class Api:
 
     def recovery(self, on):
         return self._alone(core.set_recovery, bool(on))
+
+    def drill(self):
+        return self._alone(core.drill)
+
+    def updates(self):
+        return core.updates()
+
+    def zone(self):
+        return core.zone()["message"]
+
+    def set_zone(self):
+        return self._alone(core.set_zone)
 
     def guard_offer(self):
         return core.guard_offer(self._state)
@@ -172,12 +184,15 @@ class Api:
     def whole(self, change=None):
         return core.whole() if change is None else self._alone(core.whole_change, change == "undo")
 
+    def report(self):
+        """The text as it would be saved. Nothing is written or sent yet."""
+        self._report = core.report(self._result or self.check(), self._state)
+        return self._report
+
     def export(self):
-        if not self._result:
-            return {"done": False, "text": "先检查一次，再导出。"}
+        """Exactly the text that was shown."""
         name = f"Claude-Haven-{time.strftime('%Y%m%d-%H%M')}.txt"
-        return self._save(name, core.report(self._result, self._state).encode(),
-                          "已经保存。里面没有地址、网络名字和口令，可以发给帮你的人。")
+        return self._save(name, self._report.encode(), "已经保存。可以发给帮你的人。")
 
     def _save(self, name, data, text):
         import webview

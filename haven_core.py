@@ -39,6 +39,7 @@ CLIENTS = {name: title for name, title in {**machine_inventory._LAUNCHERS, **mac
            if name not in ("cage", "tailscaled")} | {
                name: title for title, names in proxy_routing.PROGRAMS.values() for name in names}
 PAGES = {
+    "kit": "https://github.com/rumpelpalmour757-lgtm/claude-haven/releases/latest",
     "v2rayn": "https://github.com/2dust/v2rayN/releases/latest",
     "killswitch": "https://github.com/rumpelpalmour757-lgtm/claude-haven/blob/main/WINDOWS-KILL-SWITCH.md",
     "v2rayng": "https://github.com/2dust/v2rayNG/releases/latest",
@@ -88,7 +89,7 @@ class State:
                 and type(row.get("at")) is int and type(row.get("seconds")) is int][-200:]
             notes = saved.get("errors")
             self.data["errors"] = [n for n in (notes if isinstance(notes, list) else [])
-                                   if isinstance(n, str) and re.fullmatch(r"[\w :./-]{1,120}", n)][-20:]
+                                   if isinstance(n, str) and re.fullmatch(r"\d\d-\d\d \d\d:\d\d (-|[a-z0-9_]{1,40}\.py:\d{1,6}) [A-Za-z]{1,40}", n)][-20:]
 
     def __getitem__(self, key):
         return self.data[key]
@@ -396,7 +397,8 @@ def check(online):
             if guard == "on":
                 shown["guard"]["state"] = "warn"  # In force, but it could not be renewed or checked.
         return {"at": int(time.time()), **picture(seen, port, result, client=client.result()), "tiles": shown,
-                "newer": newer is not None, "recovery": newer and newer.get("recovery")}
+                "newer": newer is not None, "recovery": newer and newer.get("recovery"),
+                "adapter": seen["tunnelUp"], "drill": last_drill(), "cut": bool(newer) and newer["leak"] in ("strict", "open")}
 
 
 # --- Noticing a break while the window is open -----------------------------------------------------
@@ -540,12 +542,56 @@ def today(state, *, system=True):
     return {"rows": sorted(rows, key=lambda r: -r["at"])[:40], "complete": not unread, "unread": unread}
 
 
+def _program_version(state):
+    """The proxy program's own version number, or None. At most three groups of digits, whatever its file says."""
+    title = running_client()
+    try:
+        if WINDOWS:
+            pid = next(pid for name, pid in processes().items() if CLIENTS.get(name) == title)
+            text = powershell("(Get-Item -LiteralPath $env:HAVEN_TARGET).VersionInfo.ProductVersion",
+                              env={"HAVEN_TARGET": str(_program(pid))})
+        elif MAC:
+            import plistlib
+            text = plistlib.loads(Path(f"/Applications/{title}.app/Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+        else:
+            return None
+        return re.match(r"v?(\d{1,4}\.\d{1,4}(?:\.\d{1,4})?)(?!\d)", text)[1]
+    except Exception:
+        return None
+
+
+def _outages():
+    """The last ones that the automatic recovery saw, in its own fixed words."""
+    if not WINDOWS:
+        return []
+    import network_recovery as recovery
+    return [f"{datetime.fromtimestamp(r['start']):%m-%d %H:%M}  断了{duration(r['seconds'])}  {recovery.CAUSES[r['cause']]}  "
+            f"{recovery.ACTIONS[r['action']]}  {recovery.RESULTS[r['result']]}" for r in recovery.history()[:20]]
+
+
 def report(result, state):
-    """For someone who helps: what was seen, in words. No address, name or path."""
-    lines = [f"Claude Haven 检查记录  {datetime.now():%Y-%m-%d %H:%M}", "", result["title"], result["text"], ""]
+    """For someone who helps: what was seen, in this program's own words.
+
+    Nothing that was read is copied, apart from numbers and the system's name. So no address, node, link,
+    account, network name or path can be in it.
+    """
+    title, newer = running_client(), strong()
+    lines = [f"Claude Haven 诊断报告  {datetime.now():%Y-%m-%d %H:%M}", "", result["title"], result["text"], ""]
     lines += [f"{label}：{stop['note']}" for label, stop in zip(("这台电脑", "代理", "出口", "网站"), result["stops"])]
-    lines += [""] + [f"{label}：{result['tiles'][key]['value']}" for key, label in
-                     (("names", "域名查询"), ("address", "真实 IP"), ("six", "IPv6"), ("guard", "断线保护"))]
+    lines += [""] + [f"{label}：{result['tiles'][key]['value']}" + (f"。{note}" if (note := result["tiles"][key]["note"]) else "")
+                     for key, label in (("names", "域名查询"), ("address", "真实 IP"), ("six", "IPv6"), ("guard", "断线保护"))]
+    lines += ["", "电脑和软件", f"Claude Haven：{version()}", f"系统：{system_name()[0]}",
+              f"代理软件：{f'{title} ' + (_program_version(state) or '版本没读到') if title else '没看到在运行'}",
+              "虚拟网卡：" + ("看到了，流量从它走" if result["mode"] == "tunnel" else
+                         {True: "看到了，但流量没有走它", False: "没看到"}.get(result.get("adapter"), "没读出来")),
+              f"联网检查：{'开着' if state['online'] else '关着'}"]
+    if newer:
+        kinds = {"off": "没开", "normal": "防泄漏开着", "strict": "开着", "closed": "开着，正在检查", "open": "开着，检查已通过"}
+        lines.append(f"后台的断网保护：{kinds.get(newer['leak'], '没读出来')}" + (f"。{newer['why']}" if newer["why"] else ""))
+        if newer["recovery"]:
+            lines.append(f"掉线自动恢复：{newer['recovery']['value']}" + (f"。{newer['recovery']['note']}" if newer["recovery"]["note"] else ""))
+    if drilled := last_drill():
+        lines.append(f"上次断网演练：{datetime.fromtimestamp(drilled['at']):%m-%d %H:%M}  {drilled['text']}")
     day = today(state)
     rows = day["rows"]
     lines += ["", "今天的记录"] + [f"{datetime.fromtimestamp(r['at']):%H:%M:%S}  {r['what']}  {r['note']}" for r in rows]
@@ -553,6 +599,11 @@ def report(result, state):
         lines += ["有一部分系统记录读不到，这里可能不全，待核实", "没读全的日志：" + "、".join(day["unread"])]
     elif not rows:
         lines.append("没有记到。窗口开着的时候才会记断线")
+    try:
+        past = _outages()
+    except Exception:
+        past = ["没读出来"]
+    lines += ["", "后台记下的最近断线", *past] if past else []
     lines += ["", "软件自己的出错位置", *state["errors"]] if state["errors"] else []
     return "\n".join(lines) + "\n"
 
@@ -584,8 +635,8 @@ def _guard_script():
 
 def guard_state():
     """on only when every rule is there, switched on and bound to every network card in use."""
-    if not WINDOWS:
-        return "none"
+    if not WINDOWS:  # These rules are for Windows. Mac and Linux have only the one in the background.
+        return "absent" if _unix() else "none"
     try:
         root = config_snapshot._trusted_windows_system_root()
         answer = json.loads(subprocess.run(
@@ -600,10 +651,23 @@ def guard_state():
         return None
 
 
-def strong():
-    """The protection that runs by itself in the background, read from Windows. None: not in this package."""
-    if not WINDOWS:
+def _unix():
+    """The same protection on Linux. None on a computer that cannot have it."""
+    if MAC:  # Written, but not yet seen to work on a real Mac. Until then the window does not offer it.
         return None
+    import leak_unix
+    return leak_unix if leak_unix.supported() else None
+
+
+def strong():
+    """The protection that runs by itself in the background, read from the system. None: not for this computer."""
+    if not WINDOWS:
+        if not (module := _unix()):
+            return None
+        now = module.status()
+        hold = now["hold"]
+        return {"leak": now["leak"], "protect": now["protect"], "starting": hold in (None, "stopped"),
+                "why": module.HOLDS.get(hold, ""), "recovery": None}
     try:
         import network_recovery
     except ModuleNotFoundError as error:
@@ -688,6 +752,9 @@ def elevated(arguments, program=None, wait=120):
 
 def _background(command):
     """One command of the background protection, with administrator rights. It may ask or explain in its own box."""
+    if not WINDOWS:  # The system asks for the password, and nothing else is asked.
+        code = _unix().change(command.removeprefix("--protect-"))
+        return None if code == 2 else code
     try:
         import workbench_deploy
         python, script = workbench_deploy.runtime_paths()
@@ -766,9 +833,9 @@ def _switch_on(newer):
 
 def set_guard(on):
     """Switch the protection, and say only what Windows shows afterwards. Installing the rules needs the person's own node."""
-    if not WINDOWS:
-        return {"state": "none", "text": "这个系统上还没有断线保护。"}
     newer = strong()
+    if not WINDOWS and newer is None:
+        return {"state": "none", "text": "苹果电脑上还没有断线保护。" if MAC else "这台电脑用不了断线保护，它需要 systemd 和 nftables。"}
     if newer is not None:
         state, text = _switch_on(newer) if on else _release(newer)
         if not on and not text.startswith(REFUSED) and _names_guard():
@@ -785,6 +852,37 @@ def set_guard(on):
     if not on and code is not None and _names_guard():
         text += OTHER
     return {"state": state, "text": text}
+
+
+def drill():
+    """Cut the proxy off for a few seconds and see what still gets out. The package asks first, and shows the result."""
+    if not WINDOWS or (strong() or {}).get("leak") not in ("strict", "open"):
+        return {"done": False, "text": "先打开断网保护，再演练。"}
+    begun = time.time()
+    code = _background("--protect-drill")
+    last = last_drill()
+    if last and last["at"] < int(begun):  # That was an earlier one.
+        last = None
+    if code == 0 and last and last["state"] == "ok":
+        return {"done": True, "text": last["text"]}
+    return {"done": False, "text": "没有演练，网络没有断过。" if code in (None, 2) else last["text"] if last and last["state"] != "ok"
+            else "没能确认演练的结果，不能当成有效。"}
+
+
+def last_drill():
+    """The last one: when, and in one sentence. Only a proven result is called fine."""
+    if not WINDOWS:
+        return None
+    try:
+        import leak_drill
+        import network_recovery
+        row = network_recovery.drill()
+    except Exception:
+        return None
+    if not row or row["result"] == "refused":
+        return None
+    return {"at": row["time"], "state": {"held": "ok", "leaked": "bad"}.get(row["result"], "warn"),
+            "text": leak_drill.RESULTS[row["result"]] + "。" + (leak_drill.WHYS[row["why"]] + "。" if row["why"] else "")}
 
 
 def _cage():
@@ -1360,6 +1458,54 @@ def open_leak_check():
         os.startfile(page)
     else:
         webbrowser.open(page.as_uri())
+
+
+NEWS = "https://api.github.com/repos/rumpelpalmour757-lgtm/claude-haven/releases/latest"
+
+
+def updates():
+    """Is there a newer version, and what is new in it? Asked only on a press. Downloads and installs nothing."""
+    import urllib.request
+    try:
+        request = urllib.request.Request(NEWS, headers={"User-Agent": "Claude-Haven", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            latest = json.loads(answer.read(1 << 20))
+        number = re.fullmatch(r"v?(\d{1,4}\.\d{1,4}\.\d{1,4})", latest["tag_name"])[1]
+        text = str(latest.get("body") or "")
+    except Exception:
+        return {"done": False, "newer": False, "text": "没查到。多半是 GitHub 打不开，先让网络通了再试。"}
+    if tuple(map(int, number.split("."))) <= tuple(map(int, re.match(r"\d+\.\d+\.\d+", version())[0].split("."))):
+        return {"done": True, "newer": False, "text": f"已经是最新的。公开发布的是 {number}，你用的是 {version()}。"}
+    news = re.split(r"(?m)^## ", text.partition("## 这次更新")[2] or "")[0]
+    news = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", news).replace("**", "").replace("`", "").strip()
+    return {"done": True, "newer": True, "text": f"有新版本 {number}，你用的是 {version()}。", "news": news[:1500] or "发布页没有写更新内容。"}
+
+
+def zone():
+    """What the time zone is now, in one sentence. Only reads."""
+    import taipei_time
+    return taipei_time.check()
+
+
+def set_zone():
+    """Asia/Taipei, and no automatic change any more. Never touches the clock. The person agreed to this one change."""
+    import taipei_time
+    before = zone()
+    if before["matched"]:
+        return {"done": True, "text": before["message"]}
+    if WINDOWS:
+        code = elevated(["-Command", "$ErrorActionPreference = 'Stop'; Set-ItemProperty -LiteralPath "
+                         "'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\tzautoupdate' -Name Start -Value 4; "
+                         "& (Join-Path $env:SystemRoot 'System32\\tzutil.exe') /s 'Taipei Standard Time'; exit $LASTEXITCODE"])
+    else:
+        command = (["/usr/bin/osascript", "-e", 'do shell script "/usr/sbin/systemsetup -settimezone Asia/Taipei" with administrator privileges']
+                   if MAC else ["/usr/bin/pkexec", taipei_time._timedatectl(), "set-timezone", taipei_time.ZONE])
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+        code = None if (b"-128" in done.stderr if MAC else done.returncode in (126, 127)) else done.returncode
+    if code is None:
+        return {"done": False, "text": "时区没有改。" + REFUSED}
+    now = zone()
+    return {"done": now["matched"], "text": now["message"]}
 
 
 def version():

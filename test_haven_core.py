@@ -320,7 +320,8 @@ class WindowTests(unittest.TestCase):
             state = core.State(Path(folder) / 'state.json')
             state.set(breaks=[{'at': int(time.time()), 'kind': 'proxy', 'seconds': 40}])
             result = {**core.picture(seen(), None, 'failed'), 'tiles': core.tiles(seen(), None, 'proxy', 'on')}
-            with patch.object(core, 'WINDOWS', False):
+            with patch.object(core, 'WINDOWS', False), patch.object(core, 'version', return_value='V'), \
+                    patch.object(core, 'system_name', return_value=('S', True)), patch.object(core, 'strong', return_value=None):
                 text = core.report(result, state)
         self.assertIn('断了 40 秒', text)
         self.assertEqual(re.findall(r'\d+\.\d+\.\d+|[A-Za-z]:\\|/home|/tmp', text), [])
@@ -329,7 +330,8 @@ class WindowTests(unittest.TestCase):
     def test_an_unread_log_is_not_an_empty_one(self):
         import workbench_events
         result = {**core.picture(seen(), None, 'ok'), 'tiles': core.tiles(seen(), None, 'proxy', 'on')}
-        with TemporaryDirectory() as folder, patch.object(core, 'WINDOWS', True):
+        with TemporaryDirectory() as folder, patch.object(core, 'WINDOWS', True), patch.object(core, 'running_client', return_value=None), \
+                patch.object(core, 'system_name', return_value=('S', True)), patch.object(core, 'strong', return_value=None):
             state = core.State(Path(folder) / 'state.json')
             with patch.object(workbench_events, 'collect', side_effect=OSError):
                 self.assertIn('读不到，这里可能不全，待核实', core.report(result, state))
@@ -516,6 +518,184 @@ class BothProtectionsTests(unittest.TestCase):
                 self.assertEqual('设置文件读不出来' in newer['why'] and '设置文件读不出来' in newer['recovery']['note'], protect is None)
 
 
+class DiagnosisTests(unittest.TestCase):
+    """The report for a helper. Whatever stands in the sources, only this program's own words come out."""
+    # Put together here, so that this file itself holds no address or home folder.
+    SECRETS = ('203.0.113.' '77', '2001:db8:' ':77', 'https:' '//sub.example/api?to' 'ken=s3cr3tT0ken', 'hunter2-password', 'sk-' 'ant-api03-madeup',
+               'made.up' '@' 'example.com', 'MadeUpUser', 'MadeUp-WiFi', '香港 01 节点', 'node-hk-01.example', 'C:\\Us' 'ers\\MadeUpUser\\v2rayN',
+               '/Us' 'ers/MadeUpUser/notes', '这是一段聊天内容')
+
+    def report(self, folder, *, windows=True, version_text='7.16.6.0'):
+        import network_recovery as recovery
+        import workbench_events
+        everything, place = ' '.join(self.SECRETS), Path(folder)
+        now = int(time.time())
+        good = {'start': now - 90, 'cause': 'core', 'action': 'reload', 'seconds': 31, 'result': 'recovered', 'steps': []}
+        (place / 'history.json').write_text(json.dumps([
+            good, {**good, 'cause': everything}, {**good, 'result': everything}, {**good, 'note': everything}]), 'utf-8')
+        (place / 'settings.json').write_text(json.dumps({'mode': 'recover', 'protect': 'strict', 'note': everything}), 'utf-8')
+        (place / 'drill.json').write_text(json.dumps({'time': now, 'result': 'held', 'why': None, 'seen': {}, 'cut': 5, 'back': 3, 'note': everything}), 'utf-8')
+        (place / 'state.json').write_text(json.dumps({
+            'client': self.SECRETS[10], 'errors': [f'01-02 10:00 {x}' for x in self.SECRETS] + ['01-02 10:00 haven_core.py:12 OSError'],
+            'breaks': [{'at': now - 5, 'kind': 'proxy', 'seconds': 4, 'note': everything}, {'at': now, 'kind': everything, 'seconds': 4}]}), 'utf-8')
+        state = core.State(place / 'state.json')
+        seen_ = {**seen(), 'address': everything}
+        result = {**core.picture(seen_, None, 'failed', client='v2rayN'), 'tiles': core.tiles(seen_, None, 'proxy', 'on'), 'extra': everything}
+        found = logs()
+        next(iter(found.values()))['events'] = [{'kind': everything, 'at': now, 'text': everything}]
+        with patch.object(core, 'WINDOWS', windows), patch.object(core, 'MAC', False), patch.object(recovery, 'home', return_value=place), \
+                patch.object(core, 'processes', return_value={'v2rayn': 4, everything: 5}), patch.object(core, '_program', return_value=Path(self.SECRETS[10])), \
+                patch.object(core, 'powershell', return_value=version_text), patch.object(core, 'system_name', return_value=('Windows 11', True)), \
+                patch.object(core, '_unix', return_value=None), patch.object(workbench_events, 'collect', return_value=found), \
+                patch.dict(os.environ, {'USERNAME': 'MadeUpUser', 'COMPUTERNAME': 'MadeUpUser-PC'}):
+            return core.report(result, state)
+
+    def test_no_secret_from_any_source_reaches_it(self):
+        for version in ('7.16.6.0', ' '.join(self.SECRETS), '203.0.113.77.5 ' + self.SECRETS[3], ''):
+            for windows in (True, False):
+                with self.subTest(version=version, windows=windows), TemporaryDirectory() as folder:
+                    text = self.report(folder, windows=windows, version_text=version)
+                    for secret in self.SECRETS + (folder, 'MadeUp', 'example', '节点 01', 'token'):
+                        self.assertNotIn(secret, text)
+
+    def test_what_a_helper_needs_is_in_it(self):
+        with TemporaryDirectory() as folder:
+            text = self.report(folder)
+        for words in ('Claude Haven：' + core.version(), '系统：Windows 11', '代理软件：v2rayN 7.16.6', '虚拟网卡：看到了', '联网检查：开着',
+                      '掉线自动恢复：', '后台的断网保护：', '上次断网演练：', '断了 31 秒  代理内核停了  请 v2rayN 重启了一次服务  操作后恢复',
+                      '断了 4 秒', 'haven_core.py:12 OSError'):
+            self.assertIn(words, text)
+
+    def test_an_adapter_that_is_up_and_not_used_is_told_apart(self):
+        with TemporaryDirectory() as folder, patch.object(core, 'WINDOWS', False), patch.object(core, 'strong', return_value=None):
+            state = core.State(Path(folder) / 'state.json')
+            for up, words in ((True, '但流量没有走它'), (False, '没看到'), (None, '没读出来')):
+                look = seen('direct', up=up)
+                result = {**core.picture(look, None, 'ok'), 'tiles': core.tiles(look, None, 'proxy', 'on'), 'adapter': up}
+                self.assertIn('虚拟网卡：' + ('看到了，' if up else '') + words, core.report(result, state))
+
+    def test_what_is_saved_is_what_was_shown(self):
+        with TemporaryDirectory() as folder:
+            api = haven_window.Api(core.State(Path(folder) / 'state.json'))
+            target = Path(folder) / 'report.txt'
+            api._result, api._window = {}, SimpleNamespace(create_file_dialog=lambda *_, **__: [str(target)])
+            with patch.object(core, 'report', side_effect=['first', 'second']), patch.dict(sys.modules, {'webview': MagicMock()}):
+                shown = api.report()
+                self.assertFalse(target.exists())
+                api.export()
+            self.assertEqual((shown, target.read_text()), ('first', 'first'))
+
+
+class SettingsTests(unittest.TestCase):
+    def updates(self, answer):
+        opened = MagicMock()
+        opened.return_value.__enter__.return_value.read.return_value = answer
+        with patch('urllib.request.urlopen', opened), patch.object(core, 'version', return_value='0.9.0'):
+            return core.updates(), opened
+
+    def test_updates_only_tell(self):
+        body = '## 下载安装\n[x](https://a.example)\n\n## 这次更新\n\n- **新**的[页面](https://a.example/b)\n\n## 其他\n别的'
+        answer, opened = self.updates(json.dumps({'tag_name': 'v0.10.0', 'body': body}).encode())
+        self.assertEqual((answer['newer'], answer['news']), (True, '- 新的页面'))
+        self.assertIn('0.10.0', answer['text'])
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(opened.call_args.args[0].full_url, core.NEWS)
+        for tag in ('v0.9.0', '0.8.9'):
+            answer = self.updates(json.dumps({'tag_name': tag, 'body': None}).encode())[0]
+            self.assertEqual((answer['done'], answer['newer']), (True, False))
+        for broken in (b'', b'[]', b'{"tag_name": "https://evil.example"}', b'{"tag_name": null}'):
+            answer = self.updates(broken)[0]
+            self.assertEqual((answer['done'], answer['newer']), (False, False))
+
+    def test_nothing_asks_for_updates_or_changes_the_zone_by_itself(self):
+        script = (haven_window.UI / 'app.js').read_text('utf-8')
+        for name in ('updates', 'set_zone', 'drill', 'report'):
+            self.assertEqual(script.count(f"call('{name}'"), 1, name)
+        acts = script.split('const acts = {')[1].split('\n};')[0]
+        for name in ('updates', 'set_zone', 'drill', 'report'):
+            self.assertIn(f"call('{name}'", acts)
+
+    def test_the_zone_is_called_changed_only_when_it_reads_so(self):
+        import taipei_time
+        good, bad = {'matched': True, 'message': '好了'}, {'matched': False, 'message': '不符'}
+
+        def press(before, after, code=0):
+            with patch.object(taipei_time, 'check', side_effect=[before, after]), patch.object(core, 'WINDOWS', True), \
+                    patch.object(core, 'elevated', return_value=code) as call:
+                return core.set_zone(), call
+        answer, call = press(bad, good)
+        self.assertEqual((answer['done'], call.call_count), (True, 1))
+        self.assertIn('Taipei Standard Time', call.call_args.args[0][1])
+        self.assertFalse(press(bad, bad)[0]['done'])
+        self.assertIn('没有得到许可', press(bad, good, None)[0]['text'])
+        self.assertEqual(press(good, good)[1].call_count, 0)
+        for code, output, refused in ((126, b'', True), (0, b'', False)):
+            with patch.object(taipei_time, 'check', side_effect=[bad, good]), patch.object(core, 'WINDOWS', False), patch.object(core, 'MAC', False), \
+                    patch.object(taipei_time, '_timedatectl', return_value='/usr/bin/timedatectl'), \
+                    patch.object(core.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output, output)) as run:
+                self.assertEqual(core.set_zone()['done'], not refused)
+                self.assertEqual(run.call_args.args[0], ['/usr/bin/pkexec', '/usr/bin/timedatectl', 'set-timezone', 'Asia/Taipei'])
+
+    def test_a_drill_is_fine_only_when_it_proved_it(self):
+        def press(code, last, leak='strict'):
+            with patch.object(core, 'WINDOWS', True), patch.object(core, 'strong', return_value={'leak': leak}), \
+                    patch.object(core, '_background', return_value=code) as call, patch.object(core, 'last_drill', return_value=last):
+                return core.drill(), call.call_count
+        now = int(time.time()) + 1
+        held, leaked, unclear = ({'state': s, 'text': s, 'at': now} for s in ('ok', 'bad', 'warn'))
+        self.assertEqual(press(0, held), ({'done': True, 'text': 'ok'}, 1))
+        self.assertEqual([press(1, leaked)[0], press(1, unclear)[0]], [{'done': False, 'text': 'bad'}, {'done': False, 'text': 'warn'}])
+        for answer in (press(0, None), press(1, None), press(1, held), press(0, {**held, 'at': 1}), press(1, {**leaked, 'at': 1})):
+            self.assertIn('不能当成有效', answer[0]['text'])
+        for code in (None, 2):
+            self.assertIn('没有断过', press(code, held)[0]['text'])
+        for leak in ('off', 'normal', 'closed', None):
+            self.assertEqual(press(0, held, leak)[1], 0)
+
+
+class UnixGuardTests(unittest.TestCase):
+    """Mac and Linux: the same switch on their own protection."""
+    def press(self, on, states, code=0):
+        import leak_unix
+        rows = iter(states)
+        last = [None]
+
+        def status():
+            last[0] = next(rows, last[0])
+            return dict(zip(('protect', 'leak', 'hold'), last[0]))
+        module = SimpleNamespace(status=status, HOLDS=leak_unix.HOLDS, change=MagicMock(return_value=code))
+        with patch.object(core, 'WINDOWS', False), patch.object(core, '_unix', return_value=module), patch.object(core.time, 'sleep'), \
+                patch.object(core, '_names_guard', return_value=None):
+            return core.set_guard(on), [c.args[0] for c in module.change.call_args_list]
+
+    def test_on_and_off_are_read_back(self):
+        off, strict, starting = ('off', 'off', None), ('strict', 'strict', None), ('strict', None, 'stopped')
+        answer, asked = self.press(True, [off, starting, starting, strict])
+        self.assertEqual((answer['state'], asked), ('on', ['strict']))
+        self.assertIn('已经打开', answer['text'])
+        answer, asked = self.press(True, [off, ('strict', 'off', 'account')])
+        self.assertEqual(answer['state'], 'waiting')
+        self.assertIn('服务模式', answer['text'])
+        self.assertIn('没有得到许可', self.press(True, [off, off], code=2)[0]['text'])
+        answer, asked = self.press(False, [strict, off])
+        self.assertEqual((answer['state'], asked), ('absent', ['off']))
+        self.assertIn('已经解除', answer['text'])
+        answer, _ = self.press(False, [strict, strict], code=1)
+        self.assertIn('没有全部解除', answer['text'])
+        self.assertIn('还开着', answer['text'])
+        self.assertNotIn('已经解除', self.press(False, [strict, ('strict', None, 'stopped')])[0]['text'])
+
+    def test_a_computer_that_cannot_says_so(self):
+        with patch.object(core, 'WINDOWS', False), patch.object(core, '_unix', return_value=None):
+            self.assertEqual(core.guard_state(), 'none')
+            self.assertIn('用不了', core.set_guard(True)['text'])
+        import leak_unix
+        with patch.object(leak_unix, 'supported', return_value=True):
+            for mac, there in ((False, True), (True, False)):  # Not offered on a Mac before it was seen to work there.
+                with patch.object(core, 'WINDOWS', False), patch.object(core, 'MAC', mac):
+                    self.assertEqual((core._unix() is not None, core.strong() is not None, core.guard_state()), (there, there, 'absent' if there else 'none'))
+
+
 class RecoverySwitchTests(unittest.TestCase):
     """Automatic recovery: on after one yes, never beside Cage, and only called on when Windows shows it."""
     def press(self, on, modes, *, cage=False, code=0):
@@ -663,6 +843,7 @@ class ElevatedTests(unittest.TestCase):
         shell = MagicMock()
         shell.ShellExecuteExW.side_effect = lambda info: seen.append((info._obj.file, info._obj.arguments, info._obj.verb)) or 0
         with patch.object(core.ctypes, 'WinDLL', return_value=shell, create=True), \
+                patch.object(core, 'WINDOWS', True), \
                 patch.object(core.config_snapshot, '_trusted_windows_system_root', return_value=r'C:\Windows'):
             for paths, arguments in ((('haven.exe', 'haven.exe'), '--protect-off'), (('python.exe', 'a b.py'), '-I -S -B "a b.py" --protect-off')):
                 with patch.dict(sys.modules, {'workbench_deploy': SimpleNamespace(runtime_paths=lambda: paths)}):

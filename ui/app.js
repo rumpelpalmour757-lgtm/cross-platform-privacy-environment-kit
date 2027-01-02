@@ -22,8 +22,10 @@ function toast(text) {
 }
 
 // With `choices` the answer is the chosen one, or '' for no.
-function ask(title, text, yes, choices = [], link = false) {
+function ask(title, text, yes, choices = [], link = false, sheet = '') {
   const box = $('#ask'), list = $('select', box);
+  $('pre', box).hidden = !sheet;
+  $('pre', box).textContent = sheet;
   $('input', box).hidden = !link;
   $('input', box).value = '';
   list.hidden = choices.length < 2;
@@ -144,12 +146,14 @@ const draw = {
     return head(title, '浏览器要单独查，点下面第一格打开检查页。', again())
       + `<div class="tri"><button data-act="leak"><p>浏览器</p><b><i class="dot"></i><span class="link">打开检查页</span></b><small>结果在浏览器里看</small></button>${tile('域名查询', t.names)}${tile('IPv6', t.six)}</div>`
       + `<h4>防护开关</h4><div class="sws">`
-      + (me.system === 'windows' ? `<div><div><b>断线保护</b><p>代理一断，就不让电脑直接上网。</p><p class="effect">会影响整台电脑，国内网站的直连也会被拦。换节点前要先暂停。</p>${t.guard && ['warn', 'unknown'].includes(t.guard.state) ? `<p class="effect">${esc(t.guard.value)}${t.guard.note ? '：' + esc(t.guard.note) : ''}</p>` : ''}</div>${flip('killswitch', g, '断线保护')}</div>` : '')
+      + (me.system === 'windows' || seen?.newer ? `<div><div><b>断线保护</b><p>代理一断，就不让电脑直接上网。</p><p class="effect">会影响整台电脑，国内网站的直连也会被拦。换节点前要先暂停。</p>${t.guard && ['warn', 'unknown'].includes(t.guard.state) ? `<p class="effect">${esc(t.guard.value)}${t.guard.note ? '：' + esc(t.guard.note) : ''}</p>` : ''}</div>${flip('killswitch', g, '断线保护')}</div>`
+        : seen ? '<div><div><b>断线保护</b><p>' + (me.system === 'mac' ? '苹果电脑上还没有，还在测。' : '这台电脑用不了，它需要 systemd 和 nftables。') + '</p></div></div>' : '')
+      + (me.system === 'windows' && seen?.newer ? `<div><div><b>断网演练</b><p>断开代理约 10 秒，看断线保护拦不拦得住，然后自动恢复。</p>${seen.drill ? `<p class="effect"><i class="dot ${seen.drill.state}"></i>${day(seen.drill.at, true)}：${esc(seen.drill.text)}</p>` : ''}${seen.cut ? '' : '<p class="sm">先打开断线保护，才能演练。</p>'}</div><div class="bt">${button('drill', '演练一次').replace('<button', seen.cut ? '<button' : '<button disabled')}</div></div>` : '')
       + (seen && seen.recovery ? `<div><div><b>掉线自动恢复</b><p>后台看着网络。代理卡住时，先清域名缓存，还不行就让 v2rayN 重启网络核心。</p><p class="effect"><i class="dot ${seen.recovery.state}"></i>${esc(seen.recovery.value)}${seen.recovery.note ? '：' + esc(seen.recovery.note) : ''}</p><p class="sm">不换节点，不改分流。重启核心时会断网几秒。</p></div>${flip('recovery', seen.recovery.mode === 'recover', '掉线自动恢复')}</div>` : '')
       + (me.whole ? `<div><div><b>整机分流</b><p>让所有软件都按分流规则上网，不听系统代理的也管住。</p><p class="effect">会影响整台电脑。已经开着 v2rayN 的 TUN 时不用再开。</p></div><div class="bt"><b class="now"><i class="dot ${me.whole.state}"></i>${esc(me.whole.value)}</b>${me.whole.running ? '' : button('whole', me.whole.set ? '启动' : '设置', '', 'set')}${me.whole.set ? button('whole', '撤销', '', 'undo') : ''}</div></div>` : '')
       + `<div><div><b>掉线提醒</b><p>代理没有回应时，弹一条通知。这个窗口开着时才有用。</p><p class="sm">${me.online ? '不改任何设置。' : '联网检查关着时，只能发现虚拟网卡掉了或系统代理关了，发现不了代理没有回应。'}</p></div>${flip('remind', me.remind, '掉线提醒')}</div>`
       + `<div><div><b>开机自动检查</b><p>开机联网后查一遍，正常就不打扰。</p><p class="sm">只加一个你自己的开机启动项，随时能关。</p></div>${flip('startup', me.startup, '开机自动检查')}</div></div>`
-      + (me.system === 'windows' ? `<div class="note">被断线保护拦住上不了网？<button class="link" data-act="release">点这里立即解除</button></div>` : '');
+      + (me.system === 'windows' || seen?.newer ? `<div class="note">被断线保护拦住上不了网？<button class="link" data-act="release">点这里立即解除</button></div>` : '');
   },
   backup() {
     if (clean) return clean.lines ? cleaned() : cleaning();
@@ -185,10 +189,13 @@ const draw = {
       + `<h4>给电脑上的代理软件用</h4><div class="sws"><div><div><b>导出同一套分流规则</b><p>用的是仓库原有的那一套，里面没有线路和订阅。存成文件，自己导入。</p></div><div class="bt">${[['v2rayn', 'v2rayN'], ['clash', 'Clash'], ['singbox', 'sing-box']].map(([k, t]) => button('saverules', t, '', k)).join('')}</div></div></div>`;
   },
   more() {
-    const remove = { windows: '', mac: '退出后，把「应用程序」里的 Claude Haven 拖进废纸篓。', linux: '在系统的软件管理里找到 Claude Haven，点移除。' }[me.system];
+    const remove = { windows: '', mac: '退出后，把「应用程序」里的 Claude Haven 拖进废纸篓。', linux: '在系统的软件管理里找到 Claude Haven，点移除。断线保护会一起关掉。' }[me.system];
     return head('设置', `Claude Haven ${me.version}`)
       + `<h4>生态分流</h4><p class="sm">Claude 和其他国外网站走代理，国内和局域网直连。规则用仓库原有的，你的线路和订阅不动。</p><div class="sws">${programs()}</div>`
       + `<h4>这个软件</h4><div class="sws"><div><div><b>联网检查</b><p>检查时打开一次 example.com，再问一次域名服务器，看网站和代理通不通。窗口开着时，每 20 秒也会问一次代理。</p><p class="sm">关掉后一次都不发，也不碰代理的端口，只看这台电脑自己的设置。没查的地方会写“没有查”。</p></div>${flip('online', me.online, '联网检查')}</div>`
+      + `<div><div><b>时区</b><p>把电脑的时区改成台北（UTC+8），并关掉自动设置时区。不点就不动。</p>${me.zone ? `<p class="effect">${esc(me.zone)}</p>` : ''}</div><div class="bt">${button('zone', '对齐台北时区')}</div></div>`
+      + `<div><div><b>检查更新</b><p>点了才去 GitHub 查一次。只告诉你有没有新版和改了什么，不会自己下载安装。</p></div><div class="bt">${button('updates', '检查更新')}</div></div>`
+      + `<div><div><b>诊断报告</b><p>断网了要找人帮忙时用。先给你看全文，再存到这台电脑，不上传。</p><p class="sm">里面没有 IP 地址、节点、订阅链接、密码、账号、Wi-Fi 名字、文件路径和聊天内容。</p></div><div class="bt">${button('export', '导出诊断报告')}</div></div>`
       + `<div><div><b>再看一遍缺什么</b><p>回到第一次打开时的检查。</p></div><div class="bt">${button('first', '重新检查环境')}</div></div>`
       + `<div><div><b>卸载</b><p>${remove || '先关掉这个窗口再继续。备份会留着。'}</p></div>${me.system === 'windows' ? `<div class="bt">${button('remove', '卸载')}</div>` : ''}</div></div>`;
   },
@@ -362,7 +369,22 @@ const acts = {
   check: look,
   leak: () => call('open', 'leak'),
   open: arg => call('open', arg),
-  export: () => work('export', () => call('export')),
+  async export() {
+    let text = '';
+    await work('export', async () => { text = await call('report'); });
+    if (text && await ask('诊断报告', '下面就是全部内容。存好以后，你自己发给帮你的人。', '存到电脑', [], false, text)) await work('export', () => call('export'));
+  },
+  async zone() {
+    if (!await ask('把时区改成台北？', `电脑的时区会改成台北（UTC+8），自动设置时区会关掉。时钟不动。以后要改回来，在系统设置的时间和日期里改。${asks()}`, '改成台北')) return;
+    await work('zone', () => call('set_zone'));
+    zoneNow();
+  },
+  async updates() {
+    let found = null;
+    await work('updates', async () => { found = await call('updates'); return found.newer ? null : found; });
+    if (found?.newer && await ask(found.text, '要更新时，到下载页拿新的安装包，装在旧版上面就行。你的设置和备份都会留着。', '打开下载页', [], false, found.news)) call('open', 'kit');
+  },
+  async drill() { await work('drill', () => call('drill')); look(); },
   async restart() {
     if (!seen?.broken && !await ask('现在没有查到断线', '还要重启 v2rayN 的网络核心吗？会断网约 15 秒。', '重启')) return;
     const done = await work('restart', async () => {
@@ -392,7 +414,8 @@ const acts = {
       return;
     }
     const on = state.value !== '开着', own = ['没开', '还没生效'].includes(state.value);  // The protection in the background asks or explains itself.
-    if (!own && !await ask(on ? '恢复断线保护？' : '暂停断线保护？', on ? '恢复后，代理一断整台电脑都上不了网。Windows 会问你要不要允许。' : '暂停后，代理断开时电脑会直接上网，网站能看到真实 IP。Windows 会问你要不要允许。', on ? '恢复' : '暂停')) return;
+    if (own && me.system !== 'windows' && !await ask('打开断线保护？', `代理一断，整台电脑就断网，不会改走直连。重启后仍然有效，直到你点「立即解除」。国内网站的直连也会一起断。\n\n打开后会马上试一个网页，打不开就自动撤回，可能断网十几秒。Cage 在运行时不会打开。${asks()}`, '打开')) return;
+    if (!own && !await ask(on ? '恢复断线保护？' : '暂停断线保护？', on ? '恢复后，代理一断整台电脑都上不了网。' + asks() : '暂停后，代理断开时电脑会直接上网，网站能看到真实 IP。' + asks(), on ? '恢复' : '暂停')) return;
     await work('guard', () => call('guard', on));
     look();
   },
@@ -404,7 +427,7 @@ const acts = {
     look();
   },
   async release() {
-    if (!await ask('立即解除断线保护？', '解除后，代理没开时电脑会直接上网，网站能看到真实 IP。Windows 会问你要不要允许，装了两种保护时会问两次。', '解除')) return;
+    if (!await ask('立即解除断线保护？', '解除后，代理没开时电脑会直接上网，网站能看到真实 IP。' + asks() + (me.system === 'windows' ? '装了两种保护时会问两次。' : ''), '解除')) return;
     await work('guard', () => call('guard', false));
     look();
   },
@@ -550,6 +573,8 @@ async function offer(title) {
   if (yes) acts.killswitch();
 }
 
+const zoneNow = () => call('zone').then(text => { me.zone = text; show(); });
+const asks = () => me.system === 'windows' ? 'Windows 会问你要不要允许。' : '系统会要你输入电脑的密码。';
 const wholeNow = () => call('whole').then(w => { me.whole = w; show(); });
 
 function go(name) {
@@ -558,7 +583,7 @@ function go(name) {
   show();
   $('.page').scrollTop = 0;
   if (name === 'backup') copiesNow();
-  if (name === 'more') routes();
+  if (name === 'more') { routes(); zoneNow(); }
   if (name === 'phone' && !me.phones) call('phones').then(p => { me.phones = p; show(); });
   if (name === 'guard') { call('startup').then(on => { me.startup = on; show(); }); wholeNow(); }
 }

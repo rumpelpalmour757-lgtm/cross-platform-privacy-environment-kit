@@ -32,6 +32,7 @@ def screen(name, command):
 
 
 READY = '{"ready": true}'
+PROTECTION = Path('/var/lib/claude-haven-protection')
 
 
 def self_test(exe):
@@ -157,8 +158,12 @@ def linux():
         run(*command, '--boot-check', cwd='/', env=env)
     finally:
         manager.kill()
+        # Left on, it would keep working without the window that switches it off. No proxy runs here, so it only waits.
+        run('sudo', '/usr/bin/python3', '-I', '-S', '-B', folder / 'leak_unix.py', '--protect-normal')
+        assert PROTECTION.exists()
         run('sudo', 'apt-get', 'remove', '-qy', 'claude-haven', stdout=subprocess.DEVNULL)
-    assert not folder.exists() and not entry.exists()
+    assert not folder.exists() and not entry.exists() and not PROTECTION.exists()
+    assert subprocess.run(['systemctl', 'list-unit-files', 'claude-haven*'], capture_output=True, text=True).stdout.count('claude-haven') == 0
     print('PASS Debian package: installed, opened and removed', flush=True)
 
 
