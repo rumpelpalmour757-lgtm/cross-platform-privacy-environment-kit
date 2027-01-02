@@ -417,6 +417,82 @@ class Kept:
         self.thread.join()
 
 
+def signed_in(folder):
+    """A second person really signs in to this computer, and Windows starts their two login tasks.
+
+    Nothing here starts a task. The session comes from a remote desktop connection of the computer to itself."""
+    import secrets
+    name, word = 'haven-person', 'Aa1!' + secrets.token_hex(5)
+    print('::add-mask::' + word, flush=True)
+    script, done = Path(os.environ['PUBLIC']) / 'register.py', Path(os.environ['PUBLIC']) / 'registered.txt'
+    script.write_text(f"""import sys
+sys.path[:0] = [{str(HERE.parents[1])!r}]
+sys.frozen, sys.executable, exe = True, {str(EXE)!r}, __import__('pathlib').Path({str(EXE)!r})
+import traceback
+try:
+    import machine_runtime as runtime
+    record = dict(owner=runtime.windows_haven.current_sid(), nonce=runtime.identity(exe))
+    runtime.task(exe, record, 'register')
+    runtime.task(exe, record, 'register', 'ClaudeHavenRecovery', '--recovery-run')
+    answer = 'ok'
+except BaseException:
+    answer = traceback.format_exc()
+open({str(done)!r}, 'w').write(answer)
+""", encoding='utf-8')
+    subprocess.run(['net', 'user', name, word, '/add'], check=True, stdout=subprocess.DEVNULL)
+    client = None
+    try:
+        subprocess.run(['net', 'localgroup', 'Administrators', name, '/add'], check=True, stdout=subprocess.DEVNULL)
+        powershell(f"Register-ScheduledTask -TaskName HavenTestRegister -User {name} -Password '{word}' -RunLevel Highest "
+                   f"-Action (New-ScheduledTaskAction -Execute '{sys.executable}' -Argument '-I -B \"{script}\"') | Out-Null; "
+                   "Start-ScheduledTask -TaskName HavenTestRegister")
+        for _ in range(60):
+            if done.exists() and done.read_text():
+                break
+            time.sleep(1)
+        assert done.read_text() == 'ok', done.read_text()
+        began = time.time()
+        powershell("Set-ItemProperty 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' fDenyTSConnections 0; "
+                   "Start-Service TermService; $k = 'HKCU:\\Software\\Microsoft\\Terminal Server Client'; "
+                   "New-Item $k -Force | Out-Null; Set-ItemProperty $k AuthenticationLevelOverride 0 -Type DWord")
+        subprocess.run(['cmdkey', '/generic:TERMSRV/127.0.0.2', f'/user:{os.environ["COMPUTERNAME"]}\\{name}', f'/pass:{word}'],
+                       check=True, stdout=subprocess.DEVNULL)
+        client = subprocess.Popen(['mstsc.exe', '/v:127.0.0.2', '/w:1024', '/h:768'])
+        for _ in range(50):
+            rows = json.loads(powershell("ConvertTo-Json @(Get-CimInstance Win32_Process -Filter \"Name='Claude Haven.exe'\" | "
+                                         "Where-Object { $_.CommandLine -like '*--recovery-run*' } | ForEach-Object { "
+                                         "@{user=[string](Invoke-CimMethod $_ -MethodName GetOwner).User; session=$_.SessionId} })") or '[]')
+            try:
+                fresh = json.loads((folder / 'state.json').read_bytes())['time'] >= began
+            except (OSError, ValueError):
+                fresh = False
+            if rows and fresh:
+                break
+            time.sleep(2)
+        screen('second-person-signed-in')
+        times = {login: powershell(f"[DateTimeOffset]::new((Get-ScheduledTaskInfo {login}).LastRunTime).ToUnixTimeSeconds()")
+                 for login in ('ClaudeHavenRecovery', 'ClaudeHavenNetwork')}
+        print('after the sign-in', rows, times, int(began), powershell('quser; exit 0'), flush=True)
+        here = c.c_uint32()
+        c.WinDLL('kernel32').ProcessIdToSessionId(os.getpid(), c.byref(here))
+        assert len(rows) == 1 and rows[0]['user'] == name and rows[0]['session'] != here.value and fresh, rows
+        assert all(int(at) >= began - 1 for at in times.values()), times
+    finally:
+        (folder / 'stop').write_bytes(b'stop')
+        for login in ('HavenTestRegister', 'ClaudeHavenRecovery', 'ClaudeHavenNetwork'):
+            subprocess.run(['schtasks', '/end', '/tn', login], capture_output=True)
+            subprocess.run(['schtasks', '/delete', '/f', '/tn', login], capture_output=True)
+        powershell(f"quser 2>$null | Select-String '{name}' | ForEach-Object {{ logoff (($_ -split '\\s+') -match '^\\d+$')[0] }}; exit 0")
+        if client:
+            client.kill()
+        subprocess.run(['cmdkey', '/delete:TERMSRV/127.0.0.2'], capture_output=True)
+        powershell("Set-ItemProperty 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' fDenyTSConnections 1")
+        subprocess.run(['net', 'user', name, '/delete'], capture_output=True)
+        for left in (script, done, folder / 'stop', folder / 'state.json'):
+            left.unlink(missing_ok=True)
+    print('PASS a real sign-in starts both login tasks by itself, in the session of the person who signed in', flush=True)
+
+
 def recovery():
     """Background recovery across updates and removal, with the packaged program's own commands and the real scheduler.
 
@@ -484,6 +560,11 @@ def recovery():
             finally:
                 runtime.task(EXE, record, 'remove')
             runs()
+            assert command('--recovery-pause') == 0
+            signed_in(folder)
+            assert command('--recovery-resume') == 0
+            runs()
+            assert found() == before
             print('PASS both login tasks start the installed program with their own argument, and do not touch each other', flush=True)
             # The tunnel's own task is another one, and is not there.
             assert before[0] == ['ClaudeHavenMachineWatch', name] and before[2:] == (settings, past), before
