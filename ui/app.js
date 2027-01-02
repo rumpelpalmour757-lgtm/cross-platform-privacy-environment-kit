@@ -217,12 +217,13 @@ function cleaning() {
 }
 
 function cleaned() {
-  const all = clean.lines.every(l => l[2]);
+  const all = clean.lines.length > 0 && clean.lines.every(l => l[2] === true);
+  const moved = clean.lines.length > 0 && clean.moved !== false;
   return head(all ? '清理好了' : '有一部分没做完', '没选的都没动', (clean.id ? button('cleanundo', '撤回这次清理', '', clean.id) : '') + button('cleanback', '完成', 1))
     + `<div class="ls">${clean.lines.map(([name, text, ok]) => `<div>${mark(ok ? 'ok' : 'warn')}<b>${esc(name)}</b><span>${esc(text)}</span></div>`).join('')}</div>`
     + '<div class="note">完整备份已保存在这台电脑上，里面可能有登录信息和聊天记录，请勿分享。</div>'
-    + '<div class="note">移走的文件先放在备份文件夹里，所以现在还没有省出空间。'
-    + (all && clean.batch ? `用几天没问题，再自己把那个文件夹删掉。<br>只删这次的备份子文件夹「${esc(clean.batch)}」，保留上一级文件夹和其他备份。` : '请保留这次的完整备份，等核对清楚后再处理。') + '</div>'
+    + '<div class="note">' + (moved ? '移走的文件先放在备份文件夹里，所以现在还没有省出空间。' : '完整备份仍会占用磁盘空间。')
+    + (all && moved && clean.batch ? `用几天没问题，再自己把那个文件夹删掉。<br>只删这次的备份子文件夹「${esc(clean.batch)}」，保留上一级文件夹和其他备份。` : '请保留这次的完整备份，等核对清楚后再处理。') + '</div>'
     + '<div><button class="link" data-act="open" data-arg="backups">打开备份文件夹</button></div>';
 }
 
@@ -411,7 +412,11 @@ const acts = {
       if (!await ask('先把 Claude 关掉', `${answer.text}\n\n备份还在，不用重做。`, '关好了，开始清理')) return call('clean_cancel');
       answer = await work('cleanapply', () => call('clean_apply'));
     }
-    if (answer?.done) { clean = { lines: answer.lines, batch: answer.id, id: answer.undo === false ? null : answer.id }; show(); }
+    if (answer?.done) {
+      clean = { lines: Array.isArray(answer.lines) ? answer.lines : [], moved: answer.moved === true,
+        batch: answer.id, id: answer.undo === false ? null : answer.id };
+      show();
+    }
   },
   async cleanundo(id) {
     if (!await ask('撤回清理？', '移走的文件会放回原位，关掉的会打开。已经有新文件的位置不会覆盖。不会恢复旧设备 ID 或登录状态。请先关掉 Claude。', '撤回')) return;

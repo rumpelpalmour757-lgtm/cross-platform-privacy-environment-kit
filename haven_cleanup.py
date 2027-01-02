@@ -23,6 +23,7 @@ from uuid import uuid4
 import claude_local_data
 import config_snapshot
 import haven_core as core
+import haven_cleanup_result
 import haven_device_id
 import haven_mac_keychain
 from config_snapshot import SnapshotError
@@ -659,22 +660,24 @@ def clean(config, folder, manifest, choice):
     _closed(config)
     roots = manifest["roots"]
     record, lines = {"version": 1, "sources": {slot: part["source"] for slot, part in roots.items()}, "settings": []}, []
+    result = {"lines": lines, "moved": False}
     reset = choice.get("reset_id")
     if reset and places() != (reset.config, reset.account):
         raise Refused("Claude Code 的配置目录变了，请重新查看清单。")
-    if not reset or any(choice[k] for k in ("caches", "switches", "data", "app")):
+    if any(choice[k] for k in ("caches", "switches", "data", "app")):
         _write(folder / RECORD, record)  # Record reversible work before making any changes.
     if reset:
         text, ok = reset.apply(folder, manifest)
         lines.append(["本地设备 ID", text, ok])
         if not ok:
-            return lines
+            return result
     if choice["caches"]:
-        files = {name: seen for row in caches(config) if row["id"] in choice["caches"] for name, seen in row["files"].items()}
-        result = put_away(config, folder / REMOVED / PAYLOAD, files, roots[PAYLOAD]["files"])
-        lines.append(_moved_line("缓存和日志", result))
-        if result[3]:
-            return lines
+        files, changed = haven_cleanup_result.confirmed_caches(caches(config), choice)
+        moved, size, left, full = put_away(config, folder / REMOVED / PAYLOAD, files, roots[PAYLOAD]["files"])
+        result["moved"] = moved > 0
+        lines.append(_moved_line("缓存和日志", (moved, size, left + changed, full)))
+        if full:
+            return result
     if choice["switches"]:
         try:
             switch(config, choice["switches"], lambda rows: _write(folder / RECORD, {**record, "settings": rows}))
@@ -690,29 +693,33 @@ def clean(config, folder, manifest, choice):
             lines.append(["Mac 钥匙串", *haven_mac_keychain.check_after_logout(config)])
         if reset and not reset.still_current():
             lines[0] = ["本地设备 ID", "退出后无法核实新 ID，已保留最新配置。请重新检查。", False]
-    data = {slot: path for slot, path in desktop_data().items() if slot in roots} if choice["data"] else {}
-    if data:
+    if choice["data"]:
         total = [0, 0, 0, False]
         try:
+            data = desktop_data()
+            plan = haven_cleanup_result.desktop_files(roots, data, _scan, _goes)
+            if not plan or not any(plan.values()):
+                raise Refused("桌面版数据和备份清单不一致。")
             for slot, path in data.items():
-                files = {name: seen for name, seen in _scan(path)["files"].items() if _goes(name)}
-                result = put_away(path, folder / REMOVED / slot, files, roots[slot]["files"])
-                total = [*(a + b for a, b in zip(total[:3], result)), total[3] or result[3]]
+                counts = put_away(path, folder / REMOVED / slot, plan[slot], roots[slot]["files"])
+                total = [*(a + b for a, b in zip(total[:3], counts)), total[3] or counts[3]]
+                result["moved"] |= counts[0] > 0
             lines.append(_moved_line("桌面版数据", total))
         except (OSError, Refused):
-            lines.append(["桌面版数据", f"移走 {total[0]} 个文件后停下了，后面的读不了，没有动。", False])
+            lines.append(["桌面版数据", f"已移走 {total[0]} 个文件。数据有变化或无法读取，请保留备份，重新查看清单。", False])
     if choice["app"]:
-        if data and not lines[-1][2]:
+        if (choice["data"] and not lines[-1][2]) or _goes_along(choice["app"]):
             lines.append(["桌面版应用", "数据没有全部移走，所以没有移除应用。", False])
-            return lines
+            return result
         text, done = remove_app(*choice["app"], folder)
+        result["moved"] |= done and choice["app"][0] == "mac"
         if done and choice["app"][0] == "msix":
             try:
                 _keep_after_removal(folder, roots)
             except (OSError, Refused):
                 text, done = text + "留着不动的几个文件没放回去，它们在备份里。", False
         lines.append(["桌面版应用", text, done])
-    return lines
+    return result
 
 
 def _keep_after_removal(folder, roots):
@@ -889,8 +896,9 @@ class Cleanup:
         self._cancel.clear()
         self._progress = {"done": 0, "total": 0}
         folder, manifest, total = back_up(config, account, others, self._cancel, self._progress)
-        self._ready = (config, folder, manifest, picked)
-        listed = [f"移走 {sum(len(r['files']) for r in caches(config) if r['id'] in picked['caches'])} 个缓存和日志文件"] if picked["caches"] else []
+        if picked["caches"]:
+            picked["cache_files"] = set(haven_cleanup_result.selected_cache_files(caches(config), picked["caches"]))
+        listed = [f"移走 {len(picked['cache_files'])} 个缓存和日志文件"] if picked["caches"] else []
         off = sum(not on for on in picked["switches"].values())
         listed += [f"关掉 {off} 样用不上的工具"] * bool(off) + [f"重新打开 {len(picked['switches']) - off} 样"] * (off < len(picked["switches"]))
         if reset := picked.get("reset_id"):
@@ -901,6 +909,7 @@ class Cleanup:
         if picked["app"]:
             listed.append("移除桌面版应用" + ("，这个能撤回" if picked["app"][0] == "mac" else "，这一步撤不回，要用得重新安装"))
         parts = manifest["roots"]
+        self._ready = (config, folder, manifest, picked)
         return {"size": size_words(total), "list": listed, "links": sum(len(p["links"]) for p in parts.values()),
                 "login": ".credentials.json" in parts[PAYLOAD]["files"] or len(parts) > 1}
 
@@ -921,7 +930,7 @@ class Cleanup:
         if self._cancel.is_set():
             return {"done": False, "text": "已取消，没有清理。"}
         ready, self._ready, self._plan = self._ready, None, None
-        answer = self._answer(lambda: {"lines": clean(*ready), "id": ready[1].name, "undo": (ready[1] / RECORD).is_file()})
+        answer = self._answer(lambda: {**clean(*ready), "id": ready[1].name, "undo": (ready[1] / RECORD).is_file()})
         return answer
 
     def undo(self, identity):
