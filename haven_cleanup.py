@@ -2,7 +2,7 @@
 
 Nothing here runs on import. Results hold fixed words, counts and the names of the person's own skills,
 plugins and tools, never a path. No file is erased: what is cleaned moves into the dated backup folder and
-can be put back. Only an explicit reset changes local Claude Code IDs. Desktop identifiers are left alone.
+can be inspected there. Undo never reinstates login data from a full Desktop cleanup.
 Where things are and what may go: https://code.claude.com/docs/en/claude-directory
 """
 from datetime import datetime
@@ -24,11 +24,13 @@ import claude_local_data
 import config_snapshot
 import haven_core as core
 import haven_cleanup_result
+import haven_cleanup_scope as local_scope
+import haven_opening_audit
 import haven_device_id
 import haven_mac_keychain
 from config_snapshot import SnapshotError
 
-# The only places that are ever cleaned. Claude Code's own documentation says that losing them costs nothing.
+# Original Haven list for older clients. The Windows and Mac UI uses local_scope instead.
 # Left out on purpose: statsig and telemetry (may hold an identifier), pasted text and pictures (part of the
 # chats), and the organisation's cached rules.
 CACHES = {
@@ -78,7 +80,7 @@ def _kind(info):
     return "dir" if stat.S_ISDIR(info.st_mode) else "file" if stat.S_ISREG(info.st_mode) else "other"
 
 
-def _walk(root, start=""):
+def _walk(root, start="", descend=None):
     """(name below root with forward slashes, kind, lstat) for everything below root/start, itself included."""
     waiting = [start]
     while waiting:
@@ -91,7 +93,7 @@ def _walk(root, start=""):
         kind = _kind(info)
         if name:
             yield name, kind, info
-        if kind == "dir":
+        if kind == "dir" and (not name or descend is None or descend(name)):
             with os.scandir(_io(path)) as rows:
                 waiting += sorted((f"{name}/{row.name}" if name else row.name for row in rows), reverse=True)
 
@@ -377,7 +379,7 @@ def opening(config, account):
     rows.sort(key=lambda r: -(r["size"] or 0))
     notes = [config / "CLAUDE.md", *((config / "rules").glob("**/*.md") if (config / "rules").is_dir() else ())]
     own = sum(len(text) for p in notes if not _front(text := _text(p))[0].get("paths"))
-    return rows, own
+    return rows, own, haven_opening_audit.audit(settings, rows, own)
 
 
 # --- The backup --------------------------------------------------------------------------------------
@@ -443,7 +445,7 @@ def _scan(config):
     return {"files": files, "folders": folders, "links": links}
 
 
-def back_up(config, account, others=None, cancel=None, progress=None):
+def back_up(config, account, others=None, cancel=None, progress=None, scope=None):
     """A full, compared copy in a new dated folder. Returns that folder, its list and how much it holds."""
     cancel, progress = cancel or Event(), progress if progress is not None else {}
     root, sources = config_snapshot.default_backup_root(), {PAYLOAD: config, **(others or {})}
@@ -462,7 +464,12 @@ def back_up(config, account, others=None, cancel=None, progress=None):
             shutil.rmtree(_io(entry), ignore_errors=True)
     stage = None
     try:
-        roots, beside = {slot: {"source": str(source), **_scan(source)} for slot, source in sources.items()}, {}
+        def inventory(slot):
+            # Never recursively scan a shared parent such as Library or AppData.
+            if scope and slot in scope.sources:
+                return scope.parts[slot].part()
+            return _scan(sources[slot])
+        roots, beside = {slot: {"source": str(source), **inventory(slot)} for slot, source in sources.items()}, {}
         if os.path.lexists(account):
             info = os.lstat(_io(account))
             if _kind(info) != "file":
@@ -488,8 +495,10 @@ def back_up(config, account, others=None, cancel=None, progress=None):
                 seen.append(_copy(sources[slot] / name, stage / slot / name, seen, tick))
         for name, seen in beside.items():
             seen.append(_copy(account, stage / name, seen, tick))
+        if scope:
+            scope.check()
         for slot, part in roots.items():
-            if {k: v[:2] for k, v in part["files"].items()} != _scan(sources[slot])["files"]:
+            if {k: v[:2] for k, v in part["files"].items()} != inventory(slot)["files"]:
                 raise Refused("备份的时候有文件变了，可能还有 Claude 在运行。什么都没动，关掉它再试一次。")
         manifest = {"version": 1, "roots": roots, "beside": beside}
         _write(stage / MANIFEST, manifest)
@@ -572,7 +581,8 @@ def _check_copies(folder, roots, choice):
         if slot == PAYLOAD:
             names = choice.get("cache_files", ())
         elif choice["data"] and slot.startswith("desktop-"):
-            names = (name for name in part["files"] if _goes(name))
+            goes = local_scope.data_item if choice.get("scope") else _goes
+            names = (name for name in part["files"] if goes(name))
         else:
             continue
         for name in names:
@@ -690,9 +700,30 @@ def sign_out():
     return "这台电脑已经退出，下次要重新登录。"
 
 
+def _logout(config, lines):
+    text = sign_out()
+    ok = text.startswith("这台电脑已经退出")
+    lines.append(["退出登录", text, ok])
+    if core.MAC and ok:
+        lines.append(["Mac 钥匙串", *haven_mac_keychain.check_after_logout(config)])
+    return ok
+
+
 def clean(config, folder, manifest, choice, cancel=None):
+    result = _execute(config, folder, manifest, choice, cancel)
+    if scope := choice.get("scope"):
+        ok = scope.intact(folder, manifest["roots"])
+        result["lines"].append(["遥测和保护目录", "4 个遥测开关保持原样，受保护路径都在。" if ok else
+                                "设置或受保护路径无法核实，请保留备份。", ok])
+    return result
+
+
+def _execute(config, folder, manifest, choice, cancel=None):
     """After the person's one yes, in the order of the page."""
     roots = manifest["roots"]
+    scope = choice.get("scope")
+    if scope:
+        scope.verify(folder, roots)
     _check_copies(folder, roots, choice)
     # Reading a large backup can take time. Recheck before touching any of the originals.
     _closed(config)
@@ -703,13 +734,33 @@ def clean(config, folder, manifest, choice, cancel=None):
     reset = choice.get("reset_id")
     if reset and places() != (reset.config, reset.account):
         raise Refused("Claude Code 的配置目录变了，请重新查看清单。")
-    if any(choice[k] for k in ("caches", "switches", "data", "app")):
+    clearing = reset and reset.clear_account_cache
+    if clearing and not reset.prepare_logout(folder, manifest):
+        raise Refused("退出前无法核对账号配置和备份，尚未退出或清理。请重新检查。")
+    if scope:
+        record["standard"] = True
+        record["sources"] = {s: v for s, v in record["sources"].items() if not s.startswith(local_scope.FULL)}
+    if any(choice[k] for k in ("caches", "switches", "data", "app")) or (
+            scope and any(k in scope.parts for k in (PAYLOAD, local_scope.SYSTEM))):
         _write(folder / RECORD, record)  # Record reversible work before making any changes.
+    if clearing:
+        if not _logout(config, lines):
+            return result
+        try:
+            _closed(config)
+            if places() != (reset.config, reset.account) or (cancel and cancel.is_set()) or not scope.intact(folder, roots):
+                raise Refused("退出时已取消或配置有变化。")
+        except (OSError, Refused):
+            lines.append(["账号缓存", "退出后无法确认环境未变或已取消，未继续修改配置。", False])
+            return result
     if reset:
         text, ok = reset.apply(folder, manifest)
-        lines.append(["本地设备 ID", text, ok])
+        title = ("本地设备 ID 和账号缓存" if reset.reset_id else "账号缓存") if clearing else "本地设备 ID"
+        lines.append([title, text, ok])
         if not ok:
             return result
+    if scope and not scope.move(folder, roots, result):
+        return result
     if choice["caches"]:
         files, changed = haven_cleanup_result.confirmed_caches(caches(config), choice)
         counts = put_away(config, folder / REMOVED / PAYLOAD, files, roots[PAYLOAD]["files"], folder / PAYLOAD)
@@ -725,17 +776,19 @@ def clean(config, folder, manifest, choice, cancel=None):
             lines.append(["关掉用不上的工具", "，".join(filter(None, [off and f"关掉 {off} 样", on and f"打开 {on} 样", "下次打开 Claude Code 生效"])), True])
         except Refused as error:  # Undo touches only an entry that holds the new value, so the note may stay.
             lines.append(["关掉用不上的工具", str(error), False])
-    if choice["sign_out"]:
-        text = sign_out()
-        lines.append(["退出登录", text, text.startswith("这台电脑已经退出")])
-        if core.MAC and lines[-1][2]:
-            lines.append(["Mac 钥匙串", *haven_mac_keychain.check_after_logout(config)])
+            if scope:
+                return result
+    if choice["sign_out"] and not clearing:
+        ok = _logout(config, lines)
         if reset and not reset.still_current():
             lines[0] = ["本地设备 ID", "退出后无法核实新 ID，已保留最新配置。请重新检查。", False]
+        if scope and (not ok or not lines[0][2]):
+            return result
     if choice["data"]:
         total = haven_cleanup_result.Moves()
         try:
-            for slot, path, files in haven_cleanup_result.desktop_batches(roots, desktop_data, _scan, _goes):
+            paths, goes = (local_scope.data_paths, local_scope.data_item) if scope else (desktop_data, _goes)
+            for slot, path, files in haven_cleanup_result.desktop_batches(roots, paths, _scan, goes):
                 put_away(path, folder / REMOVED / slot, files, roots[slot]["files"], folder / slot, total)
                 if total.left or total.unverified or total.stopped:
                     break
@@ -744,6 +797,9 @@ def clean(config, folder, manifest, choice, cancel=None):
             result["moved"] |= total.moved > 0
             lines.append(["桌面版数据", f"已移走 {total.moved} 个文件。数据有变化或无法读取，请保留备份，重新查看清单。", False])
     if choice["app"]:
+        if scope and scope.full and not scope.can_remove(choice["app"]):
+            lines.append(["桌面版应用", "仍有受保护的数据或应用状态变了，已保留应用。", False])
+            return result
         if (choice["data"] and not lines[-1][2]) or _goes_along(choice["app"]):
             lines.append(["桌面版应用", "数据没有全部移走，所以没有移除应用。", False])
             return result
@@ -772,6 +828,8 @@ def undo(folder):
     _closed(config)
     record = _json(folder / RECORD)
     sources, now = record.get("sources") or {}, {PAYLOAD: str(config), **{k: str(v) for k, v in desktop_places().items()}}
+    if local_scope.SYSTEM in sources and local_scope.SYSTEM in local_scope.locations():
+        now[local_scope.SYSTEM] = str(local_scope.locations()[local_scope.SYSTEM][0])
     if any(now.get(slot) != path for slot, path in sources.items()):
         raise Refused("这份备份不是从现在这个 Claude 文件夹来的，没有放回。")
     back = kept = aside = 0
@@ -788,11 +846,12 @@ def undo(folder):
                 _keep_after_removal(folder, _json(folder / MANIFEST)["roots"])
             except (OSError, Refused):
                 kept += 1
-        if names and slot != PAYLOAD and place not in cleared:
+        if names and slot not in (PAYLOAD, local_scope.SYSTEM) and place not in cleared:
             # Half old and half new would confuse the app, so what it wrote since then steps aside as a whole.
             away = folder / f"newer-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:4]}" / place
             try:
-                newer = {name: seen for name, seen in _scan(target)["files"].items() if _goes(name)} if target.is_dir() else {}
+                goes = local_scope.data_item if record.get("standard") else _goes
+                newer = {name: seen for name, seen in _scan(target)["files"].items() if goes(name)} if target.is_dir() else {}
                 left = put_away(target, away, newer, newer, None).left
             except (OSError, Refused):
                 newer, left = {}, 1
@@ -809,6 +868,8 @@ def undo(folder):
             _write(folder / RECORD, record)
         for name in names:
             try:
+                if slot == local_scope.SYSTEM and not local_scope.system_restore(slot, name):
+                    raise Refused("路径不在缓存清单里。")
                 if not _parents(target, name):
                     raise OSError(errno.ENOTDIR, "not a folder")
                 _move(source / name, target / name)
@@ -885,9 +946,9 @@ class Cleanup:
         config, account = places()
         rows = caches(config)
         try:
-            switches, own, note = *opening(config, account), ""
+            switches, own, tips, note = *opening(config, account), ""
         except (OSError, ValueError, UnicodeError):
-            switches, own, note = [], 0, "设置文件没读懂，这一块先不显示。"
+            switches, own, tips, note = [], 0, [], "设置文件没读懂，这一块先不显示。"
         try:
             app = desktop_app()
         except Refused:
@@ -901,7 +962,12 @@ class Cleanup:
         self._plan = {"caches": {r["id"] for r in rows}, "switches": {r["id"]: r["on"] for r in switches},
                       "data": data["count"] > 0, "app": app if app and app[0] != "unknown" else None, "along": _goes_along(app)}
         self._plan["reset"] = haven_device_id.available(config, account)
-        return {"open": running(config), "reset_available": bool(self._plan["reset"]), "own": own, "note": note, "switches": switches,
+        standard = None
+        if core.MAC or core.WINDOWS:
+            standard, self._plan["groups"] = local_scope.catalog(config)
+            self._plan["profile"] = (config, account)
+            self._plan["local_data"] = bool(standard["data"]["count"])
+        return {"standard": standard, "tips": tips, "open": running(config), "reset_available": bool(self._plan["reset"]), "own": own, "note": note, "switches": switches,
                 "caches": [{"id": r["id"], "title": r["title"], "note": r["note"], "count": len(r["files"]),
                             "bytes": sum(s for s, _ in r["files"].values())} for r in rows],
                 "program": bool(core.claude_program()), "data": data, "app": app and app[0], "along": self._plan["along"]}
@@ -914,34 +980,65 @@ class Cleanup:
         if self._plan is None:
             raise Refused("先看一遍清单。")
         self._ready = None
+        requested = choice.get("caches", [])
+        if not isinstance(requested, list) or not all(isinstance(k, str) for k in requested):
+            raise Refused("缓存选择无效，请重新查看清单。")
         picked = {"caches": [c for c in choice.get("caches", ()) if c in self._plan["caches"]],
                   "switches": {tuple(k.split(":", 1)): bool(on) for k, on in choice.get("switches", {}).items()
                                if k in self._plan["switches"] and bool(on) != self._plan["switches"][k]},
                   "sign_out": choice.get("sign_out") is True, "data": choice.get("data") is True and self._plan["data"],
                   "app": self._plan["app"] if choice.get("app") is True else None}
         config, account = places()
-        if choice.get("reset_id") is True:
+        clear = choice.get("clear_account_cache") is True
+        if clear and (not picked["sign_out"] or not core.claude_program()):
+            raise Refused("清理账号缓存需要同时选择官方退出，并能找到 Claude Code 程序。")
+        if choice.get("reset_id") is True or clear:
             paths = self._plan["reset"]
             if not paths or paths != haven_device_id.available(config, account):
                 raise Refused("没有找到可安全重置的 Claude Code 配置，请重新查看清单。")
-            picked["reset_id"] = haven_device_id.Reset(config, account, paths)
-        if not any(picked.values()):
+            picked["reset_id"] = haven_device_id.Reset(config, account, paths, reset_id=choice.get("reset_id") is True,
+                                                        clear_account_cache=clear)
+        full = choice.get("full_desktop") is True
+        picked["data"] |= bool(not full and picked["app"] and self._plan["along"])
+        scope = None
+        if choice.get("standard") is True or full or clear:
+            if "groups" not in self._plan:
+                raise Refused("这个系统不支持所选清理方式。")
+            if self._plan["profile"] != (config, account):
+                raise Refused("Claude Code 配置位置变了，请重新查看清单。")
+            if picked["data"] and not self._plan["local_data"]:
+                raise Refused("桌面版数据无法单独安全移走，请保留应用并重新查看清单。")
+            picked["caches"] = []
+            scope = local_scope.Scope(config, self._plan["groups"], choice, picked["data"])
+        if not any(picked.values()) and not (scope and scope.parts):
             raise Refused("什么都没选，所以没有备份，也没有清理。")
-        picked["data"] = picked["data"] or bool(picked["app"] and self._plan["along"])  # Aside before Windows deletes it.
-        others = desktop_data() if picked["data"] or picked["app"] else {}
+        data_paths = local_scope.data_paths if scope else desktop_data
+        others = data_paths() if picked["data"] or (picked["app"] and not full) else {}
+        if scope:
+            picked["scope"] = scope
+            others.update(scope.sources)
         self._cancel.clear()
         self._progress = {"done": 0, "total": 0}
-        folder, manifest, total = back_up(config, account, others, self._cancel, self._progress)
+        folder, manifest, total = back_up(config, account, others, self._cancel, self._progress, scope)
         if picked["caches"]:
             picked["cache_files"] = set(haven_cleanup_result.selected_cache_files(caches(config), picked["caches"]))
         listed = [f"移走 {len(picked['cache_files'])} 个缓存和日志文件"] if picked["caches"] else []
         off = sum(not on for on in picked["switches"].values())
         listed += [f"关掉 {off} 样用不上的工具"] * bool(off) + [f"重新打开 {len(picked['switches']) - off} 样"] * (off < len(picked["switches"]))
-        if reset := picked.get("reset_id"):
-            listed.insert(0, f"重置 Claude Code 本地设备 ID，同时更新 {len(reset.paths) - 1} 份自动备份。撤回清理不会恢复旧 ID")
-        listed.append("退出 Claude Code 的登录，之后要重新登录" if picked["sign_out"] else "不退出登录")
+        if scope:
+            listed += ["移走 " + path for path in scope.listed]
+        if clear:
+            listed.insert(0, "官方退出成功后，从当前配置和对应的自动备份清除 22 项名单内的账号缓存。撤回不会恢复这些字段")
+        if (reset := picked.get("reset_id")) and reset.reset_id:
+            listed.insert(0, f"重置 Claude Code 本地设备 ID，核对 {len(reset.paths) - 1} 份自动备份。撤回清理不会恢复旧 ID")
+        if picked["sign_out"]:
+            listed.insert(0 if clear else len(listed), "退出 Claude Code 的登录，之后要重新登录")
+        else:
+            listed.append("保留 Claude Code 登录" if scope else "不退出登录")
+        if full:
+            listed.append("移走桌面版本机登录状态、会话列表、未选文件夹时写的文件、Cowork 会话和虚拟机等数据。需要重新登录，这部分不随撤回自动恢复")
         if picked["data"]:
-            listed.append("移走桌面版数据：Code 会话列表、没选文件夹时写的文件、Cowork 的会话和记忆、桌面版里装的扩展、技能和插件都会一起移走")
+            listed.append("移走桌面版数据，包括 Code 会话列表、没选文件夹时写的文件、Cowork 的会话和记忆，保留本机登录")
         if picked["app"]:
             listed.append("移除桌面版应用" + ("，这个能撤回" if picked["app"][0] == "mac" else "，这一步撤不回，要用得重新安装"))
         parts = manifest["roots"]

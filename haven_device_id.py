@@ -1,4 +1,4 @@
-"""Opt-in reset of two local Claude Code fields. No Desktop, session or OS identifiers."""
+"""Separate opt-ins for local Claude Code IDs and account metadata. No Desktop or OS identifiers."""
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -11,6 +11,7 @@ import stat
 import tempfile
 
 import config_snapshot as snapshot
+import haven_account_cache as cache
 import haven_core as core
 
 _SPACE = re.compile(r'\s*')
@@ -76,20 +77,33 @@ def _unique(pairs):
     return result
 
 
-def _updated(raw, ids):
-    """Replace top-level string values only. Preserve unrelated bytes, nested keys and numeric precision."""
+def _document(raw):
     encoding = 'utf-8-sig' if raw.startswith(b'\xef\xbb\xbf') else 'utf-8'
     text = raw.decode(encoding)
     decoder = json.JSONDecoder(object_pairs_hook=_unique, parse_constant=_invalid, parse_float=Decimal)
     data = decoder.decode(text)
-    if not isinstance(data, dict) or not data.keys() & ids.keys():
+    if not isinstance(data, dict):
         raise ValueError
-    if any(not isinstance(data[k], str) for k in ids if k in data):
+    return data, text, encoding, decoder
+
+
+def _check_ids(data):
+    if not (data.keys() & _KEYS) or any(not isinstance(data[k], str) for k in _KEYS if k in data):
         raise ValueError
+
+
+def _updated(raw, ids, clear_account_cache=False):
+    """Edit only selected top-level fields. Preserve unrelated bytes, nested keys and numeric precision."""
+    data, text, encoding, decoder = _document(raw)
+    if ids:
+        _check_ids(data)
+    if clear_account_cache:
+        text = cache.without_cache(text, decoder, data)
+        data = {k: v for k, v in data.items() if k not in cache.ACCOUNT_CACHE_KEYS}
     # JSON is already validated. Skip whole nested values instead of matching field names inside them.
     changes = []
     pos = text.index('{') + 1
-    for key in data:
+    for key in data if ids else ():
         start = text.index('"', pos)
         _, end = decoder.raw_decode(text, start)
         start = text.index(':', end) + 1
@@ -129,23 +143,48 @@ class Reset:
     config: Path
     account: Path
     paths: tuple[Path, ...]
+    reset_id: bool = True
+    clear_account_cache: bool = False
+    _prepared: object = field(default=None, init=False, repr=False)
+    _without_ids: set = field(default_factory=set, init=False, repr=False)
     _expected: dict = field(default_factory=dict, init=False, repr=False)
+
+    def prepare_logout(self, folder, manifest):
+        """Before logout, require a verified byte-for-byte backup and supported documents."""
+        self._prepared = None
+        self._without_ids.clear()
+        if not self.clear_account_cache:
+            return False
+        try:
+            for path, raw in self.verify(folder, manifest):
+                data = _document(raw)[0]
+                if self.reset_id:
+                    if path != self.account and not (data.keys() & _KEYS):
+                        self._without_ids.add(path)
+                    else:
+                        _check_ids(data)
+        except _ERRORS:
+            return False
+        self._prepared = manifest
+        return True
 
     def still_current(self):
         """The official logout may have rewritten the file. Never overwrite its newer data."""
         try:
             current = available(self.config, self.account)
-            if not current or not self._expected:
+            if not current or current != self.paths or not self._expected:
                 return False
             for path in current:
-                data = json.loads(_read(path).decode('utf-8-sig'), object_pairs_hook=_unique, parse_constant=_invalid)
-                if not isinstance(data, dict) or any(data.get(k) != v for k, v in self._expected.items()):
+                data = _document(_read(path))[0]
+                if self.clear_account_cache and data.keys() & cache.ACCOUNT_CACHE_KEYS:
+                    return False
+                if any(data.get(k) != v for k, v in self._expected[path].items()):
                     return False
             return True
         except _ERRORS:
             return False
 
-    def verify(self, folder, manifest):
+    def verify(self, folder, manifest, after_logout=False):
         """Check both the source and the sealed copy using #52's in-memory backup manifest."""
         if not self.paths or self.paths != available(self.config, self.account):
             raise ValueError
@@ -158,19 +197,35 @@ class Reset:
                 record = manifest['beside'].get('claude.json')
                 saved = folder / 'claude.json'
             raw = _read(path)
-            if not record or record[2] != _digest(raw) or _read(saved) != raw:
+            original = _read(saved)
+            if not record or record[2] != _digest(original):
                 raise ValueError
+            if original != raw:
+                if not after_logout or path != self.account:
+                    raise ValueError
+                if not cache.only_cache_removed(_document(original)[0], _document(raw)[0]):
+                    raise ValueError
             yield path, raw
 
     def apply(self, folder, manifest):
+        if not self.reset_id and not self.clear_account_cache:
+            return '没有选择要修改的配置。', False
+        if self.clear_account_cache and (self._prepared is None or self._prepared is not manifest):
+            return '未核对退出前的配置，没有清理账号缓存。', False
+        self._prepared = None
+        self._expected.clear()
         written = []
         try:
-            ids = {key: secrets.token_hex(32) for key in _KEYS}
-            batch = [(p, raw, _updated(raw, ids)) for p, raw in self.verify(folder, manifest)]
+            ids = {key: secrets.token_hex(32) for key in _KEYS} if self.reset_id else {}
+            expected = {p: {} if p in self._without_ids else ids for p in self.paths}
+            batch = [(p, raw, _updated(raw, expected[p], self.clear_account_cache))
+                     for p, raw in self.verify(folder, manifest, self.clear_account_cache)]
             for path, before, after in batch:
+                if before == after:
+                    continue
                 _replace(path, before, after)
                 written.append((path, before, after))
-            if self.paths != available(self.config, self.account) or any(_read(path) != after for path, _, after in written):
+            if self.paths != available(self.config, self.account) or any(_read(path) != after for path, _, after in batch):
                 raise ValueError
         except _ERRORS:
             restored = True
@@ -184,6 +239,11 @@ class Reset:
             if not restored:
                 return '写入中断，部分配置未能恢复。先不要启动 Claude，请核对这次完整备份。', False
             return ('写入中断，已恢复本次改过的配置。' if written else
-                    '配置或备份无法核对，没有重置。请退出 Claude 后重新检查。'), False
-        self._expected = ids
+                    '配置或备份无法核对，没有写入。请退出 Claude 后重新检查。'), False
+        self._expected = expected
+        if self.clear_account_cache:
+            text = f'已核对 {len(batch)} 份配置，未发现所列账号缓存残留。'
+            if self.reset_id:
+                text += f'已重置 {len(batch) - len(self._without_ids)} 份配置中的 Claude Code 本地设备 ID。'
+            return text + '撤回清理不会恢复这些字段。', True
         return f'已重置 Claude Code 本地设备 ID，核对了 {len(written)} 份配置。撤回清理不会恢复旧 ID。', True
