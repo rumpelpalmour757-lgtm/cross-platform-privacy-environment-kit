@@ -1,0 +1,28 @@
+name: 自动恢复实跑
+on:
+  pull_request:
+    paths:
+      - 'network_recovery.py'
+      - 'net_probe.py'
+      - 'v2rayn_recovery.py'
+      - 'v2rayn_watch.py'
+      - 'tun_*.py'
+      - 'tools/ci/recovery_live.py'
+      - '.github/workflows/recovery-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    name: 真的 v2rayN，故意弄断再恢复
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: 断流识别与恢复
+        run: python -B -X utf8 tools/ci/recovery_live.py

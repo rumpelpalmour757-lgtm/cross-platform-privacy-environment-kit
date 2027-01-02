@@ -20,10 +20,11 @@ import machine_tunnel as tunnel
 TITLE = 'Claude Haven · 整机环境'
 INSTALL = '--network-install'
 UNDO = '--network-undo'
+RECOVERY = ('--recovery-on', '--recovery-watch', '--recovery-off')
 
 
 def launch(command):
-    if sys.platform != 'win32' or command not in (INSTALL, UNDO, '--guard-install', '--guard-remove'):
+    if sys.platform != 'win32' or command not in (INSTALL, UNDO, '--guard-install', '--guard-remove', *RECOVERY):
         return False
     python, exe = workbench_deploy.runtime_paths()
     api = ctypes.WinDLL('shell32').ShellExecuteW
