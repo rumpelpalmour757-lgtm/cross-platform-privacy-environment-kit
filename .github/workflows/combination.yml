@@ -1,0 +1,62 @@
+name: 组合真装
+on:
+  push:
+    branches: [duet/repro-13]
+permissions:
+  contents: read
+env:
+  COMMIT: fea15f47b79f8423ec498361fb54698c36076aab
+  TREE: 8ba750350661b13db7bdd58fe8404d34dc21c103
+jobs:
+  setup:
+    name: 组合真装，${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{os: windows-latest, target: windows-x64},{os: macos-15, target: macos-arm64},{os: macos-15-intel, target: macos-x64},{os: ubuntu-latest, target: linux}]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fea15f47b79f8423ec498361fb54698c36076aab
+          persist-credentials: false
+      - name: 核对源码树
+        shell: bash
+        run: test "$(git rev-parse HEAD^{tree})" = "$TREE" && git status --porcelain && echo "TREE $TREE"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: 安装打包工具
+        run: >-
+          python -I -B -m pip install --disable-pip-version-check --only-binary=:all: --no-binary=proxy_tools
+          -r tools/desktop/requirements.txt
+          pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 pillow==12.2.0
+      - name: 给 Linux 准备一块虚拟屏幕
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy xvfb xauth fonts-noto-cjk imagemagick xdotool openbox
+      - name: 打包、解压、在离线模式启动真实应用
+        run: python -I -B tools/ci/desktop_app_build.py ${{ matrix.target }}
+      - name: Windows 真装
+        if: runner.os == 'Windows'
+        run: python -I -B -X utf8 tools/ci/desktop_setup_live.py
+      - name: 苹果电脑和 Linux 真装
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session --' || '' }} python -I -B tools/ci/desktop_unix_live.py
+  network:
+    name: 组合，真的 v2rayN，${{ matrix.script }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [recovery_live.py, leak_live.py]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fea15f47b79f8423ec498361fb54698c36076aab
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -B -X utf8 tools/ci/${{ matrix.script }}
