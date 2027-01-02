@@ -49,7 +49,7 @@ def main():
     if command in ('--network-install', '--network-undo', '--network-start'):
         import machine_network
         return machine_network.main(command)
-    if command in ('--recovery-on', '--recovery-watch', '--recovery-off', '--recovery-run'):
+    if command.startswith(('--recovery-', '--protect-')):
         import network_recovery
         return network_recovery.main(command)
     if command in ('--guard-install', '--guard-remove'):

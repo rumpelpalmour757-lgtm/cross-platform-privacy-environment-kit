@@ -26,6 +26,14 @@ def _connect(host, address, timeout):
             return True
 
 
+def reach_address(address='1.1.1.1', host='cloudflare-dns.com', timeout=6):
+    """The same without a name lookup."""
+    try:
+        return _connect(host, address, timeout)
+    except (OSError, ValueError):
+        return False
+
+
 def probe(hosts=HOSTS, timeout=6):
     """'ok', 'dns' when no name resolved, or 'connect' when names resolve but nothing answers."""
     resolved = False
