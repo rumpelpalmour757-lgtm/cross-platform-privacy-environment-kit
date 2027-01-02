@@ -239,7 +239,7 @@ CONTROL = []  # The router, on a port nobody uses.
 
 def no_window(text, _):
     """Nobody is there to answer. Note which question it was, and answer No."""
-    BOXES.append(next(name for name, words in nr._WARN.items() if words == text))
+    BOXES.append(next(name for name, words in [*nr._WARN.items(), ('unreadable', nr._UNREADABLE)] if words == text))
     return 7
 
 
@@ -319,6 +319,12 @@ def main():
         service.end()  # The background program is not needed for it to hold.
         assert leak_guard.state() == 'strict' and cut()
         print('PASS layer 4: proxy killed, nothing leaves, also without the background program', now, flush=True)
+        (FILES.folder / 'settings.json').write_text('{')  # Damaged. That must not open anything.
+        ended, now = nr.run(FILES, Event()), nr.status(FILES)
+        assert (ended, now['mode'], now['protect'], now['state'], now['hold'], now['leak']) == (
+            1, None, None, 'settings', 'settings', 'strict'), (ended, now)
+        assert cut() and BOXES[-1] == 'unreadable'
+        print('PASS damaged settings are named, and strict protection stays in force', flush=True)
         client = subprocess.Popen([world.exe], cwd=world.folder)
         seconds = until(web, 120, 'proxy back')
         print(f'PASS layer 4: proxy started again, back after {seconds:.0f} s without touching the protection', flush=True)
