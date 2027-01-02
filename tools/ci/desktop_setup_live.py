@@ -677,6 +677,17 @@ def recovery():
                     assert kept.seen == {'strict'} and found() == before and not online(), (code, kept.seen)
                     assert code == 0 or program() == files
                 print('PASS a broken and a good update never open the protected network for a moment', flush=True)
+                said = []
+
+                def answers():  # Yes, and then the OK under the result.
+                    press(6, 'drill-question', said)
+                    time.sleep(2)
+                    press(None, 'drill-result', said)
+                threading.Thread(target=answers, daemon=True).start()
+                seen = tour('drill')
+                assert len(said) == 2 and '开始断网演练' in said[0] and '没有开始演练' in said[1], said
+                assert seen['toast'] == '没有演练，网络没有断过。' and leak_guard.state() == 'strict', seen
+                print('PASS the drill is asked and explained, and without a proxy it does not start', flush=True)
                 seen = tour('release')
                 assert seen['guard'] == ['开着', '没开'] and '已经解除' in seen['toast'], seen
                 assert leak_guard.state() == 'off' and online()
@@ -714,6 +725,26 @@ def recovery():
                 (folder / 'stop').write_bytes(b'stop')
                 task('remove')
                 shutil.rmtree(folder)
+
+
+def settings_tools():
+    """Time zone, looking for updates and the report, each from the page and only on a press."""
+    zone = "(Get-TimeZone).Id; (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\tzautoupdate').Start"
+    before = powershell(zone).split('\r\n')
+    assert before[0] != 'Taipei Standard Time', before
+    try:
+        seen = tour('settings')
+        assert powershell(zone).split('\r\n') == ['Taipei Standard Time', '4'], powershell(zone)
+        assert '不符' in seen['zone'][0] and '已确认台北时区' in seen['zone'][1] and seen['toast'] == seen['zone'][1], seen
+    finally:
+        powershell(f"Set-TimeZone -Id '{before[0]}'; Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\tzautoupdate' Start {before[1]}")
+    assert seen['drill'] and ('已经是最新的' in seen['updates'] or '有新版本' in seen['updates']), seen
+    for words in ('诊断报告', '系统：Windows', '虚拟网卡：', '后台的断网保护：没开', '掉线自动恢复：', '今天的记录'):
+        assert words in seen['report'], (words, seen['report'])
+    for secret in (os.environ['USERNAME'], os.environ['COMPUTERNAME'], str(Path.home()), 'C:\\'):
+        assert secret.casefold() not in seen['report'].casefold(), seen['report']
+    assert not re.search(r'\d+\.\d+\.\d+\.\d+', seen['report']), seen['report']
+    print('PASS time zone, updates and the report work from the settings page, and only on a press', flush=True)
 
 
 def network():
@@ -759,6 +790,7 @@ def main():
         update()
         first_run()
         pages()
+        settings_tools()
         network()
         recovery()
     finally:

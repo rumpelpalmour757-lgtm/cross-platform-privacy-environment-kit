@@ -5,11 +5,13 @@ on:
       - 'network_recovery.py'
       - 'net_probe.py'
       - 'leak_guard.py'
+      - 'leak_drill.py'
       - 'v2rayn_recovery.py'
       - 'v2rayn_watch.py'
       - 'tun_*.py'
       - 'tools/ci/recovery_live.py'
       - 'tools/ci/leak_live.py'
+      - 'tools/ci/drill_live.py'
       - '.github/workflows/recovery-live.yml'
   workflow_dispatch:
 permissions:
@@ -25,6 +27,7 @@ jobs:
         part:
           - { name: 故意弄断再恢复, script: recovery_live.py }
           - { name: 故意往外漏, script: leak_live.py }
+          - { name: 断网演练, script: drill_live.py }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

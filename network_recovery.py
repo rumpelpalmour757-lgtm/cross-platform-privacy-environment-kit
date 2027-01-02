@@ -795,10 +795,11 @@ def damaged(files=None):
 
 TASK = 'ClaudeHavenRecovery'
 RUN = '--recovery-run'
+DRILL = '--protect-drill'
 COMMANDS = {
     '--recovery-on': {'mode': 'recover'}, '--recovery-watch': {'mode': 'watch'}, '--recovery-off': {'mode': 'off'},
     '--protect-normal': {'protect': 'normal'}, '--protect-strict': {'protect': 'strict'},
-    '--protect-gate': {'protect': 'gate'}, '--protect-off': {'protect': 'off'}, RUN: None,
+    '--protect-gate': {'protect': 'gate'}, '--protect-off': {'protect': 'off'}, RUN: None, DRILL: None,
 }
 _PROBE = '有程序在联网时，最多每分钟访问一次 example.com，确认网络是通的。'
 _HURRY = '刚出现异常或刚处理过的一两分钟里，每 10 秒访问一次。'
@@ -966,11 +967,27 @@ def remove(exe, keep_history=False):
         _stop(exe)
         (folder / 'settings.json').unlink(missing_ok=True)
         if not keep_history:
-            for name in ('history.json', 'adapters.json'):
+            for name in ('history.json', 'adapters.json', 'drill.json'):
                 (folder / name).unlink(missing_ok=True)
         if not any(folder.iterdir()):
             folder.rmdir()
     _released()
+
+
+def drill():
+    """For the window: the last drill, see leak_drill. None when there was none."""
+    import leak_drill
+    return leak_drill.last(Files(home()))
+
+
+def _drill(box):
+    import leak_drill
+    if box(leak_drill.ASK, 0x124) != 6:
+        return 2
+    row = leak_drill.run()
+    Files(home()).write('drill.json', row)
+    box(leak_drill.text(row), 0x40 if row['result'] == 'held' else 0x30)
+    return {'held': 0, 'refused': 2}.get(row['result'], 1)
 
 
 def main(command):
@@ -989,6 +1006,8 @@ def main(command):
         except Exception:
             return 1
     box = machine_runtime._box
+    if command == DRILL:
+        return _drill(box)
     if command in _ASK:
         if command.startswith('--protect'):
             data = machine_inventory.inspect_machine(managed=True)

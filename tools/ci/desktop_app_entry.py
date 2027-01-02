@@ -7,7 +7,7 @@ import sys
 
 _NETWORK = ("--network-install", "--network-undo", "--network-start")
 _RECOVERY = ("--recovery-on", "--recovery-watch", "--recovery-off", "--recovery-run",
-             "--protect-normal", "--protect-strict", "--protect-gate", "--protect-off",
+             "--protect-normal", "--protect-strict", "--protect-gate", "--protect-off", "--protect-drill",
              "--recovery-pause", "--recovery-resume", "--recovery-remove")
 _MAC_CA = "/etc/ssl/cert.pem"
 
@@ -57,7 +57,9 @@ def _smoke():
             Path(haven_window.__file__).with_name("leak-check.html").is_file()):
         return 11
     if sys.platform == "win32":
+        import leak_drill  # noqa: F401
         import machine_network  # noqa: F401
+        import network_recovery  # noqa: F401
         import tkinter as tk  # Its questions are small system windows.
         window = tk.Tk()
         window.withdraw()

@@ -1,0 +1,9 @@
+#!/bin/sh
+# The leak protection runs without this package. Left behind, nobody could switch it off in the window any more.
+set -e
+if [ "$1" = remove ] && [ -d /var/lib/claude-haven-protection ]; then
+    python3 -I -S -B /opt/claude-haven/leak_unix.py --protect-off || {
+        echo "断线保护没有关掉，所以先不卸载。请在 Claude Haven 的「防护」页点「立即解除」，再试一次。" >&2
+        exit 1
+    }
+fi

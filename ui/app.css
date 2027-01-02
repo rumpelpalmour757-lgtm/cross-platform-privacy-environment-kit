@@ -122,3 +122,5 @@ dialog h3 { font-size: 20px; } dialog p { margin: 9px 0 18px; white-space: pre-l
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 3s !important; transition: none !important; } }
 #ask select, #ask input { width: 100%; margin: 0 0 16px; padding: 9px 12px; font: inherit; color: inherit; background: #fff; border: 2px solid var(--frame); border-radius: 10px; }
+#ask pre { max-height: 46vh; overflow: auto; margin: 0 0 16px; padding: 12px 14px; white-space: pre-wrap; font: inherit; font-size: 14px; background: #fff; border: 2px solid var(--frame); border-radius: 10px; user-select: text; }
+.effect .dot { display: inline-block; margin-right: 7px; vertical-align: -1px; }

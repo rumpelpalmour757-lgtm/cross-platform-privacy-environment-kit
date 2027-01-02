@@ -10,7 +10,7 @@ from unittest.mock import patch
 import machine_runtime
 
 COMMANDS = ('--recovery-on', '--recovery-watch', '--recovery-off', '--recovery-run',
-            '--protect-normal', '--protect-strict', '--protect-gate', '--protect-off',
+            '--protect-normal', '--protect-strict', '--protect-gate', '--protect-off', '--protect-drill',
             '--recovery-pause', '--recovery-resume', '--recovery-remove')
 ENTRY = Path(__file__).resolve().parent / 'tools/ci/desktop_app_entry.py'
 if not ENTRY.exists():

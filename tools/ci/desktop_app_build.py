@@ -125,7 +125,7 @@ def mac_image(bundle, target):
 def linux_package(toolkit, target):
     """Debian, Ubuntu and Mint, on the system's own Python and web view, which apt adds when missing.
 
-    No maintainer script: dpkg copies the files and removes them again.
+    dpkg copies the files and removes them again. The one script only switches off a leak protection that is still on.
     """
     from importlib.metadata import files
     stage = target.parent / "deb"
@@ -155,6 +155,8 @@ def linux_package(toolkit, target):
     control = (ROOT / "tools/desktop/linux/control").read_text("utf-8")
     (stage / "DEBIAN").mkdir()
     (stage / "DEBIAN/control").write_text(control.format(version=version(), size=size), "utf-8")
+    shutil.copyfile(ROOT / "tools/desktop/linux/prerm", stage / "DEBIAN/prerm")
+    (stage / "DEBIAN/prerm").chmod(0o755)
     run(["dpkg-deb", "--root-owner-group", "--build", "-Zxz", stage, target], timeout=180)
 
 
