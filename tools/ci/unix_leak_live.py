@@ -3,6 +3,7 @@
 The runner itself is the node: sing-box sends everything straight out through the runner's own
 adapter. That is enough to see who may use this adapter and who may not.
 """
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,8 @@ import leak_unix  # noqa: E402
 MAC = sys.platform == 'darwin'
 WORK = Path(os.environ.get('RUNNER_TEMP', '/nonexistent'))
 DIRECT, DIRECT6 = ('1.1.1.1', 443), ('2606:4700:4700::1111', 443)
-LOOKUP, STUN, CONTROL = ('208.67.222.222', 53), ('162.159.207.0', 3478), ('239.255.77.77', 9)
+LOOKUP, STUN = ('208.67.222.222', 53), ('162.159.207.0', 3478)
+CONTROL = []  # The router, on a port nobody uses.
 SITES = ('https://www.iana.org/', 'https://github.com/', 'https://example.com/')
 
 
@@ -128,7 +130,7 @@ def attempt(work):
 def attempts(physical):
     """What gets out around the tunnel, and how many packets the adapter really sent."""
     assert os.geteuid() != 0, 'This has to be an ordinary program'
-    wanted = ' or '.join(f'(udp and dst host {host})' for host, _ in (LOOKUP, STUN, CONTROL))
+    wanted = ' or '.join(f'(udp and dst host {host})' for host, _ in (LOOKUP, STUN, CONTROL[0]))
     out = (WORK / 'packets').open('w')
     dump = subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', physical, '-n', '-l', f'{wanted} or (ip6 and dst host {DIRECT6[0]})'],
                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
@@ -148,26 +150,23 @@ def attempts(physical):
     seen = {'direct': attempt(lambda: tcp(socket.AF_INET, DIRECT)), 'ipv6': attempt(lambda: tcp(socket.AF_INET6, DIRECT6)),
             'lookup': attempt(lambda: udp(LOOKUP, query)), 'udp': attempt(lambda: udp(STUN, stun))}
     with bound(physical, socket.AF_INET, socket.SOCK_DGRAM) as sock:  # Allowed at every open level.
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
-        if MAC:
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(address(physical)))
         try:
             for _ in range(5):
-                sock.sendto(b'control', CONTROL)
-        except OSError:
-            pass
+                sock.sendto(b'control', CONTROL[0])
+        except OSError as error:
+            print('control packet refused', error, flush=True)
     time.sleep(2)
     sudo('pkill', '-x', 'tcpdump', check=False)
     dump.wait(timeout=10)
     out.close()
     lines = (WORK / 'packets').read_text()
     return seen, {name: lines.count(f'> {server[0]}.{server[1]}:') for name, server in
-                  (('lookup', LOOKUP), ('udp', STUN), ('ipv6', DIRECT6), ('control', CONTROL))}
+                  (('lookup', LOOKUP), ('udp', STUN), ('ipv6', DIRECT6), ('control', CONTROL[0]))}
 
 
-def address(physical):
-    text = sh('ifconfig', physical).stdout if MAC else sh('ip', '-4', 'addr', 'show', physical).stdout
-    return re.search(r'inet (\d+\.\d+\.\d+\.\d+)', text)[1]
+def router():
+    text = sh('route', '-n', 'get', 'default').stdout if MAC else sh('ip', 'route', 'show', 'default').stdout
+    return re.search(r'(?:gateway: |via )(\S+)', text)[1]
 
 
 def sealed(physical):
@@ -224,11 +223,15 @@ def main():
     if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('Hosted runner required')
     PHYSICAL = physical = adapter()
+    CONTROL.append((router(), 9))
+    assert ipaddress.ip_address(CONTROL[0][0]).is_private
     before = (sudo('pfctl', '-s', 'rules').stdout, Path('/etc/pf.conf').read_bytes()) if MAC else sudo('nft', 'list', 'ruleset').stdout
     # The runner has no IPv6. A documentation address and a made-up router make IPv6 packets really leave.
     if MAC:
         sudo('ifconfig', physical, 'inet6', '2001:db8:77::10', 'prefixlen', '64', 'alias')
+        time.sleep(3)  # The address is checked for duplicates first.
         sudo('route', '-n', 'add', '-inet6', 'default', '2001:db8:77::1', check=False)
+        sudo('route', '-n', 'add', '-inet6', '-ifscope', physical, 'default', '2001:db8:77::1', check=False)
         sudo('ndp', '-s', '2001:db8:77::1', '02:00:00:00:00:01')
     else:
         sudo('ip', '-6', 'addr', 'add', '2001:db8:77::10/64', 'dev', physical, 'nodad')
@@ -237,6 +240,8 @@ def main():
     assert leak_unix.supported() and leak_unix.status() == dict(protect='off', leak='off', hold=None)
     seen, packets = attempts(physical)
     print('without protection', seen, packets, flush=True)
+    if MAC and not packets['ipv6']:
+        print(sh('netstat', '-rn', '-f', 'inet6').stdout[:1500], sh('ndp', '-an').stdout[:800], sh('ifconfig', physical).stdout)
     assert seen['direct'] == seen['lookup'] == seen['udp'] == 'out' and all(packets.values()), 'The test itself has no teeth'
 
     choose('normal')
