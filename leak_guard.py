@@ -54,6 +54,10 @@ def _pointer(kind, field, data):
     return term
 
 
+def app_term(app):
+    return _pointer(BLOB, APP, wfp._Blob(len(app), C.cast(C.create_string_buffer(app, len(app)), wfp.PTR)))
+
+
 def _subnet(family, address, prefix):
     import ipaddress
     packed = ipaddress.ip_address(address).packed
@@ -72,8 +76,7 @@ def rules(app_ids):
             out.append((f'{family} {name}', layer, permit, weight, conditions))
         add('this computer', True, 15, [_term(FLAGS, 3, ALL_SET, u32=LOOPBACK)])
         for number, app in enumerate(app_ids):
-            blob = wfp._Blob(len(app), C.cast(C.create_string_buffer(app, len(app)), wfp.PTR))
-            add(f'core {number}', True, 14, [_pointer(BLOB, APP, blob)])
+            add(f'core {number}', True, 14, [app_term(app)])
         ports = (67, 68) if family == 'v4' else (546, 547)
         add('address lease', True, 13, [_term(wfp.PROTOCOL, 1, u8=17)]
             + [_term(wfp.REMOTE_PORT, 2, u16=port) for port in ports])
@@ -90,8 +93,7 @@ def gate_rules(app_ids, checker):
     for family, layer in LAYERS.items():
         out.append((f'{family} this computer', layer, True, 14, [_term(FLAGS, 3, ALL_SET, u32=LOOPBACK)]))
         for number, app in enumerate([checker, *app_ids]):
-            blob = wfp._Blob(len(app), C.cast(C.create_string_buffer(app, len(app)), wfp.PTR))
-            out.append((f'{family} core {number}', layer, True, 13, [_pointer(BLOB, APP, blob)]))
+            out.append((f'{family} core {number}', layer, True, 13, [app_term(app)]))
         ports = (67, 68) if family == 'v4' else (546, 547)
         out.append((f'{family} address lease', layer, True, 12, [_term(wfp.PROTOCOL, 1, u8=17)]
                     + [_term(wfp.REMOTE_PORT, 2, u16=port) for port in ports]))
