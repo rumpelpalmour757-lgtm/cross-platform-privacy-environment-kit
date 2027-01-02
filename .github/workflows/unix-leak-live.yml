@@ -1,0 +1,41 @@
+# 在 GitHub 的 Mac 和 Linux 云主机上，用真实的 sing-box 虚拟网卡测整机防泄漏。不碰任何人的电脑。
+name: Mac 和 Linux 防泄漏实跑
+on:
+  pull_request:
+    paths:
+      - 'leak_unix.py'
+      - 'tools/ci/unix_leak_live.py'
+      - '.github/workflows/unix-leak-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    name: 真的虚拟网卡，${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, build: linux-amd64, sha256: 330664c1c5e10594ca2800a92365459afff3edaf1fae23d8231704f9c136bdb6 }
+          - { os: macos-15, build: darwin-arm64, sha256: 78918bc5ca590f6a49b0b225aea9c29d11d2239e547549fff0aa4b2d266ef50c }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: 下载固定版本的 sing-box 并核对 SHA-256
+        env:
+          BUILD: ${{ matrix.build }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o core.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v1.14.13/sing-box-1.14.13-$BUILD.tar.gz"
+          echo "$SHA256  core.tar.gz" | shasum -a 256 -c -
+          tar xzf core.tar.gz
+          cp "sing-box-1.14.13-$BUILD/sing-box" sing-box
+      - name: 实跑
+        run: python -B -X utf8 tools/ci/unix_leak_live.py
