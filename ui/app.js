@@ -138,7 +138,7 @@ const draw = {
       + `<div class="tri"><button data-act="leak"><p>浏览器</p><b><i class="dot"></i><span class="link">打开检查页</span></b><small>结果在浏览器里看</small></button>${tile('域名查询', t.names)}${tile('IPv6', t.six)}</div>`
       + `<h4>防护开关</h4><div class="sws">`
       + (me.system === 'windows' ? `<div><div><b>断线保护</b><p>代理一断，就不让电脑直接上网。</p><p class="effect">会影响整台电脑，国内网站的直连也会被拦。换节点前要先暂停。</p>${t.guard && ['warn', 'unknown'].includes(t.guard.state) ? `<p class="effect">${esc(t.guard.value)}${t.guard.note ? '：' + esc(t.guard.note) : ''}</p>` : ''}</div>${flip('killswitch', g, '断线保护')}</div>` : '')
-      + `<div><div><b>掉线提醒</b><p>代理没有回应时，弹一条通知。这个窗口开着时才有用。</p><p class="sm">${me.online ? '不改任何设置。' : '联网检查关着时，只能发现虚拟网卡掉了，发现不了代理没有回应。'}</p></div>${flip('remind', me.remind, '掉线提醒')}</div>`
+      + `<div><div><b>掉线提醒</b><p>代理没有回应时，弹一条通知。这个窗口开着时才有用。</p><p class="sm">${me.online ? '不改任何设置。' : '联网检查关着时，只能发现虚拟网卡掉了或系统代理关了，发现不了代理没有回应。'}</p></div>${flip('remind', me.remind, '掉线提醒')}</div>`
       + `<div><div><b>开机自动检查</b><p>开机联网后查一遍，正常就不打扰。</p><p class="sm">只加一个你自己的开机启动项，随时能关。</p></div>${flip('startup', me.startup, '开机自动检查')}</div></div>`
       + (me.system === 'windows' ? `<div class="note">被断线保护拦住上不了网？<button class="link" data-act="release">点这里立即解除</button></div>` : '');
   },
@@ -175,7 +175,7 @@ const draw = {
   more() {
     const remove = { windows: '', mac: '退出后，把「应用程序」里的 Claude Haven 拖进废纸篓。', linux: '在系统的软件管理里找到 Claude Haven，点移除。' }[me.system];
     return head('设置', `Claude Haven ${me.version}`)
-      + `<div class="sws"><div><div><b>联网检查</b><p>检查时打开一次 example.com，再问一次域名服务器，看网站和代理通不通。窗口开着时，每 20 秒也会问一次代理。</p><p class="sm">关掉后一次都不发，只看这台电脑自己的设置。没查的地方会写“没有查”。</p></div>${flip('online', me.online, '联网检查')}</div>`
+      + `<div class="sws"><div><div><b>联网检查</b><p>检查时打开一次 example.com，再问一次域名服务器，看网站和代理通不通。窗口开着时，每 20 秒也会问一次代理。</p><p class="sm">关掉后一次都不发，也不碰代理的端口，只看这台电脑自己的设置。没查的地方会写“没有查”。</p></div>${flip('online', me.online, '联网检查')}</div>`
       + `<div><div><b>旧版工具</b><p>${me.system === 'windows' ? '整机分流、导出规则、专用账户保护、长时间观察' : '导出规则、诊断报告'}这些还在旧版界面里。</p></div><div class="bt">${button('open', '打开', '', 'classic')}</div></div>`
       + `<div><div><b>再看一遍缺什么</b><p>回到第一次打开时的检查。</p></div><div class="bt">${button('first', '重新检查环境')}</div></div>`
       + `<div><div><b>卸载</b><p>${remove || '先关掉这个窗口再继续。备份会留着。'}</p></div>${me.system === 'windows' ? `<div class="bt">${button('remove', '卸载')}</div>` : ''}</div></div>`;

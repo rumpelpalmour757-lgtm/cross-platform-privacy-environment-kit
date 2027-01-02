@@ -294,6 +294,10 @@ def picture(seen, port, result, *, client=None):
                 level, title = "warn", "连接从代理网卡出去，后面没有查"
                 text = "联网检查关着，没有问代理有没有回应，也没有打开网站。"
                 stops["proxy"] = ["unknown", "没有查"]
+            else:
+                level, title = "warn", "只开了系统代理，后面没有查"
+                text = "终端和一部分软件不认系统代理，会直接上网。联网检查关着，没有试代理有没有回应，也没有打开网站。"
+                stops["proxy"] = ["unknown", "没有查"]
         elif answers:
             level, broken, title = "bad", "exit", "断在出口这一段"
             text = "代理软件有回应，多半是线路不通，也可能只是测试网站打不开。换一个节点试试，几个节点都不行，再找提供线路的人。"
@@ -401,7 +405,8 @@ BREAKS = {"proxy": "代理没有回应", "offline": "电脑没有联网", "direc
 def pulse(online=False):
     """One light look: ok, proxy, offline, direct or None. Contacts no website.
 
-    Nothing is sent unless online. "route" then says only that connections leave through the tunnel.
+    Nothing is tried unless online, not even the proxy's own port on this computer. "route" then says
+    only that connections are set to go through a proxy, not that it answers.
     """
     kind = exit_check.path(exit_check.DESTINATIONS["ipv4"][0])
     if kind == "tunnel" and not online:
@@ -412,6 +417,8 @@ def pulse(online=False):
     if kind == "none":
         return "offline"
     if port := machine_setup.local_port():
+        if not online:
+            return "route"
         try:
             socket.create_connection(("127.0.0.1", port), 2).close()
             return "ok"

@@ -493,7 +493,7 @@ class BothProtectionsTests(unittest.TestCase):
 
 class OfflineCheckTests(unittest.TestCase):
     """With the online check off, nothing leaves the computer: no name, no website, no trial connection."""
-    def look(self, online, kind='tunnel', guard='absent', newer=None):
+    def look(self, online, kind='tunnel', guard='absent', newer=None, port=None):
         check = core.exit_check
         with patch.object(check, '_ask', return_value='answered') as ask, patch.object(check, '_refused', return_value=True) as tried, \
                 patch.object(check, 'path', side_effect=lambda address: 'none' if ':' in address else kind), \
@@ -501,14 +501,37 @@ class OfflineCheckTests(unittest.TestCase):
                 patch.object(check.link, 'observe_tunnel', return_value=kind == 'tunnel'), patch.object(core, 'MAC', False), \
                 patch.object(core, 'site', return_value='ok') as site, patch.object(core, 'guard_state', return_value=guard), \
                 patch.object(core, 'strong', return_value=newer), patch.object(core, 'running_client', return_value=None), \
-                patch.object(core.machine_setup, 'local_port', return_value=None):
+                patch.object(core.machine_setup, 'local_port', return_value=port), \
+                patch.object(core.socket, 'create_connection', side_effect=OSError) as connect:
             result, beat = core.check(online), core.pulse(online)
-        return result, beat, (ask.call_count, tried.call_count, site.call_count)
+        return result, beat, (ask.call_count, tried.call_count, site.call_count + connect.call_count)
 
     def test_off_sends_nothing(self):
         for kind in ('tunnel', 'direct', 'other', 'blocked', 'none'):
             self.assertEqual(self.look(False, kind)[2], (0, 0, 0), kind)
+            self.assertEqual(self.look(False, kind, port=8080)[2], (0, 0, 0), kind)
         self.assertGreater(self.look(True)[2][0], 1)
+
+    def test_off_leaves_the_proxy_port_alone(self):
+        """A real listener on this computer: no connection arrives, from the watch or from the look after sign-in."""
+        with socket.socket() as proxy:
+            proxy.bind(('127.0.0.1', 0))
+            proxy.listen()
+            proxy.settimeout(.3)
+            with patch.object(core.exit_check, 'path', return_value='direct'), \
+                    patch.object(core.machine_setup, 'local_port', return_value=proxy.getsockname()[1]), \
+                    patch.object(core, 'check', return_value={'level': 'warn'}) as check:
+                self.assertEqual(core.pulse(False), 'route')
+                self.assertEqual(core.boot_check({'online': False}), 0)
+                self.assertRaises(TimeoutError, proxy.accept)
+                self.assertEqual(core.pulse(True), 'ok')  # The same listener does notice a real look.
+                proxy.accept()[0].close()
+        check.assert_called_once_with(False)
+
+    def test_off_with_only_the_system_proxy_is_not_called_broken(self):
+        result, beat, _ = self.look(False, 'direct', port=8080)
+        self.assertEqual((result['level'], result['mode'], result['broken'], beat), ('warn', 'system', None, 'route'))
+        self.assertEqual([stop['note'] for stop in result['stops']], ['已联网', '没有查', core.UNSURE, '没有查'])
 
     def test_off_says_what_was_not_looked_at(self):
         result, beat, _ = self.look(False)
