@@ -21,7 +21,7 @@ in_force() { [ -s "$DIR/now" ]; }
 is_closed() { [ "$(cat "$DIR/now")" = closed ]; }
 release() { echo release >> "$DIR/log"; : > "$DIR/now"; }
 load() { text=$(cat); echo load >> "$DIR/log"; [ -z "$REFUSE" ] || return 1
-    case $text in *utun*|*'ww*'*) echo open ;; *) echo closed ;; esac > "$DIR/now"; echo "$text" > "$DIR/loaded"; }
+    case $text in *192.168.*) echo open ;; *) echo closed ;; esac > "$DIR/now"; echo "$text" > "$DIR/loaded"; }
 core_accounts() { echo "$CORE"; }
 core_running() { [ "$CORE$OWN" ]; }
 cage_running() { [ "$CAGE" ]; }
@@ -70,7 +70,7 @@ class ShellTests(unittest.TestCase):
                 self.setUp()
                 self.assertEqual(self.turn(level, **self.READY), ('open', '-', ['load']))
                 kept = (self.folder / 'rules').read_text()
-                self.assertEqual('ww*' in kept or 'utun' in kept, stored == 'open')
+                self.assertEqual('192.168.' in kept, stored == 'open')
                 self.assertEqual(self.turn(level, times=3, **self.READY), ('open', '-', []))
 
     def test_a_protection_that_breaks_pages_is_taken_back_and_not_tried_again(self):
@@ -128,6 +128,8 @@ class ShellTests(unittest.TestCase):
                     after = text[text.rindex(last):]
                     self.assertNotRegex(after, 'pass|accept;.*accept')
                     self.assertEqual('192.168.0.0/16' in text, kind == 'open')
+                    way = [line for line in text.splitlines() if 'utun' in line or '65534' in line]
+                    self.assertEqual((len(way), '53, 853' in way[0]), (1, kind == 'closed'))  # Closed: lookups only.
                     if kind == 'open':
                         self.assertLess(text.index('53, 853'), text.index('192.168.0.0/16'))
                         self.assertLess(text.index('0, 977'), text.index('53, 853'))

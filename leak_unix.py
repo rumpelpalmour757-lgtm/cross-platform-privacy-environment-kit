@@ -91,7 +91,8 @@ rules() {
     [ "$1" = closed ] && case " $2 " in *' 0 '*) ;; *) list="0, $list" ;; esac
     if [ "$MAC" ]; then
         echo 'pass out quick on lo0 all no state'
-        [ "$1" = open ] && echo 'pass out quick on utun all no state'
+        if [ "$1" = open ]; then echo 'pass out quick on utun all no state'
+        else echo 'pass out quick on utun proto { tcp, udp } from any to any port { 53, 853 } no state'; fi
         echo "pass out quick proto { tcp, udp } all user { $list } no state"
         echo 'pass out quick inet proto udp from any port 68 to any port 67 no state'
         echo 'pass out quick inet6 proto udp from any port 546 to any port 547 no state'
@@ -113,7 +114,10 @@ table $TABLE {
         ip6 daddr ::1 accept
 END
         # A tunnel has no hardware type. Some mobile modems do not either.
-        [ "$1" = open ] && echo '        oifname != "ww*" meta oiftype 65534 accept'
+        # Closed, only lookups may use it: the system asks them under an account of its own, and the
+        # page test needs them.
+        if [ "$1" = open ]; then echo '        oifname != "ww*" meta oiftype 65534 accept'
+        else echo '        oifname != "ww*" meta oiftype 65534 meta l4proto { tcp, udp } th dport { 53, 853 } accept'; fi
         cat <<END
         meta skuid { $list } accept
         udp sport 68 udp dport 67 accept
@@ -150,9 +154,9 @@ in_force() {
         nft list chain $TABLE output 2>/dev/null | grep -q 'jump haven'
     fi
 }
-is_closed() {
-    if [ "$MAC" ]; then ! pfctl -a "$ANCHOR" -s rules 2>/dev/null | grep -q 'on utun'
-    else ! nft list chain $TABLE haven 2>/dev/null | grep -q 'ww\*'; fi
+is_closed() {  # Only the open rules mention the local network.
+    if [ "$MAC" ]; then ! pfctl -a "$ANCHOR" -s rules 2>/dev/null | grep -q '192\.168\.'
+    else ! nft list chain $TABLE haven 2>/dev/null | grep -q '192\.168\.'; fi
 }
 
 release() {
