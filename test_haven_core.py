@@ -1,6 +1,7 @@
 """The main window's checks: every state on screen comes from evidence, and a missing answer stays open."""
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -476,10 +477,17 @@ class BothProtectionsTests(unittest.TestCase):
 
     def test_the_state_is_read_from_the_package(self):
         def answer(**now):
-            return SimpleNamespace(status=lambda: now, HOLDS={'cage': 'Cage 正在运行'})
+            return SimpleNamespace(status=lambda: {'state': 'off', **now}, HOLDS={'cage': 'Cage 正在运行'},
+                                   STATES={'off': '没有开启', 'ok': '正常', 'paused': '暂停判断', 'settings': '设置读不出来，请重新选'}, CAUSES={'two': '有两条隧道'})
         with patch.object(core, 'WINDOWS', True):
             with patch.dict(sys.modules, {'network_recovery': answer(leak='strict', protect='strict', hold=None)}):
-                self.assertEqual(core.strong(), {'leak': 'strict', 'protect': 'strict', 'starting': False, 'why': ''})
+                self.assertEqual(core.strong(), {'leak': 'strict', 'protect': 'strict', 'starting': False, 'why': '',
+                                                 'recovery': {'state': 'off', 'value': '没有开启', 'note': ''}})
+            for state, cause, expected in (('ok', None, ('ok', '正常', '')), ('paused', 'two', ('warn', '暂停判断', '有两条隧道')),
+                                           ('settings', None, ('warn', '需要留意', '设置读不出来，请重新选')),
+                                           ('new', 'new', ('unknown', '待核实', '没能确认是什么原因'))):
+                with patch.dict(sys.modules, {'network_recovery': answer(leak='off', protect='off', hold=None, state=state, cause=cause)}):
+                    self.assertEqual(tuple(core.strong()['recovery'].values()), expected)
             with patch.dict(sys.modules, {'network_recovery': answer(leak='off', protect='strict', hold='cage')}):
                 self.assertEqual(core.strong()['why'], 'Cage 正在运行')
             with patch.dict(sys.modules, {'network_recovery': answer(leak='off', protect='strict', hold='new')}):
@@ -487,8 +495,24 @@ class BothProtectionsTests(unittest.TestCase):
             for broken in (SimpleNamespace(status=MagicMock(side_effect=OSError)), SimpleNamespace(status=dict)):
                 with patch.dict(sys.modules, {'network_recovery': broken}):
                     self.assertIsNone(core.strong()['leak'])
+                    self.assertEqual(core.strong()['recovery']['state'], 'unknown')
         with patch.object(core, 'WINDOWS', False):
             self.assertIsNone(core.strong())
+
+    @unittest.skipUnless(importlib.util.find_spec('network_recovery'), 'the background recovery')
+    def test_every_reason_of_the_real_one_reaches_the_page(self):
+        import network_recovery as real
+        for state, words in real.STATES.items():
+            shown = core._recovery(real, {'state': state})
+            self.assertIn(words, (shown['value'], shown['note']))
+            self.assertEqual(shown['state'] == 'ok', state == 'ok')
+        with TemporaryDirectory() as folder, patch.object(core, 'WINDOWS', True), \
+                patch.object(real, 'home', return_value=Path(folder)):
+            for text, protect, guard in (('{', None, None), ('{"mode": "watch", "protect": "off"}', 'off', 'absent')):
+                (Path(folder) / 'settings.json').write_text(text)
+                newer = core.strong()
+                self.assertEqual((newer['protect'], core.protection('absent', newer)), (protect, guard))
+                self.assertEqual('设置文件读不出来' in newer['why'] and '设置文件读不出来' in newer['recovery']['note'], protect is None)
 
 
 class OfflineCheckTests(unittest.TestCase):

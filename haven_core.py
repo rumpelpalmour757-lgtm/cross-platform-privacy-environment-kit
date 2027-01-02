@@ -394,7 +394,7 @@ def check(online):
             if guard == "on":
                 shown["guard"]["state"] = "warn"  # In force, but it could not be renewed or checked.
         return {"at": int(time.time()), **picture(seen, port, result, client=client.result()), "tiles": shown,
-                "newer": newer is not None}
+                "newer": newer is not None, "recovery": newer and newer.get("recovery")}
 
 
 # --- Noticing a break while the window is open -----------------------------------------------------
@@ -612,9 +612,23 @@ def strong():
         now = network_recovery.status()
         hold = now.get("hold")
         return {"leak": now["leak"], "protect": now["protect"], "starting": hold == "stopped",
-                "why": network_recovery.HOLDS.get(hold, "没能确认它现在有没有在拦") if hold else ""}
+                "why": network_recovery.HOLDS.get(hold, "没能确认它现在有没有在拦") if hold else "",
+                "recovery": _recovery(network_recovery, now)}
     except Exception:  # Unread is an answer of its own. It is never shown as off.
-        return {"leak": None, "protect": None, "starting": False, "why": "没读到它现在的状态"}
+        return {"leak": None, "protect": None, "starting": False, "why": "没读到它现在的状态",
+                "recovery": {"state": "unknown", "value": UNSURE, "note": "没读到自动恢复现在的状态"}}
+
+
+def _recovery(module, now):
+    """The automatic recovery in the package's own words. What this window does not know is never called fine."""
+    state = now.get("state")
+    words = module.STATES.get(state)
+    level = {"off": "off", "ok": "ok"}.get(state, "warn") if words else "unknown"
+    cause = now.get("cause")
+    note = module.CAUSES.get(cause, "没能确认是什么原因") if cause else ""
+    if words and "，" in words:  # A whole sentence: what is wrong, and what to do.
+        words, note = "需要留意", "。".join(filter(None, (words, note)))
+    return {"state": level, "value": words or UNSURE, "note": note}
 
 
 CUTS = ("strict", "closed", "open")  # With these, a proxy that stops takes the whole computer offline.

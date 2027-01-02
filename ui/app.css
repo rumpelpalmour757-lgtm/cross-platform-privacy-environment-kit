@@ -73,6 +73,7 @@ pre { margin: 0; white-space: pre-wrap; font: 13px/1.6 inherit; font-family: inh
 
 .sws > div { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 11px 3px; border-top: 2px solid var(--rule); }
 .sws b { font-size: 17px; }
+.sws .now { display: flex; align-items: center; gap: 8px; text-align: right; }
 .effect { color: #a04218; font-size: 13px; }
 .sw { width: 54px; height: 31px; border-radius: 16px; border: 0; background: #cdb5a7; position: relative; flex: none; padding: 0; }
 .sw::after { content: ""; position: absolute; width: 23px; height: 23px; border-radius: 50%; background: #fff; left: 4px; top: 4px; transition: left .15s; }

@@ -138,6 +138,7 @@ const draw = {
       + `<div class="tri"><button data-act="leak"><p>浏览器</p><b><i class="dot"></i><span class="link">打开检查页</span></b><small>结果在浏览器里看</small></button>${tile('域名查询', t.names)}${tile('IPv6', t.six)}</div>`
       + `<h4>防护开关</h4><div class="sws">`
       + (me.system === 'windows' ? `<div><div><b>断线保护</b><p>代理一断，就不让电脑直接上网。</p><p class="effect">会影响整台电脑，国内网站的直连也会被拦。换节点前要先暂停。</p>${t.guard && ['warn', 'unknown'].includes(t.guard.state) ? `<p class="effect">${esc(t.guard.value)}${t.guard.note ? '：' + esc(t.guard.note) : ''}</p>` : ''}</div>${flip('killswitch', g, '断线保护')}</div>` : '')
+      + (seen && seen.recovery ? `<div><div><b>自动恢复</b><p>后台一直看着有没有断线，记下来，或者帮你恢复。</p>${seen.recovery.note ? `<p class="effect">${esc(seen.recovery.note)}</p>` : ''}</div><b class="now"><i class="dot ${seen.recovery.state}"></i>${esc(seen.recovery.value)}</b></div>` : '')
       + `<div><div><b>掉线提醒</b><p>代理没有回应时，弹一条通知。这个窗口开着时才有用。</p><p class="sm">${me.online ? '不改任何设置。' : '联网检查关着时，只能发现虚拟网卡掉了或系统代理关了，发现不了代理没有回应。'}</p></div>${flip('remind', me.remind, '掉线提醒')}</div>`
       + `<div><div><b>开机自动检查</b><p>开机联网后查一遍，正常就不打扰。</p><p class="sm">只加一个你自己的开机启动项，随时能关。</p></div>${flip('startup', me.startup, '开机自动检查')}</div></div>`
       + (me.system === 'windows' ? `<div class="note">被断线保护拦住上不了网？<button class="link" data-act="release">点这里立即解除</button></div>` : '');
@@ -291,7 +292,7 @@ const acts = {
   async killswitch() {
     const state = seen?.tiles.guard;
     if (!state || checking) return toast('先等检查完成。');
-    if (state.state === 'unknown') return toast('断线保护现在开没开，没读出来。上不了网时，点下面的「立即解除」。');
+    if (state.state === 'unknown') return toast('断线保护现在开没开，没读出来。先点下面的「立即解除」，再重新打开。');
     if (state.value === '没开' && !seen.newer) {
       if (await ask('第一次开要先填线路', '断线保护只放行你自己的节点，所以要先填节点的地址和端口。开了以后，代理一断整台电脑都上不了网，国内网站的直连也会被拦。\n\n现在打开设置说明吗？', '打开说明')) call('open', 'killswitch');
       return;
