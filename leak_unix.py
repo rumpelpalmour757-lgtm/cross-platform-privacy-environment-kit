@@ -56,7 +56,8 @@ else
     TABLE='inet claude_haven_protection'
 fi
 
-programs() { ps -axo uid=,comm= | awk '{ uid = $1; $1 = ""; sub(/^ +/, ""); sub(/.*\//, ""); print uid, $0 }'; }
+# Account and name of everything that really runs. One that has ended can stay listed for a while (Z).
+programs() { ps -axo stat=,uid=,comm= | awk '$1 !~ /^Z/ { uid = $2; $1 = $2 = ""; sub(/^ +/, ""); sub(/.*\//, ""); print uid, $0 }'; }
 
 # The accounts the proxy cores run under, leaving out accounts of people.
 core_accounts() {

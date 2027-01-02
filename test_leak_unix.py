@@ -103,6 +103,13 @@ class ShellTests(unittest.TestCase):
             self.assertEqual((self.folder / 'accounts').read_text().split(), ['0', '977'])
             self.assertEqual(self.turn(level, CORE='977', TUNNEL='1')[2], [])
 
+    def test_programs_are_read_by_name_and_ended_ones_do_not_count(self):
+        ps = '''ps() { printf '%s\n' "Ss 0 /opt/a b/sing-box" "Z 0 claude-cage <defunct>" "R+ 501 /Applications/Claude Cage" "S 0 kthreadd"; }; '''
+        real = unix.SCRIPT[unix.SCRIPT.index('cage_running() {'):unix.SCRIPT.index('# The adapter an')]
+        self.assertEqual(self.shell(ps + 'programs'), '0 sing-box\n501 Claude Cage\n0 kthreadd\n')
+        self.assertEqual(self.shell(ps + real + 'cage_running && echo yes'), 'yes\n')
+        self.assertEqual(self.shell(ps.replace('501 /App', '501 x/App').replace('Claude Cage', 'cagey') + real + 'cage_running || echo no'), 'no\n')
+
     def test_people_are_never_let_out_as_a_core(self):
         text = '''programs() { printf '%s\\n' "0 sing-box" "501 xray" "1000 mihomo" "977 mihomo" "0 bash" "0 sing-box helper" "4294967294 xray"; }
         PEOPLE=$2; '''
