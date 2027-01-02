@@ -1,4 +1,5 @@
 """Recovery policy regression tests. No changes to user processes or networking."""
+import itertools
 from contextlib import redirect_stdout, nullcontext
 import io
 from pathlib import Path
@@ -54,6 +55,38 @@ class RecoveryTests(TestCase):
         x = sample()
         x['cards'][1]['target']=False
         self.assertEqual(rec.classify(x),'multiple')
+
+    def test_two_unrelated_adapters_under_one_index_do_not_hide_the_tunnel(self):
+        # Recorded on a cloud machine: index 10 twice, no route on it, the tunnel is 7 here.
+        pair = [dict(id=10,kind='other',state='Up',target=False,virtualUplink=v) for v in (True,False)]
+        for order in itertools.permutations(sample()['cards']+pair):
+            self.assertEqual(rec.classify(sample(cards=list(order))),'ready')
+        for state in ('Disconnected','Up'):
+            self.assertEqual(rec.classify(sample(cards=sample()['cards']+[pair[0],dict(pair[1],kind='physical',state=state)])),'ready')
+
+    def test_a_shared_index_that_matters_is_called_unclear_and_two_tunnels_several(self):
+        cards, other = sample()['cards'], dict(id=10,kind='other',state='Up',target=False)
+        foreign = dict(id=9,kind='tun',state='Up',target=False)
+        routed = sample()['routes']+[dict(id=10,route='v4')]
+        for rows,routes,want in (
+                (cards+[dict(cards[1],target=False)],None,'cards'),  # Is 7 the tunnel or not?
+                (cards+[dict(other,id=7)],None,'cards'),
+                (cards+[dict(cards[1],state='Disconnected')],None,'cards'),
+                (cards+[dict(other,id=1)],None,'cards'),             # The way out of this computer.
+                (cards+[other,other],routed,'cards'),
+                (cards+[dict(other,id=2**32)],None,'cards'),
+                (cards+[foreign],None,'multiple'),
+                (cards+[dict(foreign,target=True)],None,'multiple'),
+                (cards+[dict(other,id=1),foreign],None,'multiple'),  # Unclear elsewhere, still a rival.
+                (cards+[other],routed,'multiple')):
+            with self.subTest(rows=rows,want=want):
+                data = sample(cards=rows,**({'routes':routes} if routes else {}))
+                self.assertEqual(rec.classify(data),want)
+                policy = rec.RecoveryPolicy(1)
+                policy.armed = True
+                policy._transition(0,want,None,False)
+                self.assertFalse(policy.armed)
+        self.assertNotEqual(rec.STATUS['cards'],rec.STATUS['multiple'])
 
     def test_two_route_halves_must_match_one_card(self):
         x = sample()

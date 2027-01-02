@@ -426,6 +426,8 @@ def old_rules_notice(stop):
         _box('没能读到旧规则现在的状态，所以没有做任何改动。\n\n'
              '请重启电脑再试一次。还是不行的话，可以用旧版断网开关自己关掉它。', 0x30)
         return
+    if stop.exists():  # Asked again here: reading and testing took a while. Nothing may follow a stop.
+        return
     try:
         ps(v2rayn_recovery.UNLOCK)
     except (OSError, subprocess.SubprocessError):

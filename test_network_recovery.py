@@ -511,6 +511,15 @@ class FilesTests(unittest.TestCase):
         with patch.object(Path, 'read_bytes', side_effect=PermissionError):
             self.assertEqual(nr.status(self.files)['state'], 'settings')
 
+    def test_a_start_waits_for_settings_that_are_only_busy(self):
+        told = []
+        with (patch.object(nr.time, 'sleep'), patch('machine_runtime._box', lambda *_: told.append(1)),
+              patch.object(nr, 'Inbox', side_effect=AssertionError('started'))):
+            self.assertEqual(nr.run(self.files, Event()), 1)  # Never chosen: off, and nothing to say.
+            read = Mock(side_effect=[None, None, dict(mode='watch', protect='strict')])
+            self.assertEqual(nr._readable(self.files, lambda: False, read), dict(mode='watch', protect='strict'))
+        self.assertEqual(told, [])
+
     def replay(self, samples, stop_at=None, mode='recover'):
         """The real loop on a fake clock. samples: (time, reason). Nothing arrives in between."""
         clock, stop, restarts, left = Mock(t=0.0), Event(), [], list(samples)

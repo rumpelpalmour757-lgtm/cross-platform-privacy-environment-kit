@@ -49,6 +49,8 @@ machine_network.launch('--protect-gate')    # 检查通过才联网
 machine_network.launch('--protect-off')     # 恢复上网，不再确认，只需要点一次管理员授权
 ```
 
+设置文件损坏或读不出来时，`mode` 和 `protect` 是 `None`，`hold` 是 `settings`。这不是关闭：真正生效的是 `leak`。程序不会因此放开保护，也不会改回关闭。用户重新选一次后，没选的那一项以真正生效的为准。读不到真正生效的状态时，只有「恢复上网」和「防泄漏」会执行，其他选择不做改动。
+
 解除保护只有一种算数：`--protect-off` 返回 0，并且再读一次 `leak` 是 `off`。关掉旧版断网规则不会解除这里的保护，反过来也一样。
 
 开启的三个命令会各自弹窗说明并再问一次。`protect` 和 `leak` 不一致时，以 `leak` 为准。

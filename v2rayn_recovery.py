@@ -263,23 +263,31 @@ def _owner_error(data):
     return None
 
 
-def _cards(cards):
+def _cards(cards, routed=()):
+    """Adapters by index. Windows sometimes lists two unrelated adapters under one index. That says
+    nothing about the tunnel, unless one of the two is a tunnel or a route uses this index."""
     if not isinstance(cards, list):
         return 'unknown', None
-    by_id = {}
+    by_id, shared = {}, set()
     for card in cards:
         if (not isinstance(card, dict) or not _valid_id(card.get('id'))
                 or not isinstance(card.get('kind'), str) or not isinstance(card.get('state'), str)):
             return 'unknown', None
-        if card['id'] > 0xffffffff or card['id'] in by_id:
-            return 'multiple', None
-        by_id[card['id']] = card
+        if card['id'] in by_id:
+            shared.add(card['id'])
+        by_id.setdefault(card['id'], card)
+    if max(by_id, default=0) > 0xffffffff or any(
+            c['id'] in shared and (c['kind'] == 'tun' or c['id'] in routed) for c in cards):
+        # Which adapter is the tunnel cannot be told. Two of them, or a foreign one, still can.
+        tunnels = {i: c for i, c in by_id.items() if c['kind'] == 'tun' and c['state'] == 'Up' and i not in shared}
+        rivals = len(tunnels) > 1 or any(c.get('target') is not True for c in tunnels.values())
+        return ('multiple' if rivals else 'cards'), None
     return None, by_id
 
 
 def _link(cards, paths, last_tun_id):
     """Identify a unique active tunnel without learning from a skewed adapter table."""
-    error, by_id = _cards(cards)
+    error, by_id = _cards(cards, paths or ())
     if error:
         return error, None
     active = {i: n for i, n in by_id.items() if n['state'] == 'Up'}
@@ -362,6 +370,7 @@ STATUS = {
     'ownerUnknown':'暂时无法核实代理进程是否属于当前客户端，本次不重启。',
     'routeOwner':'有路由指向未列出或未连接的网卡，等待 Windows 更新状态，暂不重启。',
     'multiple':'有其他代理或未能确认归属的隧道，自动恢复暂停。',
+    'cards':'Windows 的网卡列表有编号重复，分不清哪张是虚拟网卡，重新读取后再判断，本次不重启。',
     'uplink':'未看到物理网卡或可识别的 Hyper-V 主机网卡的默认路由。请检查 Wi-Fi 或网线。',
     'core':'没看到常见的代理内核进程。',
     'corePartial':'原先的代理进程有一部分消失。请查看 v2rayN 日志，暂不自动重启。',
@@ -444,7 +453,7 @@ class RecoveryPolicy:
         self.good = 0
         # A gap interrupts the fault timer but does not erase a previously
         # healthy baseline. The same client must pass a fresh 20 s check.
-        if state == 'multiple':
+        if state in ('multiple', 'cards'):
             self.armed = False
         if state not in RECOVERABLE or not self.armed:
             self.bad_since = None
@@ -581,7 +590,7 @@ def _show_status(policy, data, previous, *, reading=None):
     if missing:
         family = 'IPv4' if 'ipv4' in missing else 'IPv6'
         print(f'原先可用的 {family} 隧道路由消失，暂不自动重启。请检查 v2rayN 的日志。')
-    elif state in ('unknown','ownerUnknown','routeOwner','corePartial','multiple','uplink','proxy'):
+    elif state in ('unknown','ownerUnknown','routeOwner','corePartial','multiple','cards','uplink','proxy'):
         print(STATUS[state],'继续观察。')
     else:
         print(STATUS[state],'自动恢复已就绪。' if policy.armed else '等待稳定状态。')

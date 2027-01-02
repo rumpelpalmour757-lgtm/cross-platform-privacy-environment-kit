@@ -325,6 +325,32 @@ Emit @{results=$results;other=$other;rejected=$rejected}
             self.assertEqual(self.read(STUBS + watch.SLOW, "slow", timeout=37)[0],
                              {"dns": 1, "kill": 0, "events": 2})
 
+            self.assertNotIn("twins", fast)
+            # Two unrelated adapters under one index, as a cloud machine really listed them.
+            again = STUBS + r"""
+$global:reads = 0
+function Get-NetAdapter {
+    $global:reads++
+    [pscustomobject]@{Name='singbox_tun';HardwareInterface=$false;ifIndex=18;Status='Up';InterfaceGuid='{private-1}'}
+    [pscustomobject]@{Name='vEthernet (Lab)';InterfaceDescription='Hyper-V Virtual Ethernet Adapter';HardwareInterface=$false;ifIndex=10;Status='Up';InterfaceGuid='{private-2}';Hidden=$false}
+    if ($global:reads -in TWICE) {
+        [pscustomobject]@{Name='private';HardwareInterface=$false;ifIndex=10;Status='Up';InterfaceGuid='{private-3}';Hidden=$true}
+    }
+    if ($global:reads -gt 6) { throw 'asked too often' }
+}
+"""
+            first, second = self.read(again.replace("TWICE", "1") + watch.FAST, "fast", timeout=22, count=2)
+            self.assertEqual([len(first["cards"]), len(second["cards"])], [2, 2])  # Gone at the second look.
+            self.assertNotIn("twins", first)
+            first, second = self.read(again.replace("TWICE", "1..9") + watch.FAST, "fast", timeout=22, count=2)
+            self.assertEqual([card["id"] for card in first["cards"]], [18, 10, 10])
+            self.assertEqual(first["twins"], second["twins"])
+            self.assertEqual([(t["id"], t["kind"], t["state"], t["hidden"]) for t in first["twins"]],
+                             [(10, "other", "Up", False), (10, "other", "Up", True)])
+            self.assertEqual(len({t["ref"] for t in first["twins"]}), 2)
+            self.assertTrue(all(len(t["ref"]) == 8 for t in first["twins"]))
+            self.assertNotIn("private", repr(first))
+
             empty_routes = STUBS + "\nfunction Get-NetRoute { Write-Error -Category ObjectNotFound -Message 'empty' -ErrorAction Stop }\n"
             fast_empty = self.read(empty_routes + watch.FAST, "fast", timeout=22)[0]
             self.assertEqual(fast_empty["routes"], [])

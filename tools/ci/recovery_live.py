@@ -147,7 +147,7 @@ def start(node_rules=()):
             break
         time.sleep(5)
     else:
-        print('reading', {k: reading.get(k) for k in ('apps', 'ownedCores', 'sessionCores', 'proxy', 'cards', 'routes')})
+        print('reading', {k: reading.get(k) for k in ('apps', 'ownedCores', 'sessionCores', 'proxy', 'cards', 'twins', 'routes')})
         print('cores', cores(folder))
         raise AssertionError(('v2rayN TUN did not come up', state))
     print('cores', sorted(cores(folder)), 'families', sorted(v2rayn.routed_families(reading)), flush=True)

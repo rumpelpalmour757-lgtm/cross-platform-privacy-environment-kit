@@ -257,6 +257,34 @@ class OldRulesNoticeTests(unittest.TestCase):
         # One failed reading is asked again before the answer is thrown away.
         self.assertEqual(self.notice(['dns'] * 4 + ['ok'], 6, blocks=[None, 3])[1], [runtime.v2rayn_recovery.UNLOCK])
 
+    def test_a_stop_at_any_moment_keeps_the_old_rules(self):
+        # Between the yes and the command the rules are read up to three times and the line is tested.
+        for moment in ('box', 'read', 'pause', 'probe'):
+            for reads in ([3], [None, 3], [None, None, 3]):
+                if moment == 'pause' and len(reads) == 1:
+                    continue
+                with self.subTest(moment=moment, reads=reads), tempfile.TemporaryDirectory() as folder:
+                    stop, left, probes = Path(folder) / 'stop', list(reads), []
+
+                    def at(now, value=None):
+                        if now == moment and (now != 'probe' or len(probes) == 4):
+                            stop.touch()
+                        return value
+
+                    def read(**_):
+                        return at('read', dict(legacy_blocks=left.pop(0)))
+
+                    def probe():
+                        probes.append(1)
+                        return at('probe', 'dns')
+                    with (patch.object(runtime, '_box', lambda *_: at('box', 6)), patch.object(runtime, 'ps') as command,
+                          patch.object(runtime, '_pause', lambda _, seconds: at('pause') if seconds == 5 else None),
+                          patch.object(runtime.machine_inventory, 'inspect_machine', read),
+                          patch.object(runtime.net_probe, 'probe', probe)):
+                        runtime.old_rules_notice(stop)
+                    self.assertTrue(stop.exists())
+                    command.assert_not_called()
+
     def test_old_rules_are_named_as_a_possible_cause_only(self):
         question = self.notice(['dns'] * 3, 7)[0][0]
         self.assertIn('可能是它拦住的', question)
