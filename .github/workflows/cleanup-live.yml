@@ -1,0 +1,38 @@
+# 在 GitHub 的一次性云主机上装真实的 Claude 桌面版，实跑「清理」：清空数据、撤回、再打开、移除应用，并核对设备标识没有变。
+# 没有登录任何账号，聊天记录和会话是编的。这个工作流不在 release.yml 的发布门槛里。
+name: 清理桌面版实跑
+on:
+  pull_request:
+    paths:
+      - 'haven_cleanup.py'
+      - 'tools/ci/cleanup_live.py'
+      - '.github/workflows/cleanup-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    # 别人的 fork 里不跑。
+    if: github.repository == 'rumpelpalmour757-lgtm/claude-haven'
+    name: 清理实跑，${{ matrix.kind }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            kind: msix
+          - os: windows-latest
+            kind: exe
+          - os: macos-15
+            kind: mac
+          - os: ubuntu-latest
+            kind: deb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 用真实的桌面版实跑
+        shell: bash
+        run: python3 -B -X utf8 -u tools/ci/cleanup_live.py ${{ matrix.kind }}

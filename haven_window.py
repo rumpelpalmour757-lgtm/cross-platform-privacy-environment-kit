@@ -10,6 +10,7 @@ import sys
 from threading import Event, Lock, Thread
 import time
 
+import haven_cleanup
 import haven_core as core
 
 TITLE = "Claude Haven"
@@ -30,6 +31,7 @@ class Api:
         self._state = state or core.State()
         self._watch = core.Watch(self._state, self._tell)
         self._stop, self._busy, self._result, self._window = Event(), Lock(), None, None
+        self._cleanup = haven_cleanup.Cleanup()
 
     def _tell(self, title, text):
         Thread(target=core.notify, args=(title, text), daemon=True).start()
@@ -100,7 +102,25 @@ class Api:
         return core.startup() if on is None else core.set_startup(bool(on))
 
     def backups(self):
-        return core.backups()
+        return sorted([*core.backups(), *haven_cleanup.copies()], key=lambda r: -r["at"])
+
+    def clean_look(self):
+        return self._alone(self._cleanup.look)
+
+    def clean_prepare(self, choice):
+        return self._alone(self._cleanup.prepare, choice)
+
+    def clean_progress(self):
+        return self._cleanup.progress()
+
+    def clean_cancel(self):
+        self._cleanup.cancel()
+
+    def clean_apply(self):
+        return self._alone(self._cleanup.apply)
+
+    def clean_undo(self, identity):
+        return self._alone(self._cleanup.undo, identity)
 
     def verified(self, identity):
         return core.verified(identity)

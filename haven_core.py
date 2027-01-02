@@ -876,12 +876,12 @@ def boot_check(state=None):
 
 # --- What a new computer still lacks -----------------------------------------------------------------
 
-def processes():
-    """{lower-case name without .exe: process id}"""
+def process_rows():
+    """[(lower-case name without .exe, process id)]"""
     if not WINDOWS:
         rows = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, timeout=5).stdout
         found = (line.split(None, 1) for line in rows.decode("utf-8", "replace").splitlines())
-        return {row[1].rsplit("/", 1)[-1].strip().lower(): int(row[0]) for row in found if len(row) == 2}
+        return [(row[1].rsplit("/", 1)[-1].strip().lower(), int(row[0])) for row in found if len(row) == 2]
 
     class Entry(ctypes.Structure):
         _fields_ = [("size", ctypes.c_uint32), ("usage", ctypes.c_uint32), ("pid", ctypes.c_uint32),
@@ -891,15 +891,20 @@ def processes():
     kernel = ctypes.WinDLL("kernel32.dll")
     kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
     handle = ctypes.c_void_p(kernel.CreateToolhelp32Snapshot(2, 0))
-    entry, found = Entry(size=ctypes.sizeof(Entry)), {}
+    entry, found = Entry(size=ctypes.sizeof(Entry)), []
     try:
         more = kernel.Process32FirstW(handle, ctypes.byref(entry))
         while more:
-            found[entry.name.lower().removesuffix(".exe")] = entry.pid
+            found.append((entry.name.lower().removesuffix(".exe"), entry.pid))
             more = kernel.Process32NextW(handle, ctypes.byref(entry))
     finally:
         kernel.CloseHandle(handle)
     return found
+
+
+def processes():
+    """{lower-case name without .exe: process id}"""
+    return dict(process_rows())
 
 
 def running_client():
