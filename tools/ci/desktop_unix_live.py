@@ -14,8 +14,8 @@ OUTPUT = Path(os.environ['RUNNER_TEMP']) / 'haven-desktop'
 SCREENS = OUTPUT / 'screens'
 
 
-def run(*command, **options):
-    return subprocess.run(command, check=True, timeout=240, **options)
+def run(*command, timeout=240, **options):
+    return subprocess.run(command, check=True, timeout=timeout, **options)
 
 
 def screen(name, command):
@@ -127,7 +127,8 @@ def linux():
     (OUTPUT / 'older/opt/claude-haven/only-in-the-old-version').touch()
     older = OUTPUT / 'older.deb'
     run('dpkg-deb', '--root-owner-group', '--build', OUTPUT / 'older', older, stdout=subprocess.DEVNULL)
-    run('sudo', 'apt-get', 'install', '-qy', older, stdout=subprocess.DEVNULL)
+    # This one also fetches the packages it depends on, which took a slow mirror more than four minutes.
+    run('sudo', 'apt-get', 'install', '-qy', older, stdout=subprocess.DEVNULL, timeout=900)
     choices = remember(Path.home() / '.config/claude-haven')
     run('sudo', 'apt-get', 'install', '-qy', package, stdout=subprocess.DEVNULL)
     assert not (folder / 'only-in-the-old-version').exists() and choices.read_text() == READY

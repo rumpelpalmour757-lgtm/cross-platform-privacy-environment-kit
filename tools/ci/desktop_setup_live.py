@@ -19,6 +19,7 @@ import zipfile
 import zlib
 
 HERE = Path(__file__).resolve().parent
+PYTHON = sys.executable  # Parts of this test put the packaged program in its place.
 OUTPUT = Path(os.environ['RUNNER_TEMP']) / 'haven-desktop'
 SETUP = OUTPUT / 'Claude-Haven-Setup-windows-x64.exe'
 HALF = OUTPUT / 'half.exe'
@@ -444,13 +445,15 @@ open({str(done)!r}, 'w').write(answer)
     try:
         subprocess.run(['net', 'localgroup', 'Administrators', name, '/add'], check=True, stdout=subprocess.DEVNULL)
         powershell(f"Register-ScheduledTask -TaskName HavenTestRegister -User {name} -Password '{word}' -RunLevel Highest "
-                   f"-Action (New-ScheduledTaskAction -Execute '{sys.executable}' -Argument '-I -B \"{script}\"') | Out-Null; "
+                   f"-Action (New-ScheduledTaskAction -Execute '{PYTHON}' -Argument '-I -B \"{script}\"') | Out-Null; "
                    "Start-ScheduledTask -TaskName HavenTestRegister")
-        for _ in range(60):
-            if done.exists() and done.read_text():
+        for _ in range(90):
+            answer = done.read_text() if done.exists() else ''
+            if answer:
                 break
             time.sleep(1)
-        assert done.read_text() == 'ok', done.read_text()
+        assert answer == 'ok', (answer, powershell('Get-ScheduledTask HavenTestRegister | Get-ScheduledTaskInfo | Format-List | Out-String; '
+                                                   '(Get-ScheduledTask HavenTestRegister).State'))
         began = time.time()
         powershell("Set-ItemProperty 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' fDenyTSConnections 0; "
                    "Start-Service TermService; $k = 'HKCU:\\Software\\Microsoft\\Terminal Server Client'; "
