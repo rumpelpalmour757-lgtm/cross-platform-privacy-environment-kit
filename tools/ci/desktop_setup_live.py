@@ -473,6 +473,18 @@ def recovery():
             assert command('--recovery-resume') == 0
             runs()
             before = found()
+            # Both login tasks side by side: each starts this program at sign-in, with its own single argument.
+            record = dict(owner=runtime.windows_haven.current_sid(), nonce=runtime.identity(EXE))
+            runtime.task(EXE, record, 'register')
+            try:
+                for login, argument in ((name, start), ('ClaudeHavenNetwork', '--network-start')):
+                    xml = powershell(f'Export-ScheduledTask -TaskName {login}')
+                    assert '<LogonTrigger>' in xml and f'<Arguments>{argument}</Arguments>' in xml and str(EXE) in xml, xml
+                assert tasks() == ['ClaudeHavenMachineWatch', 'ClaudeHavenNetwork', name]
+            finally:
+                runtime.task(EXE, record, 'remove')
+            runs()
+            print('PASS both login tasks start the installed program with their own argument, and do not touch each other', flush=True)
             # The tunnel's own task is another one, and is not there.
             assert before[0] == ['ClaudeHavenMachineWatch', name] and before[2:] == (settings, past), before
             for setup, code in ((HALF, 22), (SETUP, 0), (SETUP, 0)):
@@ -496,6 +508,7 @@ def recovery():
                 assert command('--recovery-resume') == 0
                 runs()
                 assert leak_guard.state() == 'strict' and not online()
+            untouched = powershell(Steady.SETTINGS)
             try:
                 arm()
                 before = found()
@@ -522,6 +535,8 @@ def recovery():
                 arm()
                 run(FOLDER / '卸载.exe', 0)
                 assert leak_guard.state() == 'off' and online()
+                left = powershell(Steady.SETTINGS)
+                assert left == untouched, (untouched, left)  # Routes, DNS servers, blocking rules, system proxy, time zone.
             finally:
                 leak_guard.release()
             assert not folder.exists()
