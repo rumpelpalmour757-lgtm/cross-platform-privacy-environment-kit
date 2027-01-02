@@ -1,17 +1,22 @@
 """Recovery decisions on a fake clock. Everything here is simulated, no Windows and no network."""
 import ast
 from contextlib import nullcontext
+import ctypes as C
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
+import sys
 import tempfile
 from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
 import config_snapshot
+import leak_guard
 import network_recovery as nr
+import windows_haven as wfp
 from tun_diagnostics import Reading
 
 BOTH = frozenset({'ipv4', 'ipv6'})
@@ -381,12 +386,14 @@ class FilesTests(unittest.TestCase):
         self.files = nr.Files(Path(folder.name))
 
     def test_status_says_off_stopped_or_the_current_state(self):
-        self.assertEqual(nr.status(self.files), dict(mode='off', state='off', cause=None, seen=None))
+        off = dict(mode='off', protect='off', state='off', cause=None, seen=None, leak='off', checks={}, hold=None)
+        self.assertEqual(nr.status(self.files), off)
         self.files.write('settings.json', {'mode': 'recover'})
         self.assertEqual(nr.status(self.files)['state'], 'stopped')
         with patch.object(nr.time, 'time', lambda: 1000):
-            self.files.write('state.json', dict(state='down', cause='dns', time=990))
-            self.assertEqual(nr.status(self.files), dict(mode='recover', state='down', cause='dns', seen=None))
+            self.files.write('state.json', dict(state='down', cause='dns', time=990, checks={'ipv6': True, 'x': 1}))
+            self.assertEqual(nr.status(self.files),
+                             {**off, 'mode': 'recover', 'state': 'down', 'cause': 'dns', 'checks': {'ipv6': True}})
         with patch.object(nr.time, 'time', lambda: 2000):
             self.assertEqual(nr.status(self.files)['state'], 'stopped')
 
@@ -484,7 +491,8 @@ class FilesTests(unittest.TestCase):
               patch.object(nr.net_probe, 'probe', lambda: 'ok')):
             nr.run(self.files, stop)
             self.assertEqual(seen[0]['state'], 'ok')
-            self.assertEqual(nr.status(self.files), dict(mode='watch', state='unknown', cause=None, seen=1005))
+            self.assertEqual(nr.status(self.files), dict(mode='watch', protect='off', state='unknown', cause=None,
+                                                         seen=1005, leak='off', checks={}, hold=None))
 
     def test_damaged_files_read_as_empty(self):
         for name in ('history.json', 'state.json', 'adapters.json'):
@@ -492,7 +500,8 @@ class FilesTests(unittest.TestCase):
         self.assertEqual((nr.history(self.files), nr.status(self.files)['mode']), ([], 'off'))
 
     def test_damaged_settings_are_never_shown_as_switched_off(self):
-        for text in ('{', '', '[]', '3', '{"mode":"broken"}', '{"mode":["watch"]}', '{"mode":null}'):
+        for text in ('{', '', '[]', '3', '{"mode":"broken"}', '{"mode":["watch"]}', '{"mode":null}',
+                     '{"mode":"watch","protect":"broken"}', '{"protect":{}}'):
             with self.subTest(text=text):
                 (self.files.folder / 'settings.json').write_text(text)
                 now = nr.status(self.files)
@@ -502,21 +511,14 @@ class FilesTests(unittest.TestCase):
         with patch.object(Path, 'read_bytes', side_effect=PermissionError):
             self.assertEqual(nr.status(self.files)['state'], 'settings')
 
-    def test_a_start_with_damaged_settings_says_so_and_changes_nothing(self):
-        mark, told = self.files.folder / 'settings.json', []
-        mark.write_text('{')
-        with (patch.object(nr.time, 'sleep'), patch('machine_runtime._box', lambda text, _: told.append(text)),
+    def test_a_start_waits_for_settings_that_are_only_busy(self):
+        told = []
+        with (patch.object(nr.time, 'sleep'), patch('machine_runtime._box', lambda *_: told.append(1)),
               patch.object(nr, 'Inbox', side_effect=AssertionError('started'))):
-            self.assertEqual(nr.run(self.files, Event()), 1)
-            self.assertEqual((len(told), mark.read_text()), (1, '{'))
-            self.assertIn('读不出来', told[0])
-            mark.unlink()  # Never chosen: off, and nothing to say.
-            self.assertEqual((nr.run(self.files, Event()), len(told)), (1, 1))
-        # Busy for a moment is not damaged.
-        mark.write_text('{"mode":"watch"}')
-        read = Mock(side_effect=[None, None, 'watch'])
-        with patch.object(nr.time, 'sleep'), patch('machine_runtime._box', side_effect=AssertionError):
-            self.assertEqual(nr._readable(self.files, lambda: False, read), 'watch')
+            self.assertEqual(nr.run(self.files, Event()), 1)  # Never chosen: off, and nothing to say.
+            read = Mock(side_effect=[None, None, dict(mode='watch', protect='strict')])
+            self.assertEqual(nr._readable(self.files, lambda: False, read), dict(mode='watch', protect='strict'))
+        self.assertEqual(told, [])
 
     def replay(self, samples, stop_at=None, mode='recover', probe=lambda: 'ok', rules=lambda: False):
         """The real loop on a fake clock. samples: (time, reason). Nothing arrives in between."""
@@ -534,7 +536,7 @@ class FilesTests(unittest.TestCase):
             clock.t = at
             if at == stop_at:
                 stop.set()
-            return (at, Reading(why) if why != 'ready' else Reading('ready', 1, int(at) * 200, 0, 0), BOTH, 42, False)
+            return (at, Reading(why) if why != 'ready' else Reading('ready', 1, int(at) * 200, 0, 0), BOTH, 42, False, (), False)
         self.files.write('settings.json', {'mode': mode})
         with (patch.object(nr, 'Thread'), patch.object(nr, 'time', clock), patch.object(nr.Inbox, 'get', get),
               patch.object(nr, '_rules_on', rules), patch.object(nr.net_probe, 'probe', probe),
@@ -595,7 +597,7 @@ class FilesTests(unittest.TestCase):
 
         def produce(inbox, stop):
             for _ in range(3):
-                super(nr.Inbox, inbox).put((nr.time.monotonic(), Reading('ready'), BOTH, 1, False))
+                super(nr.Inbox, inbox).put((nr.time.monotonic(), Reading('ready'), BOTH, 1, False, (), False))
                 stop.wait(.05)
             (self.files.folder / 'stop').write_bytes(b'stop')
 
@@ -610,6 +612,301 @@ class FilesTests(unittest.TestCase):
         self.assertEqual(nr.history(self.files)[0]['result'], 'unknown')
 
 
+class FakeGuard:
+    def __init__(self):
+        self.log, self.now, self.answers = [], 'off', {}
+
+    def normal(self, cores):
+        self.log.append(('normal', cores))
+        held = Mock()
+        held.close = lambda: self.log.append('released')
+        return held
+
+    def strict(self, cores, gate):
+        self.log.append(('strict', cores, gate))
+        self.now = 'closed' if gate else 'strict'
+
+    def state(self):
+        return self.now
+
+    def checks(self):
+        return self.answers
+
+    def open_gate(self):
+        self.now = 'open'
+
+    def covers(self, cores):
+        return ('strict', cores) in [row[:2] for row in self.log[-1:]]
+
+    def release(self):
+        self.log.append('released')
+        self.now = 'off'
+
+
+class ProtectionTests(unittest.TestCase):
+    def setUp(self):
+        self.guard, self.told, self.now = FakeGuard(), [], 0
+
+    def level(self, name, **more):
+        more = {'probe': lambda: 'ok', 'cage': lambda: False, 'warn': self.told.append, 'clock': lambda: self.now, **more}
+        return nr.Protection(name, self.guard, **more)
+
+    def test_normal_lives_exactly_as_long_as_the_tunnel(self):
+        shield = self.level('normal')
+        for reason in ('tunnel', 'ready', 'ready', 'gap', 'unknown', 'counters', 'proxy'):
+            shield.step(reason, ('core',) if reason == 'ready' else (), False)
+        self.assertEqual(self.guard.log, [('normal', ('core',))])
+        for reason in ('client', 'core', 'tunnel', 'route', 'multiple', 'uplink'):
+            with self.subTest(reason=reason):
+                shield.step('ready', ('core',), False)
+                shield.step(reason, (), False)
+                self.assertEqual(self.guard.log[-1], 'released')
+
+    def test_cage_is_never_cut_by_normal_protection(self):
+        shield = self.level('normal')
+        shield.step('ready', ('core',), False)
+        shield.step('ready', ('core',), True)
+        shield.step('ready', ('core',), True)
+        self.assertEqual(self.guard.log, [('normal', ('core',)), 'released'])
+
+    def test_strict_waits_for_a_working_tunnel_and_follows_a_new_core(self):
+        shield = self.level('strict')
+        for reason in ('client', 'core', 'tunnel'):
+            shield.step(reason, (), False)
+        self.assertEqual(self.guard.log, [])  # Switching it on must not cut a computer without a tunnel.
+        for cores in (('a',), ('a',), ('b',)):
+            shield.step('ready', cores, False)
+        shield.step('tunnel', (), False)
+        self.assertEqual(self.guard.log, [('strict', ('a',), False), ('strict', ('b',), False)])
+
+    def test_gate_opens_after_all_checks_and_a_later_failed_check_does_not_close_it(self):
+        shield = self.level('gate')
+        self.guard.answers = {'traffic': True, 'lookups': False}
+        shield.step('ready', ('a',), False)
+        self.assertEqual((self.guard.now, shield.checks['lookups']), ('closed', False))
+        self.guard.answers = {'traffic': True, 'lookups': True}
+        shield.step('ready', ('a',), False)
+        self.assertEqual(self.guard.now, 'open')
+        self.guard.answers = {'traffic': False, 'lookups': False}
+        for _ in range(20):
+            shield.step('ready', ('a',), False)
+        self.assertEqual(self.guard.now, 'open')
+
+    def test_cage_or_a_proxy_that_does_not_work_holds_back_the_first_cut(self):
+        # Cage in the reading, unknown, started while the test ran, and a tunnel without a line.
+        for level in ('strict', 'gate'):
+            for seen, fresh, line, why in ((True, True, 'ok', 'cage'), (None, False, 'ok', 'unknown'),
+                                           (False, True, 'ok', 'cage'), (False, None, 'ok', 'unknown'),
+                                           (False, False, 'connect', 'proxy')):
+                with self.subTest(level=level, why=why):
+                    self.setUp()
+                    shield = self.level(level, cage=lambda: fresh, probe=lambda: line)
+                    for self.now in range(0, 600, 10):
+                        shield.step('ready', ('a',), seen)
+                    self.assertEqual((self.guard.log, self.guard.now, shield.hold), ([], 'off', why))
+                    fresh, line = False, 'ok'
+                    self.now += 60
+                    shield.step('ready', ('a',), False)
+                    self.assertEqual((self.guard.log, shield.hold), ([('strict', ('a',), level == 'gate')], None))
+        self.setUp()
+        shield = self.level('strict')
+        for _ in range(5):
+            shield.step('ready', ('a',), True)
+        self.assertEqual(self.told, ['hold'])
+
+    def test_line_is_asked_once_a_minute_while_waiting(self):
+        asked = []
+        shield = self.level('strict', probe=lambda: asked.append(self.now) or 'dns')
+        for self.now in range(0, 600, 10):
+            shield.step('ready', ('a',), False)
+        self.assertEqual(asked, list(range(0, 600, 60)))
+
+    def test_protection_in_force_is_kept_when_cage_starts_and_the_user_is_asked_once(self):
+        for level, state in (('strict', 'strict'), ('gate', 'closed'), ('gate', 'open')):
+            with self.subTest(state=state):
+                self.setUp()
+                self.guard.now, self.guard.covers = state, lambda _: True
+                shield = self.level(level, probe=self.fail)  # After a restart of the computer, say.
+                for reason, cage in (('uplink', True), ('ready', True), ('ready', None), ('ready', True)):
+                    shield.step(reason, ('a',), cage)
+                self.assertEqual((self.guard.log, self.told), ([], ['conflict']))
+                shield.step('ready', ('a',), False)
+                shield.step('ready', ('a',), True)
+                self.assertEqual(self.told, ['conflict'] * 2)
+
+    def test_the_gate_can_be_taken_back_to_plain_strict_at_once(self):
+        self.guard.now = 'closed'
+        self.level('strict', probe=self.fail).step('ready', ('a',), False)
+        self.assertEqual(self.guard.now, 'strict')
+
+    def test_choice_made_in_the_same_moment_wins(self):
+        for answers, log in ((['off'], []), ([None], []), (['strict', 'off'], [('strict', ('a',), False), 'released']),
+                             (['strict', None], [('strict', ('a',), False)]),
+                             (['strict', 'gate'], [('strict', ('a',), False)])):
+            with self.subTest(answers=answers):
+                self.setUp()
+                wanted = iter(answers)
+                self.level('strict', wanted=lambda: next(wanted)).step('ready', ('a',), False)
+                self.assertEqual(self.guard.log, log)
+
+    def test_unreadable_filters_start_nothing(self):
+        self.guard.state = Mock(side_effect=OSError)
+        with self.assertRaises(OSError):
+            self.level('strict').step('ready', ('a',), False)
+        self.assertEqual(self.guard.log, [])
+
+    def test_a_protection_that_cannot_be_switched_on_says_so_and_is_noted(self):
+        for level, call in (('normal', 'normal'), ('strict', 'strict'), ('gate', 'strict')):
+            with self.subTest(level=level):
+                self.setUp()
+                notes, real, tries = [], getattr(self.guard, call), []
+
+                def refuse(*_):
+                    tries.append(self.now)
+                    raise OSError
+                setattr(self.guard, call, refuse)
+                shield = self.level(level, journal=lambda row: notes.append(dict(row)), wall=lambda: 5000 + self.now)
+                for self.now in range(0, 600, 10):
+                    try:
+                        shield.step('ready', ('a',), False)
+                    except OSError:
+                        shield.failed()
+                    self.assertEqual(shield.hold, 'refused')
+                self.assertEqual(self.told, ['refused'])  # One window, not one every ten seconds.
+                self.assertEqual(tries, [0, 10, 20, *range(80, 600, 60)])
+                self.assertEqual({(n['start'], n['cause'], n['result']) for n in notes}, {(5000, 'protect', 'ongoing')})
+                setattr(self.guard, call, real)
+                self.now = 700
+                shield.step('ready', ('a',), False)
+                self.assertEqual((shield.hold, notes[-1]['seconds'], notes[-1]['result']), (None, 700, 'self'))
+        # One busy moment is no news.
+        self.setUp()
+        notes, shield = [], self.level('strict', journal=notes.append)
+        shield.failed()
+        shield.step('ready', ('a',), False)
+        self.assertEqual((self.told, notes, shield.hold), ([], [], None))
+
+    def test_the_reason_fits_what_windows_reports(self):
+        shield = self.level('strict')
+        for state, why in (('strict', 'stale'), ('closed', 'stale'), ('off', 'refused'), ('normal', 'refused')):
+            self.guard.now = state
+            shield.failed()
+            self.assertEqual(shield.hold, why)
+        self.guard.state = Mock(side_effect=OSError)
+        shield.failed()
+        self.assertEqual(shield.hold, 'unread')
+        self.assertLessEqual({'refused', 'stale', 'unread', 'cage', 'proxy', 'unknown', 'stopped'}, set(nr.HOLDS))
+
+    def test_filters_that_windows_does_not_list_are_not_taken_for_protection(self):
+        self.guard.strict = lambda *_: None
+        with self.assertRaises(OSError):
+            self.level('strict').step('ready', ('a',), False)
+
+    def test_without_a_tunnel_the_reason_is_the_proxy(self):
+        shield = self.level('strict')
+        for reason in ('client', 'core', 'uplink'):
+            shield.step(reason, (), False)
+            self.assertEqual(shield.hold, 'proxy')
+        self.guard.now = 'strict'
+        shield = self.level('strict')
+        shield.step('core', (), False)
+        self.assertIsNone(shield.hold)
+
+    def test_cage_is_recognised_the_same_way_everywhere(self):
+        import machine_inventory
+        import v2rayn_watch
+        name = nr._CAGE.split("-match '")[1].split("'")[0]
+        self.assertIn(name, v2rayn_watch.FAST)
+        self.assertIn(name, machine_inventory._QUERY)
+        import machine_runtime
+        for answer, want in ((b'yes', True), (b'no\r\n', False), (b'', None), (b'no yes', None), (OSError, None)):
+            with patch.object(machine_runtime, 'ps', Mock(side_effect=[answer])):
+                self.assertIs(nr._cage(), want)
+
+    @unittest.skipUnless(os.name == 'nt', 'The real process list')
+    def test_the_real_question_gets_a_real_answer(self):
+        self.assertIs(nr._cage(), False)
+
+    def test_off_touches_nothing(self):
+        self.level('off').step('ready', ('a',), False)
+        self.assertEqual(self.guard.log, [])
+
+
+class FilterPlanTests(unittest.TestCase):
+    """Walk the real plan the way Windows does: in one layer the heaviest matching rule decides."""
+
+    def decide(self, family, *, app=b'browser', kind=6, loopback=False, protocol=6, port=443, lan=None, plan=None):
+        rows = plan or leak_guard.rules([b'core'])
+        for name, _, permit, _, terms in sorted(rows, key=lambda r: -r[3]):
+            if not name.startswith(family):
+                continue
+            fields = {}
+            for term in terms:
+                fields.setdefault(bytes(term.key), []).append(term.value)
+            key = lambda text: bytes(wfp._Guid(text))  # noqa: E731
+            hit = True
+            for field, values in fields.items():
+                if field == key(leak_guard.FLAGS):
+                    hit &= loopback
+                elif field == key(leak_guard.INTERFACE_TYPE):
+                    hit &= kind in [v.payload.u32 for v in values]
+                elif field == key(wfp.PROTOCOL):
+                    hit &= protocol in [v.payload.u8 for v in values]
+                elif field == key(wfp.REMOTE_PORT):
+                    hit &= port in [v.payload.u16 for v in values]
+                elif field == key(leak_guard.APP):
+                    blob = values[0].payload.descriptor.contents
+                    hit &= app == C.string_at(blob.data, blob.size)
+                elif field == key(wfp.ADDRESS):
+                    hit &= lan is not None and name.endswith(lan)
+                else:
+                    self.fail(name)
+            if hit:
+                return permit
+        return True  # No filter of ours matches.
+
+    def test_programs_cannot_use_a_physical_adapter_but_the_core_and_the_tunnel_can(self):
+        for family in ('v4', 'v6'):
+            for kind in (6, 71, 243, 244):
+                with self.subTest(family=family, kind=kind):
+                    self.assertFalse(self.decide(family, kind=kind))
+                    self.assertFalse(self.decide(family, kind=kind, protocol=17, port=3478))  # STUN, so WebRTC.
+                    self.assertTrue(self.decide(family, kind=kind, app=b'core'))
+                    self.assertTrue(self.decide(family, kind=kind, app=b'core', protocol=17, port=53))
+            self.assertTrue(self.decide(family, kind=53))
+            self.assertTrue(self.decide(family, kind=53, protocol=17, port=53))
+            self.assertTrue(self.decide(family, kind=24, loopback=True))
+
+    def test_router_lookups_are_refused_while_printers_and_the_address_lease_work(self):
+        self.assertFalse(self.decide('v4', protocol=17, port=53, lan='192.168.0.0'))
+        self.assertFalse(self.decide('v6', protocol=17, port=53, lan='fe80::'))
+        self.assertTrue(self.decide('v4', port=9100, lan='192.168.0.0'))
+        self.assertTrue(self.decide('v4', protocol=17, port=67))
+        self.assertTrue(self.decide('v6', protocol=17, port=547))
+
+    def test_closed_gate_lets_only_the_core_and_our_own_check_out(self):
+        plan = leak_guard.gate_rules([b'core'], b'check')
+        for family in ('v4', 'v6'):
+            self.assertFalse(self.decide(family, kind=53, plan=plan))
+            self.assertTrue(self.decide(family, kind=53, app=b'check', plan=plan))
+            self.assertTrue(self.decide(family, app=b'core', plan=plan))
+            self.assertTrue(self.decide(family, kind=53, plan=plan + leak_guard._opened()))
+
+    def test_names_are_unique_and_fixed_so_release_finds_every_filter(self):
+        names = [r[0] for r in leak_guard.rules([b'x'] * 16)]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertLessEqual({r[0] for r in leak_guard.rules([b'x'] * 3)}, set(names))
+
+    def test_switching_cores_inside_one_client_is_allowed_for(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'bin'
+            for name in ('xray/xray.exe', 'sing_box/sing-box.exe', 'mihomo/mihomo.exe', 'other/tool.exe'):
+                (root / name).parent.mkdir(parents=True)
+                (root / name).touch()
+            found = [p.name for p in leak_guard.core_files([root / 'xray/xray.exe'])]
+        self.assertEqual(sorted(found), ['mihomo.exe', 'sing-box.exe', 'xray.exe'])
+
+
 class ChangeTests(unittest.TestCase):
     """Switching the mode while the scheduler refuses. The task is a stand-in."""
 
@@ -620,7 +917,9 @@ class ChangeTests(unittest.TestCase):
         self.files = nr.Files(self.home)
         self.registered = self.running = False
         self.broken = {}  # How often an action still fails.
+        self.leak, self.stuck = 'off', False
         for target, name, value in ((nr, 'home', lambda: self.home), (nr, '_task', self.task),
+                                    (leak_guard, 'state', lambda: self.leak), (leak_guard, 'release', self.release),
                                     (config_snapshot, 'check_ancestors', lambda _: None)):
             mock = patch.object(target, name, value)
             mock.start()
@@ -632,29 +931,35 @@ class ChangeTests(unittest.TestCase):
             raise OSError(action)
         if action in ('absent', 'register'):
             self.assertFalse(self.registered)
+        if action == 'run' and not self.registered:
+            raise OSError('Not ready')
         self.registered = action == 'register' or self.registered and action != 'remove'
         self.running = action == 'run' or self.running and action != 'remove'
+
+    def release(self):
+        if not self.stuck:
+            self.leak = 'off'
 
     def mode(self):
         return self.files.read('settings.json', {}).get('mode')
 
     def test_a_failed_change_returns_to_the_old_setting_and_program(self):
-        nr.enable('exe', 'watch')
+        nr.configure('exe', mode='watch')
         for action in ('remove', 'absent', 'register', 'run'):
             with self.subTest(action=action):
                 self.broken = {action: 1}
                 with self.assertRaises(OSError):
-                    nr.enable('exe', 'recover')
+                    nr.configure('exe', mode='recover')
                 self.assertEqual((self.mode(), self.registered, self.running), ('watch', True, True))
                 self.assertFalse((self.home / 'stop').exists())
-        nr.enable('exe', 'recover')
+        nr.configure('exe', mode='recover')
         self.assertEqual((self.mode(), self.running), ('recover', True))
 
     def test_a_scheduler_that_keeps_refusing_does_not_lose_the_choice(self):
-        nr.enable('exe', 'watch')
+        nr.configure('exe', mode='watch')
         self.broken = {'register': 9}
         with self.assertRaises(OSError):
-            nr.enable('exe', 'recover')
+            nr.configure('exe', mode='recover')
         self.assertEqual((self.mode(), nr.status(self.files)['state']), ('watch', 'stopped'))
 
     def test_a_rollback_that_fails_as_well_still_returns_to_the_old_setting(self):
@@ -663,7 +968,7 @@ class ChangeTests(unittest.TestCase):
             for again in (1, 2, 9):
                 with self.subTest(action=action, again=again):
                     self.broken, self.registered, self.running = {}, False, False
-                    nr.enable('exe', 'watch')
+                    nr.configure('exe', mode='watch')
                     begun = []
 
                     def task(exe, what):
@@ -673,18 +978,18 @@ class ChangeTests(unittest.TestCase):
                             raise OSError(what)
                         return self.task(exe, what)
                     with patch.object(nr, '_task', task), self.assertRaisesRegex(OSError, action):
-                        nr.enable('exe', 'recover')
+                        nr.configure('exe', mode='recover')
                     self.assertEqual((self.mode(), self.registered, self.running), ('watch', True, True))
                     self.assertFalse((self.home / 'stop').exists())
 
     def test_a_program_that_does_not_end_keeps_its_stop_mark_which_expires(self):
-        nr.enable('exe', 'watch')
+        nr.configure('exe', mode='watch')
         real, self.broken = self.task, {'remove': 9}
 
         def task(exe, what):
             return b'yes' if what == 'active' else real(exe, what)
         with patch.object(nr, '_task', task), patch.object(nr.time, 'sleep'), self.assertRaises(OSError):
-            nr.enable('exe', 'recover')
+            nr.configure('exe', mode='recover')
         mark = self.home / 'stop'
         self.assertEqual((self.mode(), mark.exists()), ('watch', True))
         nr._expire(mark)
@@ -697,8 +1002,194 @@ class ChangeTests(unittest.TestCase):
         for action in ('register', 'run'):
             self.broken = {action: 1}
             with self.assertRaises(OSError):
-                nr.enable('exe', 'watch')
+                nr.configure('exe', mode='watch')
             self.assertEqual((self.home.exists(), self.registered), (False, False))
+
+
+    def test_a_failed_change_neither_loses_nor_lifts_the_protection(self):
+        nr.configure('exe', mode='watch', protect='gate')
+        self.leak = 'closed'
+        for broken in ({'register': 1}, {'run': 1}, {'register': 9}, {'run': 9}):
+            with self.subTest(broken=broken):
+                self.broken = dict(broken)
+                with self.assertRaises(OSError):
+                    nr.configure('exe', mode='recover')
+                self.assertEqual((nr.settings(self.files), self.leak), (dict(mode='watch', protect='gate'), 'closed'))
+                self.assertEqual(self.running, 9 not in broken.values())
+                self.broken = {}
+                nr.configure('exe', mode='watch')
+
+    def test_damaged_settings_never_cost_the_protection_in_force(self):
+        for text in ('{', '{"mode":"recover","protect":"broken"}', '[]'):
+            for leak, protect in (('strict', 'strict'), ('closed', 'gate'), ('open', 'gate'), ('normal', 'normal'), ('off', 'off')):
+                with self.subTest(text=text, leak=leak):
+                    self.registered, self.leak = False, leak
+                    self.home.mkdir(exist_ok=True)
+                    (self.home / 'settings.json').write_text(text)
+                    now = nr.status(self.files)
+                    self.assertEqual((now['mode'], now['protect'], now['state'], now['hold'], now['leak']),
+                                     (None, None, 'settings', 'settings', leak))
+                    with patch.object(nr.time, 'sleep'), patch('machine_runtime._box') as box:
+                        self.assertEqual(nr.run(self.files, Event()), 1)
+                    box.assert_called_once()
+                    self.assertEqual((self.leak, (self.home / 'settings.json').read_text()), (leak, text))
+                    nr.configure('exe', mode='watch')  # Another choice keeps what is really enforced.
+                    self.assertEqual((nr.settings(self.files), self.leak), (dict(mode='watch', protect=protect), leak))
+        # Nobody can tell what is in force: no guess, and nothing is changed.
+        (self.home / 'settings.json').write_text('{')
+        with patch.object(leak_guard, 'state', side_effect=OSError), self.assertRaises(OSError):
+            nr.configure('exe', mode='watch')
+        self.assertEqual((self.home / 'settings.json').read_text(), '{')
+        # Giving the network back still works, as the user asks for exactly that.
+        self.leak = 'strict'
+        nr.configure('exe', protect='off')
+        self.assertEqual((self.leak, self.home.exists()), ('off', False))
+
+    def test_the_user_is_told_which_choices_were_lost(self):
+        import workbench_deploy
+        nr.configure('exe', mode='recover', protect='strict')
+        for text, told in (('{', 1), (json.dumps(dict(mode='recover', protect='strict')), 0)):
+            self.leak = 'strict'
+            (self.home / 'settings.json').write_text(text)
+            with (patch.object(nr.sys, 'platform', 'win32'), patch('machine_runtime._box', return_value=6) as box,
+                  patch.object(workbench_deploy, 'runtime_paths', lambda: ('py', 'exe'))):
+                self.assertEqual(nr.main('--recovery-off'), 0)
+            self.assertEqual((box.call_count, self.leak), (told, 'strict'))
+            self.assertEqual(nr.settings(self.files), dict(mode='off', protect='strict'))
+
+    def test_giving_the_network_back_works_whatever_the_scheduler_does(self):
+        for mode in ('off', 'watch'):
+            for broken in ({}, {'remove': 9}, {'register': 9}, {'run': 9}):
+                with self.subTest(mode=mode, broken=broken):
+                    self.broken, self.registered, self.leak = {}, False, 'off'
+                    nr.configure('exe', mode=mode, protect='strict')
+                    self.leak, self.broken = 'strict', dict(broken)
+                    try:
+                        nr.configure('exe', protect='off')
+                    except OSError:
+                        self.assertTrue(broken)
+                    self.assertEqual((self.leak, nr.settings(self.files)), ('off', dict(mode=mode, protect='off')))
+
+    def test_a_release_that_did_not_work_is_never_reported_as_done(self):
+        for mode in ('off', 'watch'):
+            nr.configure('exe', mode=mode, protect='strict')
+            self.leak, self.stuck = 'strict', True
+            with self.assertRaises(OSError):
+                nr.configure('exe', protect='off')
+            self.assertEqual(nr.status(self.files)['leak'], 'strict')
+            self.broken, self.registered, self.stuck, self.leak = {}, False, False, 'off'
+
+    def setup_command(self, command):
+        import workbench_deploy
+        with patch.object(nr.sys, 'platform', 'win32'), patch.object(workbench_deploy, 'runtime_paths', lambda: ('py', 'exe')):
+            return nr.main(command)
+
+    def test_an_update_keeps_settings_history_and_protection(self):
+        self.assertEqual([self.setup_command(c) for c in nr.SETUP], [0, 0, 0])  # Never switched on: nothing to do.
+        self.assertFalse(self.home.exists() or self.registered)
+        chosen = dict(mode='recover', protect='strict')
+        nr.configure('exe', **chosen)
+        self.leak = 'strict'
+        self.files.journal(dict(start=5, cause='dns', action='none', seconds=1, result='self', steps=[]))
+        self.assertEqual(self.setup_command('--recovery-pause'), 0)
+        self.assertEqual((self.registered, nr.settings(self.files), self.leak), (False, chosen, 'strict'))
+        self.broken = {'register': 1}
+        self.assertEqual(self.setup_command('--recovery-resume'), 1)
+        self.assertEqual(nr.settings(self.files), chosen)
+        self.assertEqual(self.setup_command('--recovery-resume'), 0)
+        self.assertEqual((self.running, nr.settings(self.files), self.leak), (True, chosen, 'strict'))
+        self.assertEqual(len(nr.history(self.files)), 1)
+
+    def test_an_update_stops_when_the_program_cannot_be_ended(self):
+        nr.configure('exe', mode='watch')
+        self.broken = {'remove': 1}
+        self.assertEqual(self.setup_command('--recovery-pause'), 1)
+
+    def test_uninstalling_gives_the_network_back_or_says_that_it_did_not(self):
+        nr.configure('exe', mode='watch', protect='strict')
+        self.leak, self.stuck = 'strict', True
+        self.assertEqual(self.setup_command('--recovery-remove'), 1)
+        self.stuck = False
+        self.assertEqual(self.setup_command('--recovery-remove'), 0)
+        self.assertEqual((self.home.exists(), self.registered, self.leak), (False, False, 'off'))
+
+    def service(self, *readings, meanwhile=lambda: None, answer=None, broken=False):
+        """Run the real loop on ready readings. meanwhile happens before the first one arrives."""
+        stop, left, strict = Event(), list(readings), []
+
+        def get(_, timeout):
+            meanwhile()
+            if not left:
+                stop.set()
+                raise nr.queue.Empty
+            return nr.time.monotonic(), Reading('ready'), BOTH, 1, False, ('core',), left.pop(0)
+
+        def enable(*args):
+            strict.append(args)
+            if broken:
+                raise OSError
+            self.leak = 'strict'
+        boxes = []
+
+        class Now:  # A thread that is done at once.
+            def __init__(self, target, args=(), daemon=None):
+                self.target = target
+
+            def start(self):
+                if self.target is not nr._produce:
+                    self.target()
+        import machine_runtime
+        with (patch.object(nr, 'Thread', Now), patch.object(nr.Inbox, 'get', get), patch.object(leak_guard, 'strict', enable),
+              patch.object(leak_guard, 'covers', lambda _: True), patch.object(nr, '_cage', lambda: False),
+              patch.object(nr.net_probe, 'probe', lambda: 'ok'),
+              patch.object(machine_runtime, '_box', lambda text, _: boxes.append(text) or answer)):
+            nr.run(self.files, stop)
+        return strict, boxes
+
+    def test_a_reading_that_arrives_after_the_stop_switches_nothing_on(self):
+        for mode in ('off', 'watch'):
+            self.home.mkdir(exist_ok=True)
+            self.files.write('settings.json', dict(mode=mode, protect='strict'))
+            self.assertEqual(len(self.service(False)[0]), 1)
+            self.leak = 'off'
+            (self.home / 'state.json').unlink()
+            for interrupt in (lambda: (self.home / 'stop').write_bytes(b'stop'),
+                              lambda: self.files.write('settings.json', dict(mode=mode, protect='off'))):
+                self.assertEqual(self.service(False, meanwhile=interrupt), ([], []))
+                self.assertEqual(self.leak, 'off')
+                (self.home / 'stop').unlink(missing_ok=True)
+                self.files.write('settings.json', dict(mode=mode, protect='strict'))
+
+    def test_the_window_learns_that_the_chosen_protection_is_not_in_force(self):
+        self.home.mkdir(exist_ok=True)
+        for mode in ('off', 'watch'):
+            with self.subTest(mode=mode):
+                (self.home / 'history.json').unlink(missing_ok=True)
+                self.files.write('settings.json', dict(mode=mode, protect='strict'))
+                boxes = self.service(*[False] * 20, broken=True)[1]
+                now = nr.status(self.files)
+                self.assertEqual((now['leak'], now['hold'], len(boxes)), ('off', 'refused', 1))
+                self.assertIn(nr.HOLDS['refused'], boxes[0])
+                self.assertEqual([(r['cause'], r['result']) for r in nr.history(self.files)], [('protect', 'ongoing')])
+                with patch.object(nr.time, 'time', lambda: 9e9):  # The background program is gone.
+                    self.assertEqual(nr.status(self.files)['hold'], 'stopped')
+                    self.leak = 'strict'
+                    self.assertIsNone(nr.status(self.files)['hold'])
+                    self.leak = 'off'
+
+    def test_cage_beside_strict_protection_asks_and_only_a_yes_gives_the_network_back(self):
+        for mode in ('off', 'watch'):
+            for answer, want in ((7, 'strict'), (6, 'off')):
+                with self.subTest(mode=mode, answer=answer):
+                    self.home.mkdir(exist_ok=True)
+                    self.files.write('settings.json', dict(mode=mode, protect='strict'))
+                    self.leak = 'strict'
+                    strict, boxes = self.service(True, True, True, True, answer=answer)
+                    self.assertEqual((strict, len(boxes), self.leak), ([], 1, want))
+                    self.assertEqual(nr.settings(self.files), dict(mode=mode, protect=want))
+        self.leak, self.stuck = 'strict', True
+        self.files.write('settings.json', dict(mode='watch', protect='strict'))
+        self.assertIn('没能恢复上网', self.service(True, True, True, answer=6)[1][-1])
 
 
 class LiveCheckTests(unittest.TestCase):
@@ -738,6 +1229,26 @@ class LiveCheckTests(unittest.TestCase):
                 live.subprocess.run(['curl.exe'])
                 live.subprocess.run(['powershell.exe'])
             self.assertEqual(pages, [b'1'])
+
+    def test_one_broken_packet_counter_fails_the_leak_check(self):
+        folder = str(Path(__file__).parent / 'tools/ci')
+        with patch.object(sys, 'path', [folder, *sys.path]):
+            import leak_live
+        attempts = {'direct connection': 'stopped', 'IPv6 over the physical adapter': 'stopped',
+                    'lookup at another server': 'silent', 'direct UDP as WebRTC uses it': 'silent'}
+        none = {f'{name} {source}': 0 for name in ('lookup', 'UDP') for source in ('monitor', 'socket')}
+        for control, leaks, fine in (((1, 1), {}, True), ((1, 0), {}, False), ((0, 1), {}, False), ((0, 0), {}, False),
+                                     ((5, 5), {'UDP socket': 1}, False), ((5, 5), {'lookup monitor': 1}, False)):
+            packets = {**none, 'control monitor': control[0], 'control socket': control[1], **leaks}
+            with (self.subTest(packets=packets), patch.object(leak_live, 'counted', lambda _: (attempts, packets)),
+                  nullcontext() if fine else self.assertRaises(AssertionError)):
+                leak_live.sealed('x')
+        self.assertFalse(leak_live.both({'UDP monitor': 2, 'UDP socket': 0}, 'UDP'))
+        # An error page is an answer: no good page for the user, and no proof of being cut off.
+        for code, answer, loads, cut in ((0, b'200', True, False), (22, b'503', False, False), (0, b'503', True, False),
+                                         (7, b'000', False, True), (28, b'000', False, True)):
+            with patch.object(leak_live.subprocess, 'run', lambda *_, **__: Mock(returncode=code, stdout=answer)):
+                self.assertEqual((leak_live.web(), leak_live.cut()), (loads, cut))
 
     def test_a_reader_that_stands_still_fails_the_check(self):
         from tools.ci.recovery_live import longest_hole

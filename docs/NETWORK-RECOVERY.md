@@ -40,7 +40,7 @@ Windows 偶尔会给两张网卡报同一个编号。和虚拟网卡、上网路
 
 ```python
 import network_recovery as nr
-nr.status()   # {'mode', 'state', 'cause', 'seen'}，不需要管理员
+nr.status()   # {'mode', 'state', 'cause', 'seen', 'protect', 'leak', 'checks', 'hold'}，不需要管理员。后四项见 LEAK-PROTECTION.md
 nr.history()  # 断流，最新的在前：start（Unix 秒）、cause、action（最后一步）、seconds、result、steps
               # steps 是每一步 [开始后第几秒, 动作, 是否看到真的执行]，None 表示只发出了请求，没看到证据
 nr.gaps()     # 读不到状态的时间段，start 和 seconds。不算断流，也不能当成正常
@@ -48,7 +48,7 @@ nr.damaged()  # 有几条记录坏了、没列在上面。不是 0 时要写明�
 nr.STATES, nr.CAUSES, nr.ACTIONS, nr.RESULTS  # 每个词对应的中文
 machine_network.launch('--recovery-on')     # 开启自动恢复，会请求管理员并再问一次
 machine_network.launch('--recovery-watch')  # 只记录，不处理
-machine_network.launch('--recovery-off')    # 关闭，并删掉任务和记录
+machine_network.launch('--recovery-off')    # 关闭。防泄漏也没开时，连任务和记录一起删掉
 ```
 
-`state` 为 `settings` 表示设置文件损坏或读不出来，这时 `mode` 是 `None`，不能当成关闭。`multiple` 是真的有别的代理或隧道，`cards` 是网卡列表对不上，`unknown` 是读不到。`state` 为 `stopped` 表示已经开启，但后台 90 秒没有更新；为 `unknown` 表示后台在运行，但读不到状态。`seen` 是最后一次真正读到状态的时间。安装包卸载时先调用 `network_recovery.disable(exe)`。工作台的移除命令在没有关闭自动恢复时会拒绝执行。
+`state` 为 `settings` 表示设置文件损坏或读不出来，这时 `mode` 和 `protect` 是 `None`，`hold` 也是 `settings`，不能当成关闭。`multiple` 是真的有别的代理或隧道，`cards` 是网卡列表对不上，`unknown` 是读不到。`state` 为 `stopped` 表示已经开启，但后台 90 秒没有更新；为 `unknown` 表示后台在运行，但读不到状态。`seen` 是最后一次真正读到状态的时间。安装包用三个安静的命令，都要管理员权限，返回 0 才算完成：更新前用旧程序执行 `--recovery-pause`（停后台，设置和已生效的保护不变），更新后用新程序执行 `--recovery-resume`，卸载前执行 `--recovery-remove`（先恢复上网，再删任务和记录）。工作台的移除命令在自动恢复或防泄漏没关时会拒绝执行。

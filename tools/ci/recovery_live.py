@@ -96,7 +96,11 @@ def longest_hole(seen, begin, end):
     return max(b - a for a, b in zip(points, points[1:]))
 
 
-def main():
+class Client:
+    """The real v2rayN, a local node, and the TUN switched on."""
+
+
+def start(node_rules=()):
     if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('Hosted Windows runner required')
     temp = Path(os.environ['RUNNER_TEMP'])
@@ -114,7 +118,8 @@ def main():
         'log': {'disabled': True}, 'dns': {'servers': [{'type': 'https', 'tag': 'd', 'server': '1.1.1.1'}]},
         'inbounds': [{'type': 'socks', 'listen': '127.0.0.1', 'listen_port': 31080}],
         'outbounds': [{'type': 'direct', 'tag': 'direct'}],
-        'route': {'default_interface': adapter, 'default_domain_resolver': 'd'}}), encoding='utf-8')
+        'route': {'default_interface': adapter, 'default_domain_resolver': 'd', 'rules': list(node_rules)}}),
+        encoding='utf-8')
 
     def node():
         return subprocess.Popen([temp / 'node.exe', 'run', '-c', temp / 'node.json'],
@@ -148,11 +153,23 @@ def main():
     print('cores', sorted(cores(folder)), 'families', sorted(v2rayn.routed_families(reading)), flush=True)
     until(lambda: net_probe.probe() == 'ok', 60, 'traffic through v2rayN')
     print('PASS real v2rayN and its real TUN carry traffic', flush=True)
+    world = Client()
+    world.folder, world.adapter, world.node, world.server, world.exe = folder, adapter, node, server, client
+    return world
+
+
+def stop_all():
+    ps('Get-Process v2rayN, sing-box, xray, node -ErrorAction SilentlyContinue | Stop-Process -Force', check=False)
+
+
+def main():
+    world = start()
+    folder, node, server = world.folder, world.node, world.server
     ps(UIA + "$window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()")
     time.sleep(3)
     assert ps('(Get-Process v2rayN).MainWindowHandle') == '0'
 
-    FILES.write('settings.json', {'mode': 'recover'})
+    FILES.write('settings.json', {'mode': 'recover', 'protect': 'off'})
     stop = Event()
     service = Thread(target=nr.run, args=(FILES, stop))
     service.start()
@@ -210,12 +227,13 @@ def main():
     finally:
         stop.set()
         service.join(timeout=40)
-        ps('Get-Process v2rayN, sing-box, xray, node -ErrorAction SilentlyContinue | Stop-Process -Force', check=False)
+        stop_all()
     text = (FILES.folder / 'history.json').read_text()
     assert '127.0.0.1' not in text and '.exe' not in text and os.environ['USERNAME'] not in text
     print('PASS history holds only times and fixed words', flush=True)
 
 
+FILES = nr.Files(Path(tempfile.mkdtemp()))
+
 if __name__ == '__main__':
-    FILES = nr.Files(Path(tempfile.mkdtemp()))
     main()
