@@ -1,0 +1,21 @@
+name: 接上已有代理软件实跑，叠好的版本
+on:
+  push:
+    branches: [duet/probe-06]
+permissions:
+  contents: read
+jobs:
+  p:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a261246678830dae32262f86fad924f95b872db4
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: >-
+          python -I -B -m pip install --disable-pip-version-check --only-binary=:all: PyYAML==6.0.3 truststore==0.10.5 pillow==12.2.0
+      - run: python -I -B -X utf8 tools/ci/proxy_routing_live.py
