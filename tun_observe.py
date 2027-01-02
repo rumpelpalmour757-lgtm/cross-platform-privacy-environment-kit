@@ -23,7 +23,7 @@ TAIPEI = timezone(timedelta(hours=8), 'Asia/Taipei')
 SAMPLE_SECONDS = 4
 GAP_SECONDS = 6
 PROBE_TIMEOUT = guard.TIMEOUT + 2
-TARGET = re.compile(r'(?i)(?:^|[\s_.-])(?:sing[-_]?box|xray|v2rayn)[0-9]*(?:$|[\s_.-])')
+TARGET = re.compile(r'(?i)(?:^|[\s_.-])(?:sing[-_]?box|xray|v2rayn)[0-9]*(?:$|[\s_.-])|^haven-tun$')
 
 
 def _counters(index):

@@ -45,9 +45,25 @@ $app = [Windows.Application]::new()
                      'disposable WPF window on Windows CI only')
 class WindowsUiTests(unittest.TestCase):
     def test_automatic_reload_respects_toggle_and_manual_reload_still_works(self):
+        self.exercise(_WINDOW)
+
+    def test_controls_that_appear_a_moment_later_are_waited_for(self):
+        # Without waiting, the first look says 'unsupported' and, for the switch, 'toggle'.
+        for name in ('menuReload', 'togEnableTun'):
+            with self.subTest(name=name):
+                late = _WINDOW.replace(f'x:Name="{name}"', f'x:Name="{name}" IsEnabled="False"').replace(
+                    "$window.Add_ContentRendered({ [Console]::Out.WriteLine('ready') })",
+                    "$late = [Windows.Threading.DispatcherTimer]::new()\n"
+                    "$late.Interval = [TimeSpan]::FromSeconds(1.5)\n"
+                    f"$late.Add_Tick({{ $late.Stop(); $window.FindName('{name}').IsEnabled = $true }})\n"
+                    "$window.Add_ContentRendered({ [Console]::Out.WriteLine('ready'); $late.Start() })")
+                self.assertEqual(late.count('$late'), 5)
+                self.exercise(late)
+
+    def exercise(self, window):
         root = rec.storage._trusted_windows_system_root()
         command = [rec.storage.windows_powershell(root), '-NoLogo', '-NoProfile',
-                   '-NonInteractive', '-STA', '-Command', _WINDOW]
+                   '-NonInteractive', '-STA', '-Command', window]
         with subprocess.Popen(command, cwd=Path(root) / 'System32', stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               creationflags=subprocess.CREATE_NO_WINDOW) as child:

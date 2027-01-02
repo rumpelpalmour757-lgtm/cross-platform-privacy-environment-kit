@@ -137,7 +137,7 @@ _TASK = r"""
 $service = New-Object -ComObject Schedule.Service
 $service.Connect()
 $root = $service.GetFolder('\')
-$name = 'ClaudeHavenNetwork'
+$name = $env:HAVEN_TASK
 $desc = 'Claude Haven network v1 ' + $env:HAVEN_ID
 $account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Find-ManagedTask {
@@ -203,13 +203,13 @@ switch ($env:HAVEN_ACTION) {
 """
 
 
-def task(exe, record, action):
+def task(exe, record, action, name='ClaudeHavenNetwork', start='--network-start'):
     python, script = workbench_deploy.runtime_paths()
     if exe != script or record['owner'] != windows_haven.current_sid():
         raise PermissionError
     return ps(_TASK, HAVEN_BIN=str(python), HAVEN_DIR=str(script.parent),
-              HAVEN_ARGS=f'-I -S -B "{script}" --network-start',
-              HAVEN_ID=record['nonce'], HAVEN_ACTION=action)
+              HAVEN_ARGS=f'-I -S -B "{script}" {start}',
+              HAVEN_TASK=name, HAVEN_ID=record['nonce'], HAVEN_ACTION=action)
 
 
 def check_paths():

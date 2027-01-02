@@ -1,4 +1,4 @@
-"""The deployed desktop entry point. Only the four named wizards can request UAC."""
+"""The deployed desktop entry point. Only the named wizards can request UAC."""
 import ctypes
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ def main():
     try:
         workbench_deploy.runtime_paths()
     except Exception:
-        if sys.argv[1:] == ['--network-start']:
+        if sys.argv[1:] in (['--network-start'], ['--recovery-run']):
             return 1
         return error('无法确认工作台文件和运行环境。请核实部署记录，未更改网络。')
 
@@ -49,6 +49,9 @@ def main():
     if command in ('--network-install', '--network-undo', '--network-start'):
         import machine_network
         return machine_network.main(command)
+    if command in ('--recovery-on', '--recovery-watch', '--recovery-off', '--recovery-run'):
+        import network_recovery
+        return network_recovery.main(command)
     if command in ('--guard-install', '--guard-remove'):
         import workbench_guard
         return workbench_guard.main(command)
@@ -59,6 +62,6 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception:
-        if sys.platform == 'win32' and sys.argv[1:] != ['--network-start']:
+        if sys.platform == 'win32' and sys.argv[1:] not in (['--network-start'], ['--recovery-run']):
             error('工作台未完成操作。请检查部署文件和权限。')
         raise SystemExit(1) from None

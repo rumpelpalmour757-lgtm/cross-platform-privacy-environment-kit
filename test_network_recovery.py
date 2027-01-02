@@ -1,0 +1,767 @@
+"""Recovery decisions on a fake clock. Everything here is simulated, no Windows and no network."""
+import ast
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+
+import config_snapshot
+import network_recovery as nr
+from tun_diagnostics import Reading
+
+BOTH = frozenset({'ipv4', 'ipv6'})
+
+
+class World:
+    """A computer with v2rayN. Faults are switched on from outside, a reload may clear them."""
+
+    def __init__(self, mode='recover', fixed_by=('reload',), rules=False):
+        self.now = 0.0
+        self.fault = None
+        self.fixed_by, self.rules = fixed_by, rules
+        self.sent = self.received = 0
+        self.key = 1
+        self.families = BOTH
+        self.chatter, self.flow = 2000, 0
+        self.reloads, self.flushes, self.probes = [], [], []
+        self.false_cuts = 0
+        self.answer = 'requested'
+        self.blip = lambda: False
+        self.journal, self.gaps = {}, []
+        self.recovery = nr.Recovery(mode, probe=self.probe, guard=lambda: self.rules, flush=self.flush,
+                                    reload=self.reload, wall=lambda: self.now,
+                                    journal=lambda o: self.journal.__setitem__(o['start'], dict(o)),
+                                    gap=lambda *gap: self.gaps.append(gap))
+
+    def probe(self):
+        self.probes.append(self.now)
+        if self.fault in ('dns', 'guard'):
+            return 'dns'
+        return 'connect' if self.fault in ('stuck', 'line') or self.blip() else 'ok'
+
+    def flush(self):
+        self.flushes.append(self.now)
+        if 'flush' in self.fixed_by:
+            self.fault = None
+        return True
+
+    def reload(self, pid, own):
+        self.reloads.append(self.now)
+        if self.answer == 'requested':
+            self.false_cuts += self.fault is None
+            if 'reload' in self.fixed_by:
+                self.fault = None
+                self.families = BOTH
+        return self.answer
+
+    def tick(self, seconds=10):
+        self.now += seconds
+        self.sent += self.chatter
+        self.received += self.flow
+        families = self.families
+        if self.fault in ('core', 'tunnel', 'route', 'proxy', 'uplink', 'client', 'multiple', 'unknown', 'cards'):
+            row = Reading(self.fault)
+            families = frozenset()
+        else:
+            row = Reading('ready', self.key, self.sent, self.received, 5 if self.fault == 'line' else 0)
+        self.recovery.step(self.now, row, families, 42, False)
+
+    def run(self, seconds, fault=...):
+        if fault is not ...:
+            self.fault = fault
+        end = self.now + seconds
+        while self.now < end:
+            self.tick()
+        return self
+
+    @property
+    def outages(self):
+        return [self.journal[k] for k in sorted(self.journal)]
+
+
+class RecoveryTests(unittest.TestCase):
+    def assertOutage(self, world, **want):
+        self.assertEqual(len(world.outages), 1, world.outages)
+        self.assertEqual({k: world.outages[0][k] for k in want}, want)
+
+    def test_every_lasting_local_fault_is_recovered_once(self):
+        # On main none of stuck, proxy and a lost IPv4 route led to any action.
+        for fault, cause in (('stuck', 'stuck'), ('dns', 'dns'), ('proxy', 'proxy'), ('core', 'core'),
+                             ('tunnel', 'tunnel'), ('route', 'route')):
+            with self.subTest(fault=fault):
+                world = World().run(60).run(300, fault)
+                self.assertEqual(len(world.reloads), 1)
+                self.assertOutage(world, cause=cause, action='reload', result='recovered')
+                self.assertLess(world.outages[0]['seconds'], 60)
+                self.assertEqual(world.recovery.state, 'ok')
+
+    def test_lost_ipv4_is_an_outage_but_ipv6_coming_and_going_is_not(self):
+        world = World().run(60)
+        world.families = frozenset({'ipv6'})
+        world.run(120)
+        self.assertOutage(world, cause='route', action='reload', result='recovered')
+        world = World().run(60)
+        for _ in range(50):
+            world.families = frozenset({'ipv4'}) if world.families == BOTH else BOTH
+            world.key += 1
+            world.run(20)
+        self.assertEqual((world.reloads, world.outages), ([], []))
+
+    def test_one_failed_connection_test_changes_nothing(self):
+        world = World().run(60)
+        fails = iter([True, False] * 500)
+        world.blip = lambda: next(fails)
+        world.run(3000)
+        self.assertEqual((world.reloads, world.outages), ([], []))
+
+    def test_cleared_name_cache_is_enough_when_it_helps(self):
+        world = World(fixed_by=('flush',)).run(60).run(200, 'dns')
+        self.assertEqual(world.reloads, [])
+        self.assertOutage(world, cause='dns', action='flush', result='recovered')
+
+    def test_own_firewall_rules_are_only_suspected_and_neither_lifted_nor_answered_with_a_restart(self):
+        world = World(rules=True).run(60).run(3600, 'guard')
+        self.assertEqual(world.reloads, [])
+        self.assertOutage(world, cause='dns', action='rules', result='ongoing')
+        world.run(60, None)
+        self.assertOutage(world, cause='dns', result='unclear')
+        # With rules on, a stale name cache is still a stale name cache.
+        world = World(rules=True, fixed_by=('flush',)).run(60).run(200, 'dns')
+        self.assertOutage(world, cause='dns', action='flush', result='recovered')
+
+    def test_network_coming_back_gets_a_fresh_count_and_time_to_settle(self):
+        for hours, fault in ((72, 'stuck'), (72, 'proxy')):
+            with self.subTest(fault=fault):
+                world = World().run(60)
+                for _ in range(hours):
+                    world.run(3000, None).run(60, 'uplink').run(10, fault).run(60, None)
+                self.assertEqual(world.reloads, [])
+                self.assertEqual({(o['cause'], o['result']) for o in world.outages}, {('offline', 'self')})
+                self.assertEqual(len(world.outages), hours)
+        for cable in (lambda w: w.run(300, 'uplink'), lambda w: setattr(w, 'key', 2) or w.run(10)):
+            for fault in ('stuck', 'core', 'tunnel', 'proxy', 'route'):
+                with self.subTest(fault=fault):
+                    world = World().run(60)
+                    cable(world)
+                    back = world.now
+                    world.run(200, fault)  # It does not go away, so it is a fault of its own.
+                    self.assertEqual(len(world.reloads), 1)
+                    self.assertTrue(nr.SETTLE <= world.reloads[0] - back <= 90, world.reloads)
+                    self.assertEqual((world.outages[-1]['cause'], world.outages[-1]['result']), (fault, 'recovered'))
+
+    def test_the_first_good_readings_after_an_offline_time_do_not_shorten_the_wait(self):
+        # The same network comes back and looks fine once or twice, then something local breaks.
+        for good in (0, 1, 2, 3, 4):
+            for fault in ('proxy', 'core', 'tunnel', 'route', 'stuck', 'dns'):
+                for moved in (False, True):
+                    with self.subTest(good=good, fault=fault, moved=moved):
+                        world = World().run(60).run(120, 'uplink')
+                        back = world.now + 10  # The first reading that is not offline.
+                        world.key += moved
+                        world.run(10 * good, None)
+                        world.run(150, fault)
+                        self.assertEqual(len(world.reloads), 1)
+                        self.assertTrue(nr.SETTLE <= world.reloads[0] - back <= 90, world.reloads[0] - back)
+
+    def test_failures_on_both_sides_of_missed_readings_are_not_added_up(self):
+        for fault in ('core', 'proxy', 'stuck'):
+            for missed in (10, 20, 30, 50, 60, 300):
+                with self.subTest(fault=fault, missed=missed):
+                    world = World().run(60).run(20, fault).run(missed, 'unknown').run(20, fault)
+                    self.assertEqual(world.reloads, [])
+                    self.assertEqual(world.outages, [])
+                    world.run(120, fault)  # It is still there, so it counts on its own.
+                    self.assertEqual(len(world.reloads), 1)
+        # Also when nothing at all arrived, and while another outage is still on record.
+        world = World().run(60).run(20, 'core')
+        world.tick(30)
+        self.assertEqual(world.reloads, [])
+        world = World().run(60).run(120, 'uplink').run(60, None).run(20, 'core').run(10, 'unknown').run(10, 'core')
+        self.assertEqual(world.reloads, [])
+
+    def test_old_download_does_not_delay_help_for_a_dead_core(self):
+        for fault in ('core', 'tunnel'):
+            world = World().run(60)
+            world.flow = 400_000
+            world.run(30)
+            world.flow = 0
+            world.run(60, fault)
+            self.assertEqual(len(world.reloads), 1, fault)
+
+    def test_time_without_readings_is_listed_apart_and_never_bridged(self):
+        world = World().run(60).run(20, 'core').run(50, 'unknown').run(10, 'core').run(30, None)
+        self.assertEqual((world.reloads, world.outages, world.gaps), ([], [], []))
+        world = World(fixed_by=()).run(60).run(90, 'core').run(1800, 'unknown')
+        self.assertEqual(world.recovery.state, 'unknown')
+        self.assertOutage(world, result='unknown', seconds=80)
+        world.run(60, None)
+        self.assertEqual(world.gaps, [(150, 1810)])
+        self.assertEqual((world.recovery.state, len(world.outages)), ('ok', 1))
+
+    def test_every_step_is_kept_with_what_is_known_about_it(self):
+        world = World(fixed_by=()).run(60).run(340, 'stuck')
+        world.key = 2  # The adapter is a new one: the click of the second attempt really did it.
+        world.run(10)
+        world.answer = 'hidden'
+        world.run(700).run(60, None)
+        steps = world.outages[0]['steps']
+        self.assertEqual([s[1:] for s in steps], [['reload', None], ['reload', True], ['manual', False]])
+        self.assertEqual(world.outages[0]['result'], 'unclear')
+        world = World(fixed_by=()).run(60).run(200, 'core').run(60, None)  # Long after the click.
+        self.assertEqual(world.outages[0]['steps'], [[20, 'reload', None]])
+        self.assertEqual(world.outages[0]['result'], 'unclear')
+
+    def test_connection_tests_stay_within_the_promise(self):
+        world = World(mode='watch').run(60).run(3600, 'dns').run(600, None)
+        self.assertGreaterEqual(min(b - a for a, b in zip(world.probes, world.probes[1:])), 60)
+        self.assertOutage(world, cause='dns', result='self')
+        world = World(fixed_by=()).run(60).run(86400, 'stuck')
+        busy = [t for t in world.probes if t >= 60]
+        self.assertLessEqual(len(busy), 1440 + 8 * len(world.reloads))
+
+    def test_watch_mode_only_records(self):
+        world = World(mode='watch').run(60).run(600, 'stuck').run(60, None)
+        self.assertEqual((world.reloads, world.flushes), ([], []))
+        self.assertOutage(world, cause='stuck', action='none', result='self')
+
+    def test_a_dead_line_gets_time_and_working_traffic_is_not_cut_early(self):
+        for fault, flow in (('line', 0), ('stuck', 50_000), ('line', 50_000)):
+            with self.subTest(fault=fault, flow=flow):
+                world = World().run(60)
+                world.flow = flow
+                world.run(170, fault)
+                self.assertEqual(world.reloads, [])
+                world.run(60, None)
+                self.assertOutage(world, cause=fault, action='none', result='self')
+
+    def test_failing_attempts_back_off_up_to_an_hour(self):
+        world = World(fixed_by=()).run(60).run(86400, 'stuck')
+        gaps = [round(b - a) for a, b in zip(world.reloads, world.reloads[1:])]
+        self.assertEqual(gaps[:5], [300, 600, 1200, 2400, 3600])
+        self.assertLessEqual(len(world.reloads), 30)
+        self.assertEqual(len(world.outages), 1)
+
+    def test_quick_repeat_does_not_restart_again_and_calm_forgets(self):
+        world = World().run(60).run(100, 'stuck').run(60, 'stuck')
+        self.assertEqual(len(world.reloads), 1)
+        world.run(3000, None).run(100, 'stuck')
+        self.assertEqual(len(world.reloads), 2)
+        self.assertEqual(world.recovery.tries, 1)
+
+    def test_no_time_limit(self):
+        # The older option ends after two hours or two attempts.
+        world = World().run(60)
+        for _ in range(40):
+            world.run(6 * 3600, None).run(200, 'stuck')
+        self.assertEqual(len(world.reloads), 40)
+        self.assertTrue(all(o['result'] == 'recovered' for o in world.outages))
+
+    def test_sleep_is_not_an_outage(self):
+        world = World().run(600)
+        for _ in range(20):
+            world.tick(8 * 3600)
+            world.run(10, 'uplink').run(600, None)
+        self.assertEqual((world.reloads, world.outages), ([], []))
+        # A short blip on each side of a night asleep is not one long fault.
+        world.run(10, 'stuck').tick(8 * 3600)
+        world.run(10).run(60, None)
+        self.assertEqual((world.reloads, world.outages), ([], []))
+
+    def test_wifi_off_is_named_and_left_alone(self):
+        world = World().run(60).run(1800, 'uplink').run(60, None)
+        self.assertEqual(world.reloads, [])
+        self.assertOutage(world, cause='offline', result='self')
+
+    def test_an_unclear_adapter_table_pauses_nothing_and_says_what_it_is(self):
+        world = World().run(60).run(20, 'cards')
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('ok', True))
+        world.run(120, 'core')  # One or two bad tables must not cost the help.
+        self.assertEqual(len(world.reloads), 1)
+        world = World().run(60).run(600, 'cards')
+        self.assertEqual((world.recovery.state, world.reloads, world.outages), ('cards', [], []))
+        world.chatter = 0  # Unique again, and nobody is using the network.
+        world.run(70, None)
+        self.assertEqual(world.recovery.state, 'ok')
+        world = World().run(40, 'cards')  # From the very first reading on.
+        self.assertEqual(world.recovery.state, 'cards')
+        world = World().run(60).run(20, 'core').run(10, 'cards').run(10, 'core')
+        self.assertEqual(world.reloads, [])
+
+    def test_another_tunnel_is_looked_at_twice_and_then_left_alone(self):
+        world = World().run(60).run(10, 'multiple')
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('ok', True))
+        world.run(120, 'core')
+        self.assertEqual(len(world.reloads), 1)
+        world = World().run(60).run(20, 'multiple')
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('multiple', False))
+        world.run(600)
+        self.assertEqual((world.reloads, world.outages), ([], []))
+        world.run(60, None)
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('ok', True))
+        self.assertEqual(len({nr.STATES[k] for k in ('multiple', 'cards', 'settings', 'paused', 'unknown', 'off')}), 6)
+
+    def test_switched_off_tunnel_is_respected(self):
+        world = World()
+        world.answer = 'toggle'
+        world.run(60).run(7200, 'tunnel')
+        self.assertEqual(len(world.reloads), 1)
+        self.assertOutage(world, result='user')
+        world.run(3600, 'client')
+        self.assertEqual(world.recovery.state, 'paused')
+        world.run(120, None)
+        self.assertEqual(world.recovery.state, 'ok')
+
+    def test_hidden_window_asks_for_a_hand(self):
+        world = World()
+        world.answer = 'hidden'
+        world.run(60).run(600, 'stuck')
+        self.assertOutage(world, action='manual', result='ongoing')
+
+    def test_unreadable_state_is_not_a_fault(self):
+        world = World().run(60).run(3600, 'unknown')
+        self.assertEqual((world.reloads, world.outages), ([], []))
+
+    def test_idle_computer_is_not_probed(self):
+        world = World().run(120)
+        world.chatter = 0
+        count = len(world.probes)
+        world.run(3600)
+        self.assertEqual(len(world.probes), count)
+        world.chatter = 2000
+        world.run(3600)
+        self.assertLessEqual(len(world.probes) - count, 61)
+
+    def test_three_days_of_mixed_trouble_without_one_false_restart(self):
+        self.assertEqual(replay(3, 7)['false'], 0)
+
+
+def replay(days, seed):
+    """Random faults, single lost tests, network changes, sleeps and idle hours."""
+    pick = random.Random(seed)
+    world = World()
+    world.blip = lambda: pick.random() < .02
+    injected = 0
+    world.run(60)
+    while world.now < days * 86400:
+        world.chatter = pick.choice((0, 2000, 2000))
+        world.flow = pick.choice((0, 500, 400_000))
+        world.run(pick.randrange(600, 10800), None)
+        event = pick.randrange(6)
+        if event == 0:
+            world.tick(pick.randrange(600, 30000))
+        elif event == 1:
+            world.key += 1
+        elif event == 2:
+            for _ in range(8):
+                world.families = frozenset({'ipv4'}) if world.families == BOTH else BOTH
+                world.key += 1
+                world.tick()
+            world.families = BOTH
+        elif event == 3:
+            world.run(10, pick.choice(('stuck', 'dns', 'tunnel')))
+        else:
+            injected += 1
+            world.chatter, world.flow = 2000, 0
+            world.run(400, pick.choice(('stuck', 'dns', 'core', 'tunnel', 'route', 'proxy')))
+    world.run(600, None)
+    return dict(injected=injected, outages=len(world.outages), reloads=len(world.reloads), false=world.false_cuts,
+                recovered=sum(o['result'] == 'recovered' for o in world.outages),
+                worst=max(o['seconds'] for o in world.outages), steps=int(world.now / 10))
+
+
+class FilesTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.files = nr.Files(Path(folder.name))
+
+    def test_status_says_off_stopped_or_the_current_state(self):
+        self.assertEqual(nr.status(self.files), dict(mode='off', state='off', cause=None, seen=None))
+        self.files.write('settings.json', {'mode': 'recover'})
+        self.assertEqual(nr.status(self.files)['state'], 'stopped')
+        with patch.object(nr.time, 'time', lambda: 1000):
+            self.files.write('state.json', dict(state='down', cause='dns', time=990))
+            self.assertEqual(nr.status(self.files), dict(mode='recover', state='down', cause='dns', seen=None))
+        with patch.object(nr.time, 'time', lambda: 2000):
+            self.assertEqual(nr.status(self.files)['state'], 'stopped')
+
+    def test_history_is_bounded_updates_in_place_and_holds_plain_fields(self):
+        for i in range(250):
+            row = dict(start=i, cause='dns', action='none', seconds=1, result='ongoing')
+            self.files.journal(row)
+            self.files.journal({**row, 'action': 'reload', 'seconds': 30, 'result': 'recovered'})
+        rows = nr.history(self.files)
+        self.assertEqual((len(rows), rows[0]['start'], rows[0]['result']), (200, 249, 'recovered'))
+        self.assertEqual(set(rows[0]), {'start', 'cause', 'action', 'seconds', 'result', 'steps'})
+
+    def test_one_damaged_entry_neither_stops_the_start_nor_hides_the_others(self):
+        good = dict(start=5, cause='dns', action='none', seconds=1, result='ongoing')
+        bad = ({}, 3, None, {**good, 'start': 'x'}, {**good, 'cause': '10.0.0.1'})
+        self.files.write('history.json', [*bad, {**good, 'steps': [['a']], 'more': 'C:\\Users'}, *bad])
+        self.files.write('settings.json', {'mode': 'watch'})
+        stop = Event()
+        stop.set()
+        with patch.object(nr, 'Thread'):
+            self.assertEqual(nr.run(self.files, stop), 0)
+        self.assertEqual(nr.history(self.files), [{**good, 'result': 'unknown', 'steps': []}])
+        self.assertNotIn(b'Users', (self.files.folder / 'history.json').read_bytes())
+
+    def test_any_damaged_field_is_skipped_marked_and_never_stops_the_start(self):
+        good = dict(start=5, cause='dns', action='none', seconds=1, result='self', steps=[[0, 'reload', None]])
+        for name in good:
+            for value in ([], {}, [[]], [[0, [], None]], [[0, 'reload', []]], None, 1.5, True, 'x'):
+                if (name, value) == ('steps', []):
+                    continue  # Nothing wrong with it.
+                with self.subTest(name=name, value=value):
+                    self.files.write('history.json', [good, {**good, 'start': 6, name: value}, {**good, 'start': 7}])
+                    self.files.write('settings.json', {'mode': 'watch'})
+                    stop = Event()
+                    stop.set()
+                    with patch.object(nr, 'Thread'):
+                        self.assertEqual(nr.run(self.files, stop), 0)
+                    rows = nr.history(self.files)
+                    self.assertEqual([r for r in rows if r['start'] != 6], [{**good, 'start': 7}, good])
+                    self.assertEqual(nr.damaged(self.files), 1)
+                    self.files.journal({**good, 'start': 8})  # Stored without the damaged one, but marked.
+                    self.assertEqual((nr.damaged(self.files), nr.history(self.files)[0]['start']), (1, 8))
+        for name in ('state', 'cause', 'hold', 'checks', 'seen', 'time'):
+            self.files.write('state.json', {'state': 'ok', 'cause': None, 'time': int(nr.time.time()), name: [{}]})
+            nr.status(self.files)
+
+    def test_the_longest_possible_history_is_kept_and_read(self):
+        steps = [[172000 + i, 'manual', False] for i in range(50)]
+        row = dict(cause='stuck', action='manual', seconds=172800, result='ongoing', steps=steps)
+        for i in range(230):
+            self.files.journal({**row, 'start': 1700000000 + i * 180000})
+        rows = nr.history(self.files)
+        self.assertEqual((len(rows), rows[0]['start'], rows[0]['steps']), (200, 1700000000 + 229 * 180000, steps))
+        with patch.object(nr, 'LIMIT', 20000):  # Too large after all: the oldest go, never all of them.
+            self.files.journal({**row, 'start': 1800000000})
+        self.assertLess((self.files.folder / 'history.json').stat().st_size, 20001)
+        self.assertEqual(nr.history(self.files)[0]['start'], 1800000000)
+        self.assertGreater(len(nr.history(self.files)), 5)
+
+    def test_entries_wait_while_the_file_is_held_by_another_program(self):
+        row = dict(start=1, cause='dns', action='none', seconds=1, result='self', steps=[])
+        self.files.journal(row)
+        with patch.object(Path, 'read_bytes', side_effect=PermissionError):
+            self.files.journal({**row, 'start': 2})
+        with patch.object(nr.os, 'replace', side_effect=PermissionError):
+            self.files.journal({**row, 'start': 3, 'result': 'ongoing'})
+            self.files.journal({**row, 'start': 3})
+        self.files.flush()
+        self.assertEqual([(r['start'], r['result']) for r in nr.history(self.files)], [(3, 'self'), (2, 'self'), (1, 'self')])
+
+    def test_gaps_are_read_apart_from_outages(self):
+        row = dict(start=5, cause='dns', action='none', seconds=1, result='ongoing')
+        self.files.journal(row)
+        self.files.journal({**row, 'cause': nr.GAP_ROW, 'seconds': 300, 'result': 'unknown'})
+        self.files.journal({**row, 'start': 400})
+        self.assertEqual([r['start'] for r in nr.history(self.files)], [400, 5])
+        self.assertEqual(nr.gaps(self.files), [dict(start=5, seconds=300)])
+
+    def test_a_silent_reader_is_shown_as_unknown_while_the_program_is_alive(self):
+        self.files.write('settings.json', {'mode': 'watch'})
+        clock, stop = Mock(t=1000.0), Event()
+        clock.time = clock.monotonic = lambda: clock.t
+
+        def get(_, timeout):
+            clock.t += timeout
+            if clock.t == 1005:
+                return 1005, Reading('ready', 1, 100, 10, 0), BOTH, 1, False
+            if clock.t == 1050:
+                seen.append(nr.status(self.files))
+            if clock.t >= 1305:
+                stop.set()
+            raise nr.queue.Empty
+        seen = []
+        with (patch.object(nr, 'Thread'), patch.object(nr, 'time', clock), patch.object(nr.Inbox, 'get', get),
+              patch.object(nr.net_probe, 'probe', lambda: 'ok')):
+            nr.run(self.files, stop)
+            self.assertEqual(seen[0]['state'], 'ok')
+            self.assertEqual(nr.status(self.files), dict(mode='watch', state='unknown', cause=None, seen=1005))
+
+    def test_damaged_files_read_as_empty(self):
+        for name in ('history.json', 'state.json', 'adapters.json'):
+            (self.files.folder / name).write_bytes(b'{[')
+        self.assertEqual((nr.history(self.files), nr.status(self.files)['mode']), ([], 'off'))
+
+    def test_damaged_settings_are_never_shown_as_switched_off(self):
+        for text in ('{', '', '[]', '3', '{"mode":"broken"}', '{"mode":["watch"]}', '{"mode":null}'):
+            with self.subTest(text=text):
+                (self.files.folder / 'settings.json').write_text(text)
+                now = nr.status(self.files)
+                self.assertEqual((now['mode'], now['state']), (None, 'settings'))
+                self.assertIn('读不出来', nr.STATES[now['state']])
+                self.assertEqual((self.files.folder / 'settings.json').read_text(), text)
+        with patch.object(Path, 'read_bytes', side_effect=PermissionError):
+            self.assertEqual(nr.status(self.files)['state'], 'settings')
+
+    def test_a_start_with_damaged_settings_says_so_and_changes_nothing(self):
+        mark, told = self.files.folder / 'settings.json', []
+        mark.write_text('{')
+        with (patch.object(nr.time, 'sleep'), patch('machine_runtime._box', lambda text, _: told.append(text)),
+              patch.object(nr, 'Inbox', side_effect=AssertionError('started'))):
+            self.assertEqual(nr.run(self.files, Event()), 1)
+            self.assertEqual((len(told), mark.read_text()), (1, '{'))
+            self.assertIn('读不出来', told[0])
+            mark.unlink()  # Never chosen: off, and nothing to say.
+            self.assertEqual((nr.run(self.files, Event()), len(told)), (1, 1))
+        # Busy for a moment is not damaged.
+        mark.write_text('{"mode":"watch"}')
+        read = Mock(side_effect=[None, None, 'watch'])
+        with patch.object(nr.time, 'sleep'), patch('machine_runtime._box', side_effect=AssertionError):
+            self.assertEqual(nr._readable(self.files, lambda: False, read), 'watch')
+
+    def replay(self, samples, stop_at=None, mode='recover', probe=lambda: 'ok', rules=lambda: False):
+        """The real loop on a fake clock. samples: (time, reason). Nothing arrives in between."""
+        clock, stop, restarts, left = Mock(t=0.0), Event(), [], list(samples)
+        clock.time = clock.monotonic = lambda: clock.t
+
+        def get(_, timeout):
+            if not left:
+                stop.set()
+                raise nr.queue.Empty
+            if left[0][0] > clock.t + timeout:
+                clock.t += timeout
+                raise nr.queue.Empty
+            at, why = left.pop(0)
+            clock.t = at
+            if at == stop_at:
+                stop.set()
+            return (at, Reading(why) if why != 'ready' else Reading('ready', 1, int(at) * 200, 0, 0), BOTH, 42, False)
+        self.files.write('settings.json', {'mode': mode})
+        with (patch.object(nr, 'Thread'), patch.object(nr, 'time', clock), patch.object(nr.Inbox, 'get', get),
+              patch.object(nr, '_rules_on', rules), patch.object(nr.net_probe, 'probe', probe),
+              patch.object(nr, '_reload', lambda *_: restarts.append(clock.t) or 'requested')):
+            self.assertEqual(nr.run(self.files, stop), 0)
+        return restarts
+
+    def test_a_missing_reading_starts_the_count_again_and_a_slow_one_does_not(self):
+        healthy = [(t, 'ready') for t in range(10, 61, 10)]
+        for hole, restarts in ((10, [90]), (15, [95]), (19.5, [99.5]), (20, []), (20.5, []), (30, [])):
+            with self.subTest(hole=hole):
+                self.assertEqual(self.replay([*healthy, (70, 'core'), (80, 'core'), (80 + hole, 'core')]), restarts)
+        # A computer on which every single reading takes 19 seconds still gets its help.
+        slow = [(t, 'ready' if t < 100 else 'core') for t in range(19, 250, 19)]
+        self.assertEqual(len(self.replay(slow)), 1)
+
+    def test_nothing_is_restarted_together_with_or_after_a_stop(self):
+        samples = [*[(t, 'ready') for t in range(10, 61, 10)], *[(t, 'core') for t in range(70, 121, 10)]]
+        self.assertEqual(self.replay(samples), [90])
+        for stop_at in (70, 80, 90):
+            self.files.write('history.json', [])
+            self.assertEqual(self.replay(samples, stop_at=stop_at), [])
+            self.assertEqual(nr.history(self.files), [])  # Not even begun.
+        # The stop arrives inside the last step: while the name cache is cleared, or during the
+        # connection test or the look at the old rules, each of them right before the restart.
+        mark, world = self.files.folder / 'stop', [(t, 'ready') for t in range(10, 200, 10)]
+        for moment in (None, 'flush', 'probe', 'rules'):
+            with self.subTest(moment=moment):
+                mark.unlink(missing_ok=True)
+                flushed = []
+
+                def at(name, answer):
+                    if name == 'flush':
+                        flushed.append(1)
+                    if name == moment and flushed:
+                        mark.touch()
+                    return answer
+                with (patch.object(nr.v2rayn, '_powershell', lambda _: at('flush', 'cleared')),
+                      patch.object(nr.Recovery, '_judge', lambda _, now, *__: 'ok' if now < 65 else 'dns')):
+                    restarts = self.replay(world, probe=lambda: at('probe', 'dns'), rules=lambda: at('rules', False))
+                self.assertEqual((bool(restarts), mark.exists(), bool(flushed)), (not moment, bool(moment), True))
+
+    def test_shared_adapter_numbers_are_kept_without_names(self):
+        twin = dict(id=10, kind='other', state='Up', hidden=True, ref='0a1b2c3d')
+        bad = ({**twin, 'ref': 'Wi-Fi of Somebody'}, {**twin, 'state': '10.0.0.1'}, {**twin, 'kind': 'x'}, 3, {})
+        rows = nr._twins({'twins': [twin, {**twin, 'hidden': None, 'name': 'secret'}, *bad]})
+        self.assertEqual(rows, [[10, 'other', 'Up', True, '0a1b2c3d'], [10, 'other', 'Up', False, '0a1b2c3d']])
+        self.assertEqual([nr._twins(x) for x in (None, {}, {'twins': 3})], [[], [], []])
+        for i in range(60):
+            self.files.note_twins([[i // 2, 'other', 'Up', False, '0a1b2c3d']])
+        kept = self.files.read('adapters.json', [])
+        self.assertEqual((len(kept), kept[-1][1][0][0]), (20, 29))
+
+    def test_loop_survives_a_failing_step_and_stops_on_request(self):
+        self.files.write('settings.json', {'mode': 'watch'})
+        self.files.journal(dict(start=1, cause='dns', action='none', seconds=1, result='ongoing'))
+        calls = []
+
+        def produce(inbox, stop):
+            for _ in range(3):
+                super(nr.Inbox, inbox).put((nr.time.monotonic(), Reading('ready'), BOTH, 1, False))
+                stop.wait(.05)
+            (self.files.folder / 'stop').write_bytes(b'stop')
+
+        def step(*_):
+            calls.append(1)
+            raise RuntimeError
+        with patch.object(nr, '_produce', produce), patch.object(nr.Recovery, 'step', step):
+            self.assertEqual(nr.run(self.files, Event()), 0)
+        self.assertGreaterEqual(len(calls), 1)
+        # A program whose own steps fail knows nothing. It must not go on showing the last state.
+        self.assertEqual(json.loads((self.files.folder / 'state.json').read_bytes())['state'], 'unknown')
+        self.assertEqual(nr.history(self.files)[0]['result'], 'unknown')
+
+
+class ChangeTests(unittest.TestCase):
+    """Switching the mode while the scheduler refuses. The task is a stand-in."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name) / 'Recovery'
+        self.files = nr.Files(self.home)
+        self.registered = self.running = False
+        self.broken = {}  # How often an action still fails.
+        for target, name, value in ((nr, 'home', lambda: self.home), (nr, '_task', self.task),
+                                    (config_snapshot, 'check_ancestors', lambda _: None)):
+            mock = patch.object(target, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def task(self, _, action):
+        if self.broken.get(action, 0):
+            self.broken[action] -= 1
+            raise OSError(action)
+        if action in ('absent', 'register'):
+            self.assertFalse(self.registered)
+        self.registered = action == 'register' or self.registered and action != 'remove'
+        self.running = action == 'run' or self.running and action != 'remove'
+
+    def mode(self):
+        return self.files.read('settings.json', {}).get('mode')
+
+    def test_a_failed_change_returns_to_the_old_setting_and_program(self):
+        nr.enable('exe', 'watch')
+        for action in ('remove', 'absent', 'register', 'run'):
+            with self.subTest(action=action):
+                self.broken = {action: 1}
+                with self.assertRaises(OSError):
+                    nr.enable('exe', 'recover')
+                self.assertEqual((self.mode(), self.registered, self.running), ('watch', True, True))
+                self.assertFalse((self.home / 'stop').exists())
+        nr.enable('exe', 'recover')
+        self.assertEqual((self.mode(), self.running), ('recover', True))
+
+    def test_a_scheduler_that_keeps_refusing_does_not_lose_the_choice(self):
+        nr.enable('exe', 'watch')
+        self.broken = {'register': 9}
+        with self.assertRaises(OSError):
+            nr.enable('exe', 'recover')
+        self.assertEqual((self.mode(), nr.status(self.files)['state']), ('watch', 'stopped'))
+
+    def test_a_rollback_that_fails_as_well_still_returns_to_the_old_setting(self):
+        # The first failure, and then every removal fails too.
+        for action in ('register', 'run'):
+            for again in (1, 2, 9):
+                with self.subTest(action=action, again=again):
+                    self.broken, self.registered, self.running = {}, False, False
+                    nr.enable('exe', 'watch')
+                    begun = []
+
+                    def task(exe, what):
+                        if what == action and not begun:
+                            begun.append(1)
+                            self.broken = {'remove': again}
+                            raise OSError(what)
+                        return self.task(exe, what)
+                    with patch.object(nr, '_task', task), self.assertRaisesRegex(OSError, action):
+                        nr.enable('exe', 'recover')
+                    self.assertEqual((self.mode(), self.registered, self.running), ('watch', True, True))
+                    self.assertFalse((self.home / 'stop').exists())
+
+    def test_a_program_that_does_not_end_keeps_its_stop_mark_which_expires(self):
+        nr.enable('exe', 'watch')
+        real, self.broken = self.task, {'remove': 9}
+
+        def task(exe, what):
+            return b'yes' if what == 'active' else real(exe, what)
+        with patch.object(nr, '_task', task), patch.object(nr.time, 'sleep'), self.assertRaises(OSError):
+            nr.enable('exe', 'recover')
+        mark = self.home / 'stop'
+        self.assertEqual((self.mode(), mark.exists()), ('watch', True))
+        nr._expire(mark)
+        self.assertTrue(mark.exists())  # Just written: an order to the program that runs now.
+        nr.os.utime(mark, (1, 1))
+        nr._expire(mark)
+        self.assertFalse(mark.exists())
+
+    def test_a_failed_first_start_leaves_nothing_behind(self):
+        for action in ('register', 'run'):
+            self.broken = {action: 1}
+            with self.assertRaises(OSError):
+                nr.enable('exe', 'watch')
+            self.assertEqual((self.home.exists(), self.registered), (False, False))
+
+
+class LiveCheckTests(unittest.TestCase):
+    """The Windows check must not pass when nothing was loaded or nothing was read."""
+
+    def setUp(self):
+        if not (Path(__file__).parent / 'tools').is_dir():
+            self.skipTest('tools/ is not part of the release package')
+
+    def test_one_page_that_does_not_load_fails_the_check(self):
+        source = (Path(__file__).parent / 'tools/ci/recovery_live.py').read_text(encoding='utf-8')
+        loop = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.While) and '120' in ast.unparse(n.test))
+        code = compile(ast.Module([loop], []), 'loop', 'exec')
+        for broken in (None, 0, 7):
+            clock, calls = Mock(t=0), []
+
+            def run(command, check=False, **_):
+                calls.append(command)
+                if len(calls) - 1 == broken and check:
+                    raise subprocess.CalledProcessError(35, command)
+            clock.monotonic = lambda: clock.t
+            clock.sleep = lambda seconds: setattr(clock, 't', clock.t + seconds)
+            with self.subTest(broken=broken), self.assertRaises(
+                    subprocess.CalledProcessError) if broken is not None else nullcontext():
+                exec(code, dict(time=clock, subprocess=Mock(run=run), begin=0))
+                self.assertGreaterEqual(len(calls), 20)
+
+    def test_too_few_pages_or_repeated_second_tries_fail_the_check(self):
+        from tools.ci import recovery_live as live
+        for answers in ([b'0'] * 10, [b'0'] * 20 + [b'1']):
+            live.enough(answers)
+        for answers in ([], [b'0'] * 9, [b'0'] * 20 + [b'1'] * 2, [b''] * 20):
+            with self.subTest(answers=answers), self.assertRaises(AssertionError):
+                live.enough(answers)
+        with patch.object(live.subprocess, 'run', lambda command, **_: Mock(stdout=b'1\r\n')):
+            with live.noted() as pages:
+                live.subprocess.run(['curl.exe'])
+                live.subprocess.run(['powershell.exe'])
+            self.assertEqual(pages, [b'1'])
+
+    def test_a_reader_that_stands_still_fails_the_check(self):
+        from tools.ci.recovery_live import longest_hole
+        self.assertEqual(longest_hole([995, 1005, 1005, 1015, 1030], 1000, 1040), 15)
+        self.assertEqual(longest_hole([None, None], 1000, 1120), 120)
+        self.assertEqual(longest_hole([1005] * 20, 1000, 1120), 115)
+
+
+class OwnTunnelTests(unittest.TestCase):
+    def data(self, own=True):
+        return dict(cards=[dict(id=5, kind='tun', state='Up', target=True, own=own)], ownedCores=[11],
+                    sessionCores=[11, 12], apps=[dict(name='v2rayn', id=10), dict(name='xray', id=11),
+                                                 dict(name='sing-box', id=12)])
+
+    def test_workbench_core_is_set_aside_only_with_its_own_adapter(self):
+        data, own = nr.own_tunnel(self.data())
+        self.assertTrue(own)
+        self.assertEqual((data['sessionCores'], [a['id'] for a in data['apps']]), ([11], [10, 11]))
+        data, own = nr.own_tunnel(self.data(own=False))
+        self.assertFalse(own)
+        self.assertEqual(data['sessionCores'], [11, 12])
+        self.assertEqual(nr.own_tunnel({'samplingGap': True}), ({'samplingGap': True}, False))
+
+
+if __name__ == '__main__':
+    import sys
+    print(replay(int(sys.argv[1]), 1)) if len(sys.argv) > 1 else unittest.main()
