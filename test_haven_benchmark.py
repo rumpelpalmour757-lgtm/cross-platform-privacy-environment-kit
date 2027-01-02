@@ -58,12 +58,3 @@ class BenchmarkChecks(unittest.TestCase):
             self.assertEqual(broken["completed"], 0)
             self.assertEqual(broken["errors"]["client_ValueError"], 2)
             self.assertIsNone(broken["p99_us"])
-
-
-    def test_account_uses_the_same_verification_and_releases_connections(self):
-        result = asyncio.run(self.bench.loopback(1, 2, 1024, .25, account=True))
-        self.assertEqual(result["accepted"], 2)
-        self.assertEqual(result["completed"] + result["missed_slots"], 8)
-        self.assertEqual(result["errors"], {})
-        self.assertGreaterEqual(result["synthetic_checks"], 1)
-        self.assertEqual(result["ok"], result["missed_slots"] == 0)

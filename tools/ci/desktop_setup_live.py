@@ -1,5 +1,6 @@
 """Install, fail, open and remove the real one-file Windows setup on a disposable GitHub runner."""
 import base64
+from contextlib import contextmanager
 import ctypes as c
 import hashlib
 import http.client
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -167,6 +169,38 @@ def update():
     run(SETUP, 0)
 
 
+def guards_running():
+    return powershell("Get-ScheduledTask | Where-Object TaskName -eq 'ClaudeHavenAccountGuard' | ForEach-Object TaskName")
+
+
+@contextmanager
+def old_guard(toolkit):
+    """The dedicated account guard, set up by the published v0.9.0's own code. Yields a way to ask that code."""
+    def ask(code):
+        return subprocess.run([PYTHON, '-I', '-B', '-c', f"import sys; sys.path.insert(0, {str(toolkit)!r}); sys.frozen = True\n"
+                               "import machine_setup as setup\npolicy = setup.platform_filter()\n" + code],
+                              check=True, capture_output=True, text=True, timeout=120).stdout.strip()
+    powershell(r"""
+$bytes = [byte[]]::new(32)
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+$secret = ConvertTo-SecureString ('a9Z!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
+$user = New-LocalUser -Name HavenProtected -Password $secret -Description 'Claude Haven dedicated account'
+$group = Get-LocalGroup -SID 'S-1-5-32-545'
+if ($user.SID.Value -notin @(Get-LocalGroupMember -Group $group | ForEach-Object { $_.SID.Value })) {
+    Add-LocalGroupMember -Group $group -Member $user
+}
+""")
+    try:
+        with socket.socket() as offline:  # A local proxy that never answers, so the guard stays closed.
+            offline.bind(('127.0.0.1', 0))
+            ask(f"from pathlib import Path\nsetup.provision(Path({str(EXE)!r}), {offline.getsockname()[1]}, '8.8.8.8')")
+            yield ask
+        assert powershell("(Get-LocalUser -Name HavenProtected).Enabled") == 'True'
+    finally:
+        powershell('Remove-LocalUser -Name HavenProtected')
+
+
 def update_from_release():
     """v0.9.0 as published: a failure brings it back, success replaces it without its original archive."""
     data = urllib.request.urlopen(OLD[0], timeout=60).read()
@@ -182,7 +216,13 @@ def update_from_release():
     time.sleep(10)
     fresh_status()
     half_copied()
-    run(SETUP, 0)
+    toolkit, = folder.rglob('Toolkit')
+    with old_guard(toolkit) as guard:
+        assert guard('print(policy.verify())') == 'True' and 'ClaudeHavenAccountGuard' in guards_running()
+        run(SETUP, 0, '专用账户保护已经撤掉')
+        assert guard('print(policy.verify())') == 'False' and not guards_running()
+        assert not (PROGRAMS / 'ClaudeHavenAccountGuard').exists() and not (FOLDER / '专用保护.exe').exists()
+        print('PASS the update takes back the account guard of v0.9.0 first, and keeps the account', flush=True)
     assert EXE.stat().st_ino != marker and listed() and all(link.exists() for link in LINKS)
     fresh_status()
     run(FOLDER / '卸载.exe', 0)
@@ -331,7 +371,8 @@ def pages():
         assert startup() == f'"{EXE}" --boot-check', startup()
         assert seen['title'] and '正在' not in seen['title'], seen
         assert '备好了' in seen['backup'] or '已经备份' in seen['backup'], seen
-        assert '全局路由' in seen['phone'], seen
+        assert '全局路由' in seen['phone'] and '导出同一套分流规则' in seen['phone'], seen
+        assert seen['whole'][0] == '没设置' and '整机分流' in seen['whole'][1] and '旧版工具' not in seen['settings'], seen
         (settings / 'guiNConfig.json').write_text('{"made": "damaged"}')
         text = tour('restore')['toast']
         assert '已经还原' in text and 'for this test' in (settings / 'guiNConfig.json').read_text(), text
@@ -670,24 +711,6 @@ def network():
     print('PASS the uninstaller keeps the program while its network profile is active', flush=True)
 
 
-def account():
-    powershell(r"""
-$bytes = [byte[]]::new(32)
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-$rng.GetBytes($bytes)
-$secret = ConvertTo-SecureString ('a9Z!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
-$user = New-LocalUser -Name HavenProtected -Password $secret -Description 'Claude Haven dedicated account'
-$group = Get-LocalGroup -SID 'S-1-5-32-545'
-if ($user.SID.Value -notin @(Get-LocalGroupMember -Group $group | ForEach-Object { $_.SID.Value })) {
-    Add-LocalGroupMember -Group $group -Member $user
-}
-""")
-    try:
-        subprocess.run([sys.executable, '-I', '-B', HERE / 'desktop_guard_live.py'], check=True, timeout=300)
-    finally:
-        powershell('Remove-LocalUser -Name HavenProtected')
-
-
 def main():
     sys.path[:0] = [str(HERE.parents[1]), str(HERE)]
     absent()
@@ -706,17 +729,15 @@ def main():
         assert all(link.exists() for link in LINKS)
         entry = listed()
         assert entry['UninstallString'] == f'"{FOLDER / "卸载.exe"}"' and entry['DisplayName'] == 'Claude Haven', entry
-        run(FOLDER / '专用保护.exe', 30)
         before = fresh_status()
         time.sleep(28)
         assert fresh_status() > before
-        print('PASS Settings entry, guard tool refusal and background check', flush=True)
+        print('PASS Settings entry and background check', flush=True)
         update()
         first_run()
         pages()
         network()
         recovery()
-        account()
     finally:
         run(FOLDER / '卸载.exe', 0)
     absent()

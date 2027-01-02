@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections import Counter
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, suppress
 import hashlib
 import json
 import math
@@ -138,42 +138,7 @@ async def exchange(reader, writer, frame):
         raise ValueError("payload mismatch")
 
 
-@asynccontextmanager
-async def account_guard(errors, **options):
-    """Same payload and timing checks, with the launcher and verified port active."""
-    import os
-    from haven_session import SessionGuard, supervise
-    from haven_start import contact
-    key = os.urandom(32)
-    service = SessionGuard(key, automatic=True, **options)
-    # Only the OS policy and external observations are synthetic.
-    task = asyncio.create_task(supervise(service, lambda: True))
-
-    async def beat():
-        while True:
-            await asyncio.sleep(5)
-            if not await asyncio.to_thread(contact, key, service.port):
-                errors["heartbeat_refused"] += 1
-    tasks = [task]
-    try:
-        deadline = time.monotonic() + 15
-        while True:
-            if task.done() or time.monotonic() >= deadline:
-                raise RuntimeError("account guard did not come up")
-            if service.port and await asyncio.to_thread(contact, key, service.port):
-                break
-            await asyncio.sleep(.05)
-        tasks.append(asyncio.create_task(beat()))
-        yield service
-        if any(member.done() for member in tasks):
-            errors["heartbeat_or_policy_stopped"] += 1
-    finally:
-        for member in tasks:
-            member.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-
-async def loopback(seconds, connections, size, interval, *, account=False):
+async def loopback(seconds, connections, size, interval):
     """Verify every frame over real persistent sockets. No fallback or reconnection."""
     times = Counter()
     errors = Counter()
@@ -245,8 +210,7 @@ async def loopback(seconds, connections, size, interval, *, account=False):
         stack.enter_context(patch.object(guard.taipei_time, "check", new=lambda: {"matched": True}))
         stack.enter_context(patch.object(guard, "probe_exit", new=exit_check))
         options = dict(proxy_port=upstream_port, expected_ip=fixture, listen_port=0)
-        context = account_guard(errors, **options) if account else guard.Guard(**options)
-        service = await stack.enter_async_context(context)
+        service = await stack.enter_async_context(guard.Guard(**options))
         clients = []
         for _ in range(connections):
             reader, writer = await asyncio.wait_for(asyncio.open_connection(guard.LOOPBACK, service.port), TIMEOUT)
@@ -288,7 +252,7 @@ async def loopback(seconds, connections, size, interval, *, account=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=["stream", "soak", "account", "policy", "record", "lines"])
+    parser.add_argument("mode", choices=["stream", "soak", "policy", "record", "lines"])
     parser.add_argument("--samples", type=int, default=100000)
     parser.add_argument("--seconds", type=int, default=15)
     parser.add_argument("--connections", type=int, default=16)
@@ -304,12 +268,8 @@ def main(argv=None):
     elif args.mode in ("policy", "record"):
         data = sample_workload(args.mode, args.samples)
     else:
-        data = asyncio.run(loopback(args.seconds, args.connections, args.bytes, 0 if args.mode == "stream" else 0.25,
-                                    account=args.mode == "account"))
+        data = asyncio.run(loopback(args.seconds, args.connections, args.bytes, 0 if args.mode == "stream" else 0.25))
         data["wall_target_s"] = args.seconds
-        if args.mode == "account":
-            data["session_sha256"] = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-                                      for name in ("haven_session.py", "haven_start.py")}
     data.update(mode=args.mode, system=platform.system(),
                 python=platform.python_version(), real_tun=False,
                 sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in CORE},

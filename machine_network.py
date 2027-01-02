@@ -25,15 +25,12 @@ RECOVERY = ('--recovery-on', '--recovery-watch', '--recovery-off',
 
 
 def launch(command):
-    if sys.platform != 'win32' or command not in (INSTALL, UNDO, '--guard-install', '--guard-remove', *RECOVERY):
+    if sys.platform != 'win32' or command not in (INSTALL, UNDO, *RECOVERY):
         return False
     python, exe = workbench_deploy.runtime_paths()
     api = ctypes.WinDLL('shell32').ShellExecuteW
     api.restype = ctypes.c_void_p
     arguments = workbench_deploy.arguments(exe, command)
-    if workbench_deploy._frozen() and command == '--guard-install':
-        # The packaged helper also offers to create the dedicated account first.
-        python, arguments = exe.with_name('专用保护.exe'), None
     return (api(None, 'runas', str(python), arguments, str(exe.parent), 1) or 0) > 32
 
 
@@ -72,30 +69,37 @@ def describe(data):
     return '\n'.join(details)
 
 
-def profile_status():
-    head = '当前权限下未见整机配置记录。如已有设置，请在管理员向导中核对。'
+PROFILE = {
+    'none': '当前权限下未见整机配置记录。如已有设置，请在管理员向导中核对。',
+    'live': '整机任务运行中，双栈抽查路由和隧道 DNS 已就位。出口需另行核对。',
+    'active': '整机任务运行中，尚未确认网络就绪。',
+    'idle': '整机任务已配置，当前未运行。可打开配置向导手动启动。',
+    'record': '有整机设置记录，未确认托管隧道。可在向导里查看。',
+    'unread': '整机设置状态待读取，请在管理员向导中核对。',
+}
+
+
+def profile():
     try:
-        if os.path.lexists(runtime.home()):
-            status = runtime.ps(r"""
+        if not os.path.lexists(runtime.home()):
+            return 'none'
+        status = runtime.ps(r"""
 $t = Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -eq 'ClaudeHavenNetwork' }
 if ($t.State -eq 'Running') { Write-Output 'active' }
 elseif ($t) { Write-Output 'idle' }
-""")
-            if status == b'active':
-                try:
-                    live = runtime.connected()
-                except Exception:
-                    live = False
-                head = ('整机任务运行中，双栈抽查路由和隧道 DNS 已就位。出口需另行核对。' if live else
-                        '整机任务运行中，尚未确认网络就绪。')
-            elif status == b'idle':
-                head = '整机任务已配置，当前未运行。可打开配置向导手动启动。'
-            else:
-                head = '有整机设置记录，未确认托管隧道。可在向导里查看。'
-            return head
+""").decode()
+        if status != 'active':
+            return status or 'record'
+        try:
+            return 'live' if runtime.connected() else 'active'
+        except Exception:
+            return 'active'
     except Exception:
-        head = '整机设置状态待读取，请在管理员向导中核对。'
-    return head
+        return 'unread'
+
+
+def profile_status():
+    return PROFILE[profile()]
 
 
 def _exit():
@@ -226,11 +230,10 @@ def _wizard(root, exe, command):
         if not os.path.lexists(runtime.home()):
             info('未发现本应用的整机配置，无需撤销。')
             return 0
-        if not confirm('停止本应用管理的整机隧道并撤销其设置？网络可能短暂中断。'
-                       '启用了专用账户保护时，请先注销该账户。'):
+        if not confirm('停止本应用管理的整机隧道并撤销其设置？网络可能短暂中断。'):
             return 2
         wait(lambda _: runtime.remove(exe))
-        info('本应用的整机配置已撤销。已有代理、专用账户保留。')
+        info('本应用的整机配置已撤销。你的代理软件保留。')
         return 0
 
     if os.path.lexists(runtime.home()):
@@ -239,12 +242,12 @@ def _wizard(root, exe, command):
             info('此前只配置过时区。若要重新配置，请先撤销本应用的设置。')
             return 2
         if runtime.task(exe, record, 'active') == b'yes':
-            info('整机任务正在运行。不会重复启动，可在首页查看运行状态。')
+            info('整机任务正在运行，不会重复启动。可在防护页查看状态。')
             return 2
         if confirm('此前已配置整机隧道。现在手动启动？所有账户网络都会受影响。'
                    '请确认当前没有其他虚拟网卡、独立隔离环境或第三方守护。'):
             wait(lambda _: runtime.activate(exe, record))
-            info('隧道路由和 DNS 已就位。可从高级工具核对出口。')
+            info('隧道路由和 DNS 已就位。回到 Claude Haven 点重新检查，核对出口。')
             return 0
         return 2
 
@@ -300,7 +303,7 @@ def _wizard(root, exe, command):
         return 2
     wait(lambda step: _apply(exe, data, proxy, change_zone, step))
     info(('已确认整机隧道的抽查路由、DNS 设置及出口响应。' if proxy else '已保留原有网络。')
-         + ('已固定台北时区。' if change_zone else '') + '可在首页查看或撤销整机设置。')
+         + ('已固定台北时区。' if change_zone else '') + '可在防护页查看或撤销。')
     return 0
 
 
@@ -324,7 +327,7 @@ def main(command):
     except Exception:
         if root is not None:
             messagebox.showerror(TITLE, '未完成设置。请核对本机权限、已有保护、线路和 GitHub 下载条件。'
-                                 + ('仍有配置记录，请从首页检查或撤销，保留工作台。'
+                                 + ('仍有配置记录，请在防护页检查或撤销，先不要卸载。'
                                     if os.path.lexists(runtime.home()) else '未留下托管配置。'), parent=root)
         return 1
     finally:

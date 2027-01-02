@@ -48,15 +48,12 @@ def exercise():
     import machine_inventory
     import machine_runtime
     import workbench_events
-    import workbench_guard
     import review_window
     import guard_window
-    import haven_start
     python, entry = workbench_deploy.runtime_paths()
     link = workbench_deploy._known(0x19) / 'Claude Haven.lnk'
     assert link.is_file()
     assert not machine_runtime.home().exists()
-    assert not haven_start.dedicated_login()
     print('PASS deployment, protected manifest, shortcut and duplicate refusal', flush=True)
     root = tk.Tk()
     errors = []
@@ -107,7 +104,6 @@ def exercise():
     snapshots()
     network(entry)
     machine_tunnel_live(entry)
-    account(python, entry)
     # Windows refuses to unlink a file still open without delete sharing.
     # The deployment can be removed safely on retry, even without the shortcut.
     with entry.open('rb'):
@@ -161,71 +157,6 @@ def desktop(python, entry):
             process.terminate()
             process.wait(timeout=10)
     print('PASS actual pythonw desktop startup and normal close', flush=True)
-
-
-def account(python, entry):
-    import workbench_deploy as deployment
-    deployment._powershell(r"""
-if (Get-LocalUser -Name HavenProtected -ErrorAction SilentlyContinue) { throw 'Account present' }
-$bytes = [byte[]]::new(32)
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-$secret = ConvertTo-SecureString ('x8G!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
-$user = New-LocalUser -Name HavenProtected -Password $secret -Description 'Claude Haven dedicated account'
-$group = Get-LocalGroup -SID 'S-1-5-32-545'
-if ($user.SID.Value -notin @(Get-LocalGroupMember -Group $group | ForEach-Object { $_.SID.Value })) {
-    Add-LocalGroupMember -Group $group -Member $user
-}
-""")
-    try:
-        # Use pythonw just like the approved wizard. The local upstream has no listener.
-        # Only replace the interactive questions. Use the production WFP rules and service.
-        result = subprocess.run([python, '-I', '-S', '-B', __file__, 'account', entry], timeout=130)
-        if result.returncode:
-            report = Path(os.environ['RUNNER_TEMP']) / 'workbench-account-error.txt'
-            raise AssertionError(report.read_text('ascii') if report.exists() else 'Account worker exited')
-    finally:
-        deployment._powershell("Remove-LocalUser -Name HavenProtected")
-    print('PASS dedicated account rules, startup service, closed upstream and owned removal', flush=True)
-
-
-def account_worker(entry):
-    import socket
-    from unittest.mock import patch
-    sys.path.insert(0, str(entry.parent))
-    sys.argv[:] = [str(entry)]
-    import workbench_guard as guard
-    import haven_start
-    python, receipt = guard._identity()
-    with socket.socket() as reserved:
-        reserved.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        reserved.bind(('127.0.0.1', 0))
-
-        # Exercise the actual wizard rejection path before staging any filters.
-        # A bound but non-listening loopback port cannot reach an external service.
-        from tkinter import messagebox, simpledialog
-        with (patch.object(guard, '_dialog', return_value=True),
-              patch.object(guard.machine_setup, 'local_port', return_value=None),
-              patch.object(simpledialog, 'askinteger', return_value=reserved.getsockname()[1]),
-              patch.object(messagebox, 'askyesno', return_value=True),
-              patch.object(messagebox, 'showerror') as error):
-            assert guard.main(guard.INSTALL) == 1
-            assert error.called and '出口' in error.call_args.args[1]
-        assert not guard.service.home().exists() and not guard.rules.verify()
-        guard._absent_task()
-
-        def confirmed(interpreter):
-            guard.machine_setup.provision(interpreter, reserved.getsockname()[1], '8.8.8.8')
-            return 0
-
-        with patch.object(guard.machine_setup, '_wizard', confirmed):
-            assert guard._install(python, receipt) == 0
-        try:
-            assert guard.rules.verify()
-            assert not haven_start.contact((guard.service.home() / 'launch.key').read_bytes())
-        finally:
-            guard._remove(python, receipt)
-    assert not guard.rules.verify() and not guard.service.home().exists()
 
 
 def network(exe):
@@ -539,16 +470,7 @@ $t = Get-ScheduledTask -TaskPath '\' -TaskName ClaudeHavenNetwork; $i = $t | Get
 
 if __name__ == '__main__':
     hosted()
-    if len(sys.argv) == 3 and sys.argv[1] == 'account':
-        try:
-            account_worker(Path(sys.argv[2]))
-        except Exception as exc:
-            import traceback
-            report = Path(os.environ['RUNNER_TEMP']) / 'workbench-account-error.txt'
-            frames = [f'{Path(f.filename).name} {f.lineno}' for f in traceback.extract_tb(exc.__traceback__)]
-            report.write_text(type(exc).__name__ + ' ' + ' / '.join(frames), encoding='ascii')
-            raise SystemExit(1) from None
-    elif sys.argv[1:] == ['exercise']:
+    if sys.argv[1:] == ['exercise']:
         exercise()
     else:
         prepare()

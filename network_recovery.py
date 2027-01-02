@@ -493,8 +493,8 @@ def _reload(pid, own):
 
 
 def home():
-    import haven_service
-    return haven_service._known(0x26) / 'Claude Haven Recovery'
+    import haven_system
+    return haven_system._known(0x26) / 'Claude Haven Recovery'
 
 
 class Files:

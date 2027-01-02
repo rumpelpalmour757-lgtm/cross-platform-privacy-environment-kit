@@ -35,15 +35,10 @@ def main():
             return 1
         return error('无法确认工作台文件和运行环境。请核实部署记录，未更改网络。')
 
-    import haven_start
     if len(sys.argv) == 1:
-        if haven_start.dedicated_login():
-            if shell.IsUserAnAdmin() or haven_start.main():
-                return error('专用账户或隔离规则未通过核对。请由管理员检查专用保护。')
-            return 0
         import desktop_home
         return desktop_home.main()
-    if len(sys.argv) != 2 or not shell.IsUserAnAdmin() or haven_start.dedicated_login():
+    if len(sys.argv) != 2 or not shell.IsUserAnAdmin():
         return 1
     command = sys.argv[1]
     if command in ('--network-install', '--network-undo', '--network-start'):
@@ -52,9 +47,6 @@ def main():
     if command.startswith(('--recovery-', '--protect-')):
         import network_recovery
         return network_recovery.main(command)
-    if command in ('--guard-install', '--guard-remove'):
-        import workbench_guard
-        return workbench_guard.main(command)
     return 1
 
 

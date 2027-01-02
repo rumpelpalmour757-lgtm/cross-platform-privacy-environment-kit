@@ -69,6 +69,6 @@ def build(app, icon, version, target):
             ], cwd=work, check=True, timeout=120)
             return work / name
 
-        helpers = [compile("GUARD", "专用保护.exe"), compile("REMOVE", "卸载.exe")]
+        helpers = [compile("REMOVE", "卸载.exe")]
         package(work / "package.zip", app, helpers)
         compile("INSTALL", "setup.exe", "/resource:package.zip,HavenPackage").rename(target)

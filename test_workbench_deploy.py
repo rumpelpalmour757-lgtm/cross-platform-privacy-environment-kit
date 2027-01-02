@@ -50,7 +50,7 @@ class WorkbenchDeploymentTests(unittest.TestCase):
                 self.assertFalse(path.name.startswith(('test_', '.')))
                 self.assertNotIn(path.suffix.lower(), {'.exe', '.zip', '.log', '.jsonl', '.bin', '.pyc'})
                 self.assertTrue((root / name).is_file())
-        self.assertTrue({'workbench.py', 'workbench_guard.py', 'workbench_actions.py', 'workbench_events.py',
+        self.assertTrue({'workbench.py', 'workbench_actions.py', 'workbench_events.py',
                          'workbench_deploy.py', 'machine_runtime.py', 'machine_network.py',
                          'desktop_home.py', 'docs/images/logo.png'} <= set(setup.FILES))
 

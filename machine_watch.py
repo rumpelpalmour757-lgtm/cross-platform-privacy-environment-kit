@@ -9,7 +9,7 @@ import time
 
 import exit_check
 from config_snapshot import SnapshotError, check_ancestors, checked_stat
-from haven_session import fixed_taipei, platform_filter
+import taipei_time
 
 NETWORK = {'waiting': '等待可用网络', 'tun': '抽查路由指向虚拟网卡',
            'mixed': '抽查路由同时有直连和虚拟网卡', 'direct': '抽查路由指向普通网卡',
@@ -19,7 +19,7 @@ ZONE = {'taipei': '已固定台北', 'check': '台北时区未确认', 'unknown'
 
 def status_file():
     if sys.platform == 'win32':
-        from haven_service import _known
+        from haven_system import _known
         base = _known(0x26)
     elif sys.platform == 'darwin':
         base = Path('/Library/Application Support')
@@ -28,9 +28,19 @@ def status_file():
     return base / 'Claude Haven' / 'state' / 'status.json'
 
 
+def _platform():
+    if sys.platform == 'win32':
+        import windows_haven as rules
+    elif sys.platform == 'darwin':
+        import macos_haven as rules
+    else:
+        raise OSError
+    return rules
+
+
 def service_identity():
     if sys.platform == 'win32':
-        return platform_filter().current_sid() == 'S-1-5-19'
+        return _platform().current_sid() == 'S-1-5-19'
     if sys.platform == 'darwin':
         import pwd
         return os.geteuid() != 0 and os.geteuid() == pwd.getpwnam('nobody').pw_uid
@@ -61,7 +71,7 @@ class Monitor:
 
     def read(self):
         try:
-            link = platform_filter().network_token()
+            link = _platform().network_token()
         except Exception:
             link = None
         if not isinstance(link, bytes) or not link:
@@ -76,7 +86,7 @@ class Monitor:
             except Exception:
                 network = 'unknown'
             try:
-                zone = 'taipei' if fixed_taipei() is True else 'check'
+                zone = 'taipei' if taipei_time.fixed() is True else 'check'
             except Exception:
                 zone = 'unknown'
             self.result = (network, zone)

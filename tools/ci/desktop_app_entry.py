@@ -1,17 +1,10 @@
 """Entry point for the windowed application, never a general Python interpreter."""
-from contextlib import redirect_stdout
-from io import StringIO
 import json
 import os
 from pathlib import Path
-import platform
-import socket
 import sys
-import tempfile
 
 
-_COLLECT = ["-E", "-s", "-S", "-B", "-X", "utf8"]
-_GUARD = ("--guard-install", "--guard-remove", "--guard-listen", "--guard-supervise")
 _NETWORK = ("--network-install", "--network-undo", "--network-start")
 _RECOVERY = ("--recovery-on", "--recovery-watch", "--recovery-off", "--recovery-run",
              "--protect-normal", "--protect-strict", "--protect-gate", "--protect-off",
@@ -40,52 +33,15 @@ def _emit(text):
     return 0
 
 
-def _child(argv, root):
-    # The source version launches these collectors with sys.executable. In a
-    # frozen process that is this GUI, so dispatch ONLY the exact read-only
-    # modes. Never evaluate the supplied command or run a file passed by path.
-    import live_network as live
-
-    if argv == ["-I", "-S", "-B", "-c", live._LOOKUP, live.HOST + "."]:
-        try:
-            rows = socket.getaddrinfo(live.HOST + ".", 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except TimeoutError:
-            return 3
-        except OSError:
-            return 2
-        return _emit(json.dumps([row[4][0] for row in rows if row[0] in (socket.AF_INET, socket.AF_INET6)]))
-
-    import inspect_unix_network
-    import claude_local_data
-    reply = StringIO()
-    with redirect_stdout(reply):
-        if argv == [*_COLLECT, str(root / "inspect_unix_network.py")]:
-            status = inspect_unix_network.collect(platform.system())
-            if status["status"] == "unsupported_platform":
-                return 2
-            print(json.dumps(status))
-        elif argv[:8] == [*_COLLECT, str(root / "claude_local_data.py"), "audit"]:
-            if claude_local_data.main(argv[7:]) != 0:
-                return 1
-        else:
-            return 2
-    return _emit(reply.getvalue())
-
-
-def _smoke(report):
-    """Offline, no host inventory or production account lookup."""
-    import tkinter as tk
-    import desktop_check
-    import guard_window
-    import review_window
-    import machine_watch
-    import machine_setup
+def _smoke():
+    """Offline. Every part that is only loaded later must be inside the package."""
     import build_routing
+    import haven_window
+    import machine_watch
+    import truststore  # noqa: F401
+    import webview  # noqa: F401
 
-    if not getattr(sys, "frozen", False) or not all(map(callable, (
-        desktop_check.main, guard_window.GuardWindow, review_window.ReviewWindow,
-        machine_watch.run, machine_setup.main,
-    ))):
+    if not getattr(sys, "frozen", False) or not callable(machine_watch.run):
         return 3
     if not build_routing.ecosystem_prefix():
         return 4
@@ -96,50 +52,18 @@ def _smoke(report):
         if (ssl.get_default_verify_paths().cafile != _MAC_CA or not context.cert_store_stats()["x509_ca"]
                 or not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED):
             return 10
-    docs = Path(desktop_check.__file__).resolve().with_name("docs")
-    if any(not (docs / name).is_file() for name in ("index.html", "app.js", "styles.css")):
-        return 5
-    import haven_window
-    import truststore  # noqa: F401
-    import webview  # noqa: F401
     haven_window.core.phones(), haven_window.core.phone_file("iphone")  # Raises when a bundled rule file is missing.
     if any(mark in haven_window.document() for mark in ("/*style*/", "/*script*/")) or not (
             Path(haven_window.__file__).with_name("leak-check.html").is_file()):
         return 11
-    for name in ("audit_client_boundary.py", "claude_local_data.py", "Collect-WindowsEvidence.ps1",
-                 "inspect_unix_network.py", *(["Manage-WindowsKillSwitch.ps1"] if sys.platform == "win32" else [])):
-        if not report._ensure_unlinked_script(report.ROOT / name):
-            return 6
-    # Exercise the real process boundary and result decoding. An empty fixture
-    # cannot read the runner's user profile, settings, login state or history.
-    with tempfile.TemporaryDirectory() as tmp:
-        fixture = Path(tmp).resolve(strict=True)
-        command = [sys.executable, *_COLLECT, str(report.ROOT / "claude_local_data.py"),
-                   "audit", "--config-dir", str(fixture)]
-        result = report.capture_json(command)
-        data = result.get("data", {})
-        if (result.get("status") != "collected" or data.get("files") != 0
-                or data.get("contents_read") is not False or data.get("user_config_present") is not True):
-            return 7
     if sys.platform == "win32":
-        import desktop_home
+        import machine_network  # noqa: F401
+        import tkinter as tk  # Its questions are small system windows.
         window = tk.Tk()
-        try:
-            home = desktop_home.Home(window, refresh=False)
-            for page in home.PAGES:
-                home.select(page)
-                window.update_idletasks()
-        finally:
-            window.destroy()
-    window = tk.Tk()
-    window.withdraw()
-    try:
-        app = desktop_check.DesktopCheck(window)
-        window.update_idletasks()
-        if not app.rows.get_children() or app.busy:
-            return 8
-    finally:
+        window.withdraw()
         window.destroy()
+        if not (Path(sys._MEIPASS) / "collectors/Manage-WindowsKillSwitch.ps1").is_file():
+            return 6
     return _emit("HAVEN_DESKTOP_OK\n")
 
 
@@ -175,13 +99,6 @@ def main():
     if argv == ["--monitor"]:
         from machine_watch import run
         return run()
-    if argv == ["--protected-cli"] and sys.platform == "darwin" and os.isatty(0):
-        import haven_start
-        sys.argv[1:] = ["cli"]
-        return haven_start.main()
-    if len(argv) == 1 and argv[0] in _GUARD:
-        import machine_setup
-        return machine_setup.main(argv[0])
 
     if len(argv) == 1 and argv[0] in _NETWORK and sys.platform == "win32":
         import machine_network
@@ -196,30 +113,15 @@ def main():
             return 2  # This version was packaged without the background recovery.
         return network_recovery.main(argv[0])
 
-    import environment_report as report
-    # Resolve the directory (a PyInstaller Frameworks -> Resources symlink
-    # on macOS), never individual files. Preserve the collector link checks.
-    report.ROOT = (Path(sys._MEIPASS) / "collectors").resolve(strict=True)
     if argv == ["--boot-check"]:
         import haven_core
         return haven_core.boot_check()
     if argv == ["--self-test"]:
-        return _smoke(report)
-    classic = argv == ["--classic"]
-    if argv and not classic:
-        return _child(argv, report.ROOT)
-    import desktop_check
-    import haven_start
-    if haven_start.dedicated_login():
-        return desktop_check.main()
-    if not classic:
-        import haven_window
-        if haven_window.available():
-            return haven_window.main()
-    if sys.platform == "win32":
-        import desktop_home
-        return desktop_home.main()
-    return desktop_check.main()
+        return _smoke()
+    if argv:
+        return 2
+    import haven_window
+    return haven_window.main() if haven_window.available() else 1
 
 
 if __name__ == "__main__":

@@ -3,7 +3,6 @@
 The page is one document built from ui/. It loads nothing from the network, and a content policy
 keeps it that way. It can call only the public methods of Api.
 """
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -138,8 +137,6 @@ class Api:
             core.open_folder(core.config_snapshot.default_backup_root())
         elif name in core.PAGES:
             core.open_page(name)
-        elif name == "classic":
-            subprocess.Popen([*core.application(), "--classic"])
         elif name == "remove" and core.WINDOWS:
             import machine_network
             machine_network.uninstall()
@@ -149,6 +146,12 @@ class Api:
 
     def phone_file(self, kind):
         return self._save(core.PHONE_FILES[kind], core.phone_file(kind), "已经保存。里面只有规则，没有线路和订阅。")
+
+    def rule_file(self, kind):
+        return self._save(*core.rule_file(kind))
+
+    def whole(self, change=None):
+        return core.whole() if change is None else self._alone(core.whole_change, change == "undo")
 
     def export(self):
         if not self._result:
@@ -186,6 +189,11 @@ def _ask(text):
     return ctypes.WinDLL("user32.dll").MessageBoxW(None, text, TITLE, 0x24) == 6
 
 
+def _tell(text):
+    import ctypes
+    ctypes.WinDLL("user32.dll").MessageBoxW(None, text, TITLE, 0x30)
+
+
 def _add_webview2():
     """Download, check that Microsoft signed it, install for this person."""
     core.powershell(f"""
@@ -203,17 +211,21 @@ try {{
 
 
 def available():
-    """False sends the person to the older window, which needs no web view."""
+    """Without the system's web view there is nothing to draw in. The person hears what is missing."""
     if core.WINDOWS and not _webview2():
-        if not _ask("这台电脑缺一个显示界面用的 Windows 组件（WebView2）。\n\n从微软官方下载并装上吗？大约需要一两分钟。\n\n选「否」会打开旧版界面。"):
+        if not _ask("这台电脑缺一个显示界面用的 Windows 组件（WebView2）。\n\n从微软官方下载并装上吗？大约需要一两分钟。"):
             return False
         try:
-            return bool(_add_webview2())
+            if _add_webview2():
+                return True
         except (OSError, ValueError, subprocess.SubprocessError):
-            return False
+            pass
+        _tell("没有装上，所以界面打不开。请连上网再打开一次，或者先在微软官网下载安装 WebView2。")
+        return False
     try:
         import webview  # noqa: F401
     except ImportError:
+        print("Claude Haven needs pywebview and the system web view. Install the package from the release page.", file=sys.stderr)
         return False
     return True
 
@@ -246,7 +258,4 @@ if __name__ == "__main__":
     # How the Linux package starts. The frozen builds come through tools/ci/desktop_app_entry.py.
     if sys.argv[1:] == ["--boot-check"]:
         sys.exit(core.boot_check())
-    if sys.argv[1:] or not available():
-        import desktop_check
-        sys.exit(desktop_check.main())
-    sys.exit(main())
+    sys.exit(2 if sys.argv[1:] else main() if available() else 1)
