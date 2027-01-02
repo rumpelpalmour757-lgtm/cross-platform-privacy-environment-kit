@@ -89,6 +89,15 @@ function New-LanDnsGuardPlan {
     }
 }
 
+function Assert-NoMachineTunnel {
+    # The workbench installs its own whole-computer tunnel and refuses to do so next to these rules.
+    # Refuse the other order too. Otherwise the rules can leave this computer offline after a restart.
+    $programs = [Environment]::GetFolderPath('ProgramFiles')
+    if ($programs -and [IO.File]::Exists([IO.Path]::Combine($programs, 'Claude Haven Network', 'sing-box.exe'))) {
+        throw 'The whole-computer tunnel of the Claude Haven workbench is installed. These rules would block its direct traffic and could leave this computer offline. Nothing was changed. Undo that tunnel in the workbench first, or keep it and do not install these rules.'
+    }
+}
+
 function Assert-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {
@@ -728,6 +737,7 @@ if ($Action -eq 'Status') {
 $operatorSid = Assert-Elevated
 Assert-SafeElevatedScriptPath -WarnOnly:($Action -in @('Remove', 'Suspend'))
 
+if ($Action -eq 'Install') { Assert-NoMachineTunnel }
 $watcherResult = if ($Action -eq 'Remove') { Stop-KitWatcher 'CPPEK-KillSwitch-v1' } else { $null }
 
 # Install and Resume need private logs. Remove and Suspend carry on without one, so a broken

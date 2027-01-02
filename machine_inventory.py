@@ -427,7 +427,9 @@ def _classify(data, chosen, configured, managed=False):
             or any(out[k] is None for k in (*_FLAGS, 'clients', 'tun_count'))):
         return out
     out.update(known=True)
-    conflict = (out['legacy'] or out['ambiguous'] or (out['guard'] and not managed) or out['cage']
+    # Old kit rules stop a new setup. They must not stop a tunnel that is already
+    # installed: quitting would leave those rules blocking a computer without a tunnel.
+    conflict = ((out['legacy'] and not managed) or out['ambiguous'] or (out['guard'] and not managed) or out['cage']
                 or (out['cores'] or 0) > 1
                 or (out['network_state'] not in (None, 'Missing') and not managed)
                 or out['clients'] > 1 or out['tun_count'] > 1 or not out['uplink']

@@ -89,12 +89,15 @@ def configuration(proxy, core=None):
     # A CONNECT upstream carries TCP only. There is no public direct
     # fallback on proxy failure. LAN and mainland rules remain earlier.
     route['rules'].append({'network': 'udp', 'action': 'reject'})
+    # Names get IPv4 answers only. Programs try IPv6 first, and the tunnel accepts that connection
+    # before the proxy has tried it. On a line without IPv6 every dual-stack site would then fail
+    # and no program would fall back. The IPv6 routes stay captured, so nothing leaves around them.
     return {
         'log': {'disabled': True},
         'dns': {'servers': [{
             'type': 'https', 'tag': 'secure', 'server': '1.1.1.1', 'server_port': 443,
             'tls': {'enabled': True, 'server_name': 'cloudflare-dns.com'}, 'detour': 'proxy',
-        }], 'final': 'secure', 'strategy': 'prefer_ipv4', 'reverse_mapping': True},
+        }], 'final': 'secure', 'strategy': 'ipv4_only', 'reverse_mapping': True},
         'inbounds': [{'type': 'tun', 'interface_name': ADAPTER, 'stack': 'mixed', 'mtu': 1400,
                       'address': ['172.29.249.1/30', 'fd92:35e1:72df::1/126'],
                       'auto_route': True, 'strict_route': True, 'dns_mode': 'hijack'}],

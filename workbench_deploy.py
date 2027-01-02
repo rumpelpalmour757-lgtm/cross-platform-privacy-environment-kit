@@ -35,7 +35,7 @@ FILES = (
     ENTRY, 'workbench_actions.py', 'workbench_events.py', 'workbench_guard.py', 'workbench_deploy.py',
     'desktop_home.py', 'desktop_check.py', 'review_window.py', 'guard_window.py',
     'machine_inventory.py', 'machine_network.py', 'machine_runtime.py',
-    'machine_setup.py', 'machine_tunnel.py', 'machine_watch.py',
+    'machine_setup.py', 'machine_tunnel.py', 'machine_watch.py', 'net_probe.py',
     'haven_guard.py', 'haven_service.py', 'haven_session.py', 'haven_start.py',
     'windows_haven.py', 'protected_apps.py', 'taipei_time.py', 'exit_check.py',
     'tun_diagnostics.py', 'tun_tcp.py', 'tun_observe.py', 'v2rayn_watch.py',
