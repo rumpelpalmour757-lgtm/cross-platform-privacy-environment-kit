@@ -249,15 +249,16 @@ def remove_app(kind, where, folder):
             subprocess.run(["/usr/bin/pkexec", "/usr/bin/apt-get", "remove", "-y", "claude-desktop"], check=True,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     except (OSError, subprocess.SubprocessError):
-        pass  # What counts is whether it is still here.
+        if kind == "mac":  # A missing source is not evidence of a successful move.
+            return "没有移走桌面版应用。请保留备份，核对应用是否还在。", False
     try:
         if desktop_app() is None:
             return gone, True
     except Refused:
         return "没法确认有没有移除，请自己到系统的应用列表里看一眼。", False
-    return {"mac": "没有移走，可能没有权限。请自己把 Claude 从「应用程序」拖进废纸篓。",
-            "deb": "没有移除，可能没给密码。请在系统的软件管理里移除 claude-desktop。"}.get(
-                kind, "没有移除。请到 Windows 的「设置 > 应用 > 已安装的应用」里卸载 Claude。"), False
+    if kind == "deb":
+        return "没有移除，可能没给密码。请在系统的软件管理里移除 claude-desktop。", False
+    return "没有移除。请到 Windows 的「设置 > 应用 > 已安装的应用」里卸载 Claude。", False
 
 
 # --- What takes room when a session starts -----------------------------------------------------------
@@ -564,6 +565,10 @@ def put_away(source, target, files, known):
         try:
             if not _parents(target, name):
                 raise OSError(errno.ENOTDIR, "not a folder")
+            info = os.lstat(_io(source / name))
+            if _kind(info) != "file" or not _same(info, seen):
+                left += 1
+                continue
             _move(source / name, target / name)
             moved, size = moved + 1, size + seen[0]
         except (OSError, Refused) as error:
@@ -696,16 +701,14 @@ def clean(config, folder, manifest, choice):
     if choice["data"]:
         total = [0, 0, 0, False]
         try:
-            data = desktop_data()
-            plan = haven_cleanup_result.desktop_files(roots, data, _scan, _goes)
-            if not plan or not any(plan.values()):
-                raise Refused("桌面版数据和备份清单不一致。")
-            for slot, path in data.items():
-                counts = put_away(path, folder / REMOVED / slot, plan[slot], roots[slot]["files"])
+            for slot, path, files in haven_cleanup_result.desktop_batches(roots, desktop_data, _scan, _goes):
+                counts = put_away(path, folder / REMOVED / slot, files, roots[slot]["files"])
                 total = [*(a + b for a, b in zip(total[:3], counts)), total[3] or counts[3]]
                 result["moved"] |= counts[0] > 0
+                if counts[2] or counts[3]:
+                    break
             lines.append(_moved_line("桌面版数据", total))
-        except (OSError, Refused):
+        except (OSError, Refused, haven_cleanup_result.DesktopChanged):
             lines.append(["桌面版数据", f"已移走 {total[0]} 个文件。数据有变化或无法读取，请保留备份，重新查看清单。", False])
     if choice["app"]:
         if (choice["data"] and not lines[-1][2]) or _goes_along(choice["app"]):

@@ -145,6 +145,88 @@ class OutcomeTests(Made):
         self.assertTrue(self.page.undo(result["id"])["done"])
         self.assertEqual((self.config / "logs/old.log").read_bytes(), b"old")
 
+    def test_second_folder_changes_while_the_first_moves(self):
+        for system in ("windows", "mac"):
+            for action in ("changed", "created"):
+                with self.subTest(system=system, action=action), patch.object(core, "WINDOWS", system == "windows"), \
+                        patch.object(core, "MAC", system == "mac"), patch.object(cleanup, "_io", os.fspath), \
+                        patch.object(cleanup, "remove_app", return_value=("unexpected", False)) as remove, ExitStack() as temp:
+                    paths = cleanup.desktop_places()
+                    first, second = paths["desktop-1"], paths["desktop-2"]
+                    for root in (first, second):
+                        root.mkdir(parents=True)
+                        temp.callback(shutil.rmtree, root, ignore_errors=True)
+                        (root / "old.log").write_bytes(b"original")
+                    app = ("exe", self.home / "Update.exe") if system == "windows" else ("mac", self.home / "Claude.app")
+                    with patch.object(cleanup, "desktop_app", return_value=app):
+                        self.prepared(caches=[], data=True, app=True)
+                    updated = second / ("old.log" if action == "changed" else "new.log")
+                    real = cleanup.put_away
+
+                    def between_folders(source, *args):
+                        counts = real(source, *args)
+                        if source == first:
+                            updated.write_bytes(b"written after the backup")
+                        return counts
+
+                    with patch.object(cleanup, "put_away", between_folders):
+                        result = self.page.apply()
+                    remove.assert_not_called()
+                    self.assertFalse(result["lines"][0][2])
+                    self.assertTrue(result["moved"] and result["undo"])
+                    self.assertEqual(updated.read_bytes(), b"written after the backup")
+                    self.assertFalse((first / "old.log").exists())
+                    self.assertTrue(self.page.undo(result["id"])["done"])
+                    self.assertEqual((first / "old.log").read_bytes(), b"original")
+                    self.assertEqual(updated.read_bytes(), b"written after the backup")
+
+    def test_another_file_changes_within_a_folder(self):
+        self.prepared(caches=["debug"])
+        original = cleanup._move
+        later = self.config / "debug/旧 日志/b 1.txt"
+
+        def during_move(source, target):
+            original(source, target)
+            if source.name == "a.txt":
+                later.write_bytes(b"newer and longer")
+        with patch.object(cleanup, "_move", during_move):
+            result = self.page.apply()
+        self.assertFalse(result["lines"][0][2])
+        self.assertTrue(result["moved"])
+        self.assertEqual(later.read_bytes(), b"newer and longer")
+
+    def test_file_added_after_last_move_keeps_the_application_and_backup(self):
+        folder = cleanup.desktop_places()["desktop-1"]
+        folder.mkdir(parents=True)
+        (folder / "old.log").write_bytes(b"old")
+        with patch.object(cleanup, "desktop_app", return_value=("mac", self.home / "Claude.app")):
+            self.prepared(caches=[], data=True, app=True)
+        move = cleanup.put_away
+
+        def after_move(*args):
+            counts = move(*args)
+            (folder / "new.log").write_bytes(b"new")
+            return counts
+        with patch.object(cleanup, "put_away", after_move), patch.object(cleanup, "remove_app") as remove:
+            result = self.page.apply()
+        remove.assert_not_called()
+        self.assertEqual([line[2] for line in result["lines"]], [False, False])
+        self.assertTrue(result["moved"] and result["undo"])
+        self.assertEqual((folder / "new.log").read_bytes(), b"new")
+        self.assertEqual((self.folder() / "removed/desktop-1/old.log").read_bytes(), b"old")
+
+    def test_mac_bundle_disappearing_does_not_count_as_moved(self):
+        bundle = self.home / "Applications/Claude.app"
+        bundle.mkdir(parents=True)
+        with patch.object(core, "MAC", True), patch.object(core, "WINDOWS", False), \
+                patch.object(cleanup, "desktop_app", return_value=("mac", bundle)):
+            self.prepared(caches=[], app=True)
+        bundle.rmdir()
+        result = self.page.apply()
+        self.assertFalse(result["lines"][-1][2])
+        self.assertFalse(result["moved"])
+        self.assertFalse((self.folder() / "removed/app/Claude.app").exists())
+
 
 @unittest.skipUnless(shutil.which("node"), "Node.js")
 class ResultPageTests(unittest.TestCase):
