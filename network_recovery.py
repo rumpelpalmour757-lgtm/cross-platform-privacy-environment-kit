@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,9 @@ STATES = {
     'off': '没有开启', 'stopped': '已开启，但没有在运行', 'waiting': '等待第一次正常',
     'ok': '正常', 'checking': '发现异常，正在确认', 'down': '已断流', 'paused': '暂停判断',
     'unknown': '读不到状态，待核实',
+    'multiple': '有其他代理或虚拟网卡在用，自动恢复暂停',
+    'cards': 'Windows 的网卡列表有编号重复，分不清哪张是虚拟网卡，正在重新读取',
+    'settings': '设置文件读不出来，不知道原来选了什么。请重新选一次',
 }
 MODES = ('off', 'watch', 'recover')  # Nothing, record only, or also act.
 PROTECT = ('off', 'normal', 'strict', 'gate')  # See leak_guard.
@@ -66,6 +70,7 @@ HOLDS = {
     'stale': '保护开着，但没能更新或检查它，后台会继续重试。新换的代理内核可能连不上网',
     'unread': '没能读到保护有没有生效，不能当作已经保护，后台会继续重试',
     'stopped': '后台没有在运行，保护没有打开',
+    'settings': '设置文件读不出来，不知道原来选了哪种保护。请重新选一次',
 }
 
 SAMPLE = 10          # Seconds between local readings.
@@ -92,14 +97,19 @@ class Recovery:
         self.began = self.asked = None
         self.armed = self.flowing = self.offline = False
         self.families = frozenset()
-        self.bad = self.tries = self.seen = 0
+        self.bad = self.tries = self.seen = self.rivals = self.unclear = 0
         self.probed = -PROBE_EVERY
         self.quiet_until = self.hurry_until = self.settled = self.next_try = 0
 
     def step(self, now, row, families=frozenset(), pid=None, own=False):
         if row.reason not in ('ready', 'client', 'multiple', 'uplink', 'core', 'tunnel', 'route', 'proxy'):
             self._again()  # "Three failures in a row" means without a missed reading between them.
-            return self.idle(now)
+            self.idle(now)
+            self.unclear = self.unclear + 1 if row.reason == 'cards' else 0
+            if self.unclear >= 3 and not self.outage:
+                self.state, self.cause = 'cards', None
+            return
+        self.unclear = 0
         silence = 0 if self.valid is None else now - self.valid
         if silence < 0 or silence > GAP:
             # Readings from before a sleep prove nothing, and Wi-Fi needs a moment after waking.
@@ -109,8 +119,8 @@ class Recovery:
             self.quiet_until = now + 15
             if silence > GAP:
                 self.gap(int(self.wall() - silence), int(silence))
-        elif silence > 2 * SAMPLE:
-            self._again()  # One slow reading is fine. More than that is a hole.
+        elif silence >= 2 * SAMPLE:
+            self._again()  # A slow reading arrives earlier than this. Here a whole one is missing.
         self.valid = now
         if row.reason not in ('client', 'multiple') and (row.reason == 'uplink') != self.offline:
             self.offline = not self.offline
@@ -138,11 +148,15 @@ class Recovery:
 
     def _judge(self, now, row, families):
         """'ok', a cause, or None when this reading proves nothing either way."""
+        self.rivals = self.rivals + 1 if row.reason == 'multiple' else 0
         if row.reason in ('client', 'multiple'):
             # The user closed v2rayN or runs another tunnel. Not ours to judge.
-            self._close(now, 'user' if row.reason == 'client' else 'unknown')
-            self.state, self.cause, self.armed, self.seen = 'paused', None, False, 0
             self._again()
+            if self.rivals == 1:
+                return None  # Windows can show a tunnel twice while it is replaced. Read again first.
+            self._close(now, 'user' if row.reason == 'client' else 'unknown')
+            self.state, self.cause = 'multiple' if self.rivals else 'paused', None
+            self.armed, self.seen = False, 0
             return None
         if row.reason != 'ready':
             self.flowing = False  # Said about a tunnel that is gone by now.
@@ -160,8 +174,10 @@ class Recovery:
         hurry = worried and self.mode == 'recover' and (now < self.hurry_until or self.probed < self.next_try <= now)
         if now < self.quiet_until or now - self.probed < PROBE_EVERY and not hurry:
             return 'ok' if self.flowing and not worried else None
-        # Ask only when somebody is sending, or right after the network changed.
-        if not worried and same and row.sent == old.sent:
+        # Ask only when somebody is sending, right after the network changed, or to leave a state
+        # that says nothing is known.
+        unsure = self.state in ('unknown', 'cards', 'multiple')
+        if not worried and not unsure and same and row.sent == old.sent:
             return None
         result, self.probed = self.probe(), now
         if result == 'ok':
@@ -412,11 +428,22 @@ def _cage():
         return None
 
 
+def _twins(data):
+    """Adapters that shared one index, as fixed words and a short hash. Nothing that names them."""
+    rows = data.get('twins') if isinstance(data, dict) else None
+    return [[r.get('id'), r.get('kind'), r.get('state'), r.get('hidden') is True, r.get('ref')]
+            for r in (rows if isinstance(rows, list) else [])[:8]
+            if isinstance(r, dict) and type(r.get('id')) is int and r.get('kind') in ('physical', 'tun', 'other')
+            and re.fullmatch('[A-Za-z ]{1,20}', str(r.get('state'))) and re.fullmatch('[0-9a-f]{8}', str(r.get('ref')))]
+
+
 class Inbox(queue.Queue):
     """Read the counters on the producer, next to the inventory they belong to."""
+    twins = ()
 
     def put(self, item):
         _, data = item
+        self.twins = _twins(data)
         if data is None:  # The reader failed. That is a missed reading, not a quiet moment.
             return super().put((time.monotonic(), diag.Reading('gap'), frozenset(), None, False, (), None))
         cores, cage = set(data.get('ownedCores') or ()), data.get('cage')
@@ -500,6 +527,12 @@ class Files:
     def gap(self, start, seconds):
         self.journal(dict(start=start, cause=GAP_ROW, action='none', seconds=seconds, result='unknown', steps=[]))
 
+    def note_twins(self, twins):
+        """Keep the last twenty different cases, to find out one day why Windows does this."""
+        rows = self.read('adapters.json', [])
+        if not rows or rows[-1][1:] != [twins]:
+            self.write('adapters.json', [*rows, [int(time.time()), twins]][-20:])
+
     def _load(self):
         """Every well-formed entry, oldest first, and how many were damaged. One damaged entry must
         not hide or stop the rest. Raises OSError if the file is there but cannot be read now."""
@@ -572,20 +605,44 @@ def _same(a, b):
 APART = (GAP_ROW, DAMAGED, 'protect')
 
 
-def _chosen(files):
+def settings(files):
     """The settings on record. None when they cannot be read, which is not the same as off."""
     try:
         saved = json.loads((files.folder / 'settings.json').read_bytes())
-        mode, protect = saved.get('mode'), saved.get('protect')
+        mode, protect = saved.get('mode', 'off'), saved.get('protect', 'off')
     except FileNotFoundError:
         return dict(OFF)
     except (OSError, ValueError, AttributeError):
         return None
-    return {'mode': mode if mode in MODES else 'off', 'protect': protect if protect in PROTECT else 'off'}
+    return {'mode': mode, 'protect': protect} if _one_of(mode, MODES) and _one_of(protect, PROTECT) else None
 
 
-def settings(files):
-    return _chosen(files) or dict(OFF)
+_UNREADABLE = ('自动恢复和防泄漏没有启动，因为设置文件损坏或者读不出来，不知道原来选了什么。\n\n'
+               '已经生效的断网保护没有动。请在 Claude Haven 里重新选一次。要上网请点「恢复上网」。')
+
+
+def _readable(files, stopping, read):
+    """The settings at start. A file that stays unreadable is said out loud, once, and left alone."""
+    for _ in range(5):  # Another program can hold the file for a moment.
+        chosen = read(files)
+        if chosen is not None or stopping():
+            return chosen
+        time.sleep(1)
+
+    def box():
+        from machine_runtime import _box
+        _box(_UNREADABLE, 0x30)
+    told = Thread(target=box, daemon=True)
+    told.start()
+    while told.is_alive() and not stopping():
+        told.join(1)
+    return None
+
+
+def _in_force():
+    """The choice cannot be read, so what Windows really enforces stands in for it. Never less."""
+    now = leak_guard.state()
+    return {'mode': 'off', 'protect': 'gate' if now in ('closed', 'open') else now}
 
 
 _WARN = {
@@ -609,24 +666,23 @@ def _warner(give_back):
 
 
 def run(files, stop):
-    chosen = settings(files)
-    if chosen == OFF:
+    def stopping():
+        return stop.is_set() or (files.folder / 'stop').exists()
+
+    chosen = _readable(files, stopping, settings)
+    if chosen in (None, OFF):
         return 1
     for row in files.rows():
         if row['result'] == 'ongoing':  # Interrupted by a restart.
             files.journal({**row, 'result': 'unknown'})
-
-    def stopping():
-        return stop.is_set() or (files.folder / 'stop').exists()
-
     _expire(files.folder / 'stop')
     give_back = Event()
     warn = _warner(give_back)
     protection = Protection(chosen['protect'], warn=warn, journal=files.journal,
-                            wanted=lambda: (_chosen(files) or {}).get('protect'))
+                            wanted=lambda: (settings(files) or {}).get('protect'))
     recovery = Recovery(chosen['mode'], probe=net_probe.probe, guard=_rules_on, journal=files.journal, gap=files.gap,
-                        flush=lambda: v2rayn._powershell(v2rayn._FLUSH) == 'cleared',
-                        reload=_reload)
+                        flush=lambda: not stopping() and v2rayn._powershell(v2rayn._FLUSH) == 'cleared',
+                        reload=lambda pid, own: 'stopped' if stopping() else _reload(pid, own))
     inbox = Inbox()
     Thread(target=_produce, args=(inbox, stop), daemon=True).start()
     done, written, shown = 0, 0, None
@@ -637,6 +693,9 @@ def run(files, stop):
             item = None
         if stopping():
             break  # A reading that arrives after the stop must not switch anything on.
+        twins = getattr(inbox, 'twins', None)
+        if twins:
+            files.note_twins(twins)
         if give_back.is_set():
             give_back.clear()
             protection.close()
@@ -686,6 +745,9 @@ def status(files=None):
     """For the window: what is switched on and what is going on. Needs no special rights."""
     files = files or Files(home())
     chosen = settings(files)
+    unread = chosen is None  # Not the same as switched off. What is in force is in leak.
+    if unread:
+        chosen = {'mode': None, 'protect': None}
     try:
         leak = leak_guard.state()
     except OSError:
@@ -694,12 +756,16 @@ def status(files=None):
     fresh = type(now.get('time')) is int and -5 <= time.time() - now['time'] < 90
     state, cause, checks = now.get('state'), now.get('cause'), now.get('checks')
     seen = now.get('seen') if type(now.get('seen')) is int else None
-    if chosen['mode'] == 'off':
+    if unread:
+        state, cause = 'settings', None
+    elif chosen['mode'] == 'off':
         state, cause = 'off', None
     elif not fresh or not _one_of(state, STATES):
         state, cause = 'stopped', None
     hold = now.get('hold') if fresh and _one_of(now.get('hold'), HOLDS) else None
-    if chosen['protect'] != 'off' and not fresh and leak not in (*LASTING, 'normal'):
+    if unread:
+        hold = 'settings'
+    elif chosen['protect'] != 'off' and not fresh and leak not in (*LASTING, 'normal'):
         hold = 'stopped'
     checks = {k: checks[k] is True for k in leak_guard.CHECKS if k in checks} if fresh and isinstance(checks, dict) else {}
     return dict(chosen, state=state, cause=cause if _one_of(cause, CAUSES) else None, seen=seen, leak=leak, checks=checks,
@@ -765,11 +831,13 @@ def _task(exe, action):
 def configure(exe, **changes):
     """Change mode or protect and restart the login task. The caller has already asked the user."""
     files = Files(home())
+    loosen = changes.get('protect') in ('off', 'normal')
     old = settings(files)
+    if old is None:
+        old = dict(OFF) if loosen else _in_force()
     new = {**old, **changes}
     if set(new) != set(OFF) or new['mode'] not in MODES or new['protect'] not in PROTECT:
         raise ValueError
-    loosen = changes.get('protect') in ('off', 'normal')
     if loosen:
         # First of all, so the network is back even if the rest fails, and it stays that way.
         old = {**old, 'protect': new['protect']}
@@ -874,7 +942,7 @@ def pause(exe):
             _stop(exe)
         except BaseException:
             files = Files(home())
-            chosen = _chosen(files)
+            chosen = settings(files)
             if chosen and chosen != OFF:
                 _undo(exe, files, chosen)
             raise
@@ -883,7 +951,7 @@ def pause(exe):
 def resume(exe):
     """After an update, or after one that was undone: the saved settings get their task again."""
     files = Files(home())
-    chosen = _chosen(files)
+    chosen = settings(files)
     if chosen is None:
         raise OSError
     if chosen != OFF:
@@ -898,7 +966,8 @@ def remove(exe, keep_history=False):
         _stop(exe)
         (folder / 'settings.json').unlink(missing_ok=True)
         if not keep_history:
-            (folder / 'history.json').unlink(missing_ok=True)
+            for name in ('history.json', 'adapters.json'):
+                (folder / name).unlink(missing_ok=True)
         if not any(folder.iterdir()):
             folder.rmdir()
     _released()
@@ -929,12 +998,19 @@ def main(command):
                 return 2
         if box(_ASK[command], 0x124) != 6:  # Yes or No, No is the default.
             return 2
+    lost = settings(Files(home())) is None
     try:
         configure(exe, **COMMANDS[command])
+        if lost:
+            now = status()
+            box('原来的设置文件读不出来，其他选项没能找回来。\n\n现在的实际状态：'
+                + leak_guard.STATES.get(now['leak'], '没能读到，不能确定') + '。自动恢复'
+                + {'off': '没有开启', 'watch': '只记录断流'}.get(now['mode'], '已经开启') + '。\n\n需要的话请重新选一次。', 0x40)
     except Exception:
         now = status()
         box('没有完成，请再试一次。\n\n现在的实际状态：'
             + leak_guard.STATES.get(now['leak'], '没能读到，不能确定') + '。'
+            + ('设置文件读不出来。' if now['mode'] is None else '')
             + ('后台没有在运行。' if now['mode'] != 'off' and now['state'] == 'stopped' else '')
             + ('\n\n要上网请点「恢复上网」。' if now['leak'] not in ('off', 'normal') else ''), 0x30)
         return 1

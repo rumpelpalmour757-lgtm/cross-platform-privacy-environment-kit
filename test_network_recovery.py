@@ -69,7 +69,7 @@ class World:
         self.sent += self.chatter
         self.received += self.flow
         families = self.families
-        if self.fault in ('core', 'tunnel', 'route', 'proxy', 'uplink', 'client', 'multiple', 'unknown'):
+        if self.fault in ('core', 'tunnel', 'route', 'proxy', 'uplink', 'client', 'multiple', 'unknown', 'cards'):
             row = Reading(self.fault)
             families = frozenset()
         else:
@@ -282,6 +282,34 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(world.reloads, [])
         self.assertOutage(world, cause='offline', result='self')
 
+    def test_an_unclear_adapter_table_pauses_nothing_and_says_what_it_is(self):
+        world = World().run(60).run(20, 'cards')
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('ok', True))
+        world.run(120, 'core')  # One or two bad tables must not cost the help.
+        self.assertEqual(len(world.reloads), 1)
+        world = World().run(60).run(600, 'cards')
+        self.assertEqual((world.recovery.state, world.reloads, world.outages), ('cards', [], []))
+        world.chatter = 0  # Unique again, and nobody is using the network.
+        world.run(70, None)
+        self.assertEqual(world.recovery.state, 'ok')
+        world = World().run(40, 'cards')  # From the very first reading on.
+        self.assertEqual(world.recovery.state, 'cards')
+        world = World().run(60).run(20, 'core').run(10, 'cards').run(10, 'core')
+        self.assertEqual(world.reloads, [])
+
+    def test_another_tunnel_is_looked_at_twice_and_then_left_alone(self):
+        world = World().run(60).run(10, 'multiple')
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('ok', True))
+        world.run(120, 'core')
+        self.assertEqual(len(world.reloads), 1)
+        world = World().run(60).run(20, 'multiple')
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('multiple', False))
+        world.run(600)
+        self.assertEqual((world.reloads, world.outages), ([], []))
+        world.run(60, None)
+        self.assertEqual((world.recovery.state, world.recovery.armed), ('ok', True))
+        self.assertEqual(len({nr.STATES[k] for k in ('multiple', 'cards', 'settings', 'paused', 'unknown', 'off')}), 6)
+
     def test_switched_off_tunnel_is_respected(self):
         world = World()
         world.answer = 'toggle'
@@ -467,9 +495,78 @@ class FilesTests(unittest.TestCase):
                                                          seen=1005, leak='off', checks={}, hold=None))
 
     def test_damaged_files_read_as_empty(self):
-        for name in ('history.json', 'settings.json', 'state.json'):
+        for name in ('history.json', 'state.json', 'adapters.json'):
             (self.files.folder / name).write_bytes(b'{[')
         self.assertEqual((nr.history(self.files), nr.status(self.files)['mode']), ([], 'off'))
+
+    def test_damaged_settings_are_never_shown_as_switched_off(self):
+        for text in ('{', '', '[]', '3', '{"mode":"broken"}', '{"mode":["watch"]}', '{"mode":null}',
+                     '{"mode":"watch","protect":"broken"}', '{"protect":{}}'):
+            with self.subTest(text=text):
+                (self.files.folder / 'settings.json').write_text(text)
+                now = nr.status(self.files)
+                self.assertEqual((now['mode'], now['state']), (None, 'settings'))
+                self.assertIn('读不出来', nr.STATES[now['state']])
+                self.assertEqual((self.files.folder / 'settings.json').read_text(), text)
+        with patch.object(Path, 'read_bytes', side_effect=PermissionError):
+            self.assertEqual(nr.status(self.files)['state'], 'settings')
+
+    def replay(self, samples, stop_at=None, mode='recover'):
+        """The real loop on a fake clock. samples: (time, reason). Nothing arrives in between."""
+        clock, stop, restarts, left = Mock(t=0.0), Event(), [], list(samples)
+        clock.time = clock.monotonic = lambda: clock.t
+
+        def get(_, timeout):
+            if not left:
+                stop.set()
+                raise nr.queue.Empty
+            if left[0][0] > clock.t + timeout:
+                clock.t += timeout
+                raise nr.queue.Empty
+            at, why = left.pop(0)
+            clock.t = at
+            if at == stop_at:
+                stop.set()
+            return (at, Reading(why) if why != 'ready' else Reading('ready', 1, int(at) * 200, 0, 0), BOTH, 42, False, (), False)
+        self.files.write('settings.json', {'mode': mode})
+        with (patch.object(nr, 'Thread'), patch.object(nr, 'time', clock), patch.object(nr.Inbox, 'get', get),
+              patch.object(nr, '_rules_on', lambda: False), patch.object(nr.net_probe, 'probe', lambda: 'ok'),
+              patch.object(nr, '_reload', lambda *_: restarts.append(clock.t) or 'requested')):
+            self.assertEqual(nr.run(self.files, stop), 0)
+        return restarts
+
+    def test_a_missing_reading_starts_the_count_again_and_a_slow_one_does_not(self):
+        healthy = [(t, 'ready') for t in range(10, 61, 10)]
+        for hole, restarts in ((10, [90]), (15, [95]), (19.5, [99.5]), (20, []), (20.5, []), (30, [])):
+            with self.subTest(hole=hole):
+                self.assertEqual(self.replay([*healthy, (70, 'core'), (80, 'core'), (80 + hole, 'core')]), restarts)
+        # A computer on which every single reading takes 19 seconds still gets its help.
+        slow = [(t, 'ready' if t < 100 else 'core') for t in range(19, 250, 19)]
+        self.assertEqual(len(self.replay(slow)), 1)
+
+    def test_nothing_is_restarted_together_with_or_after_a_stop(self):
+        samples = [*[(t, 'ready') for t in range(10, 61, 10)], *[(t, 'core') for t in range(70, 121, 10)]]
+        self.assertEqual(self.replay(samples), [90])
+        for stop_at in (70, 80, 90):
+            self.assertEqual(self.replay(samples, stop_at=stop_at), [])
+        # The stop arrives while the name cache is being cleared, just before the restart.
+        mark = self.files.folder / 'stop'
+        world = [*[(t, 'ready') for t in range(10, 61, 10)], *[(t, 'ready') for t in range(70, 200, 10)]]
+        with (patch.object(nr.v2rayn, '_powershell', lambda _: mark.touch() or 'cleared'),
+              patch.object(nr.Recovery, '_judge', lambda self, now, *_: 'ok' if now < 65 else 'dns')):
+            self.assertEqual(self.replay(world), [])
+        self.assertTrue(mark.exists())
+
+    def test_shared_adapter_numbers_are_kept_without_names(self):
+        twin = dict(id=10, kind='other', state='Up', hidden=True, ref='0a1b2c3d')
+        bad = ({**twin, 'ref': 'Wi-Fi of Somebody'}, {**twin, 'state': '10.0.0.1'}, {**twin, 'kind': 'x'}, 3, {})
+        rows = nr._twins({'twins': [twin, {**twin, 'hidden': None, 'name': 'secret'}, *bad]})
+        self.assertEqual(rows, [[10, 'other', 'Up', True, '0a1b2c3d'], [10, 'other', 'Up', False, '0a1b2c3d']])
+        self.assertEqual([nr._twins(x) for x in (None, {}, {'twins': 3})], [[], [], []])
+        for i in range(60):
+            self.files.note_twins([[i // 2, 'other', 'Up', False, '0a1b2c3d']])
+        kept = self.files.read('adapters.json', [])
+        self.assertEqual((len(kept), kept[-1][1][0][0]), (20, 29))
 
     def test_loop_survives_a_failing_step_and_stops_on_request(self):
         self.files.write('settings.json', {'mode': 'watch'})
@@ -899,6 +996,44 @@ class ChangeTests(unittest.TestCase):
                 self.assertEqual(self.running, 9 not in broken.values())
                 self.broken = {}
                 nr.configure('exe', mode='watch')
+
+    def test_damaged_settings_never_cost_the_protection_in_force(self):
+        for text in ('{', '{"mode":"recover","protect":"broken"}', '[]'):
+            for leak, protect in (('strict', 'strict'), ('closed', 'gate'), ('open', 'gate'), ('normal', 'normal'), ('off', 'off')):
+                with self.subTest(text=text, leak=leak):
+                    self.registered, self.leak = False, leak
+                    self.home.mkdir(exist_ok=True)
+                    (self.home / 'settings.json').write_text(text)
+                    now = nr.status(self.files)
+                    self.assertEqual((now['mode'], now['protect'], now['state'], now['hold'], now['leak']),
+                                     (None, None, 'settings', 'settings', leak))
+                    with patch.object(nr.time, 'sleep'), patch('machine_runtime._box') as box:
+                        self.assertEqual(nr.run(self.files, Event()), 1)
+                    box.assert_called_once()
+                    self.assertEqual((self.leak, (self.home / 'settings.json').read_text()), (leak, text))
+                    nr.configure('exe', mode='watch')  # Another choice keeps what is really enforced.
+                    self.assertEqual((nr.settings(self.files), self.leak), (dict(mode='watch', protect=protect), leak))
+        # Nobody can tell what is in force: no guess, and nothing is changed.
+        (self.home / 'settings.json').write_text('{')
+        with patch.object(leak_guard, 'state', side_effect=OSError), self.assertRaises(OSError):
+            nr.configure('exe', mode='watch')
+        self.assertEqual((self.home / 'settings.json').read_text(), '{')
+        # Giving the network back still works, as the user asks for exactly that.
+        self.leak = 'strict'
+        nr.configure('exe', protect='off')
+        self.assertEqual((self.leak, self.home.exists()), ('off', False))
+
+    def test_the_user_is_told_which_choices_were_lost(self):
+        import workbench_deploy
+        nr.configure('exe', mode='recover', protect='strict')
+        for text, told in (('{', 1), (json.dumps(dict(mode='recover', protect='strict')), 0)):
+            self.leak = 'strict'
+            (self.home / 'settings.json').write_text(text)
+            with (patch.object(nr.sys, 'platform', 'win32'), patch('machine_runtime._box', return_value=6) as box,
+                  patch.object(workbench_deploy, 'runtime_paths', lambda: ('py', 'exe'))):
+                self.assertEqual(nr.main('--recovery-off'), 0)
+            self.assertEqual((box.call_count, self.leak), (told, 'strict'))
+            self.assertEqual(nr.settings(self.files), dict(mode='off', protect='strict'))
 
     def test_giving_the_network_back_works_whatever_the_scheduler_does(self):
         for mode in ('off', 'watch'):
