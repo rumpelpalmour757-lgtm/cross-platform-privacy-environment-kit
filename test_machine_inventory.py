@@ -130,6 +130,13 @@ ConvertTo-Json -InputObject $results -Compress
         self.assertIsNone(inventory._classify(sample(), None, None)['port'])
         self.assertIsNone(inventory._classify(sample(proxy=True), 3210, 2222)['port'])
 
+    def test_old_rules_block_a_new_setup_but_not_the_installed_tunnel(self):
+        row = sample(legacy=True, legacy_blocks=3)
+        self.assertTrue(inventory._classify(row, 3210, None)['conflict'])
+        data = inventory._classify(row, 3210, None, managed=True)
+        self.assertFalse(data['conflict'])
+        self.assertEqual((data['port'], data['legacy_blocks']), (3210, 3))
+
     def test_unknown_inconsistent_and_conflicting_states_drop_paths_and_port(self):
         for change in (dict(tun_count=2), dict(tun_count=1, routed=False), dict(clients=2),
                        dict(uplink=False), dict(ambiguous=True), dict(guard=True), dict(cage=True),

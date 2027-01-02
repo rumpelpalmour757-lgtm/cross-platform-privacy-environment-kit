@@ -8,6 +8,7 @@ import re
 import secrets
 import stat
 import subprocess
+from threading import Thread
 import time
 
 import workbench_deploy
@@ -16,7 +17,9 @@ from config_snapshot import check_ancestors, checked_stat
 import haven_service as service
 import machine_inventory
 import machine_tunnel as tunnel
+import net_probe
 import taipei_time as zone
+import v2rayn_recovery
 import windows_haven
 
 
@@ -187,7 +190,11 @@ switch ($env:HAVEN_ACTION) {
         if ($task) {
             $task.Enabled = $false
             for ($n=0; $n -lt 60 -and $task.State -in @(2,4); $n++) { Start-Sleep -Milliseconds 250 }
-            if ($task.State -in @(2,4)) { throw 'Still busy' }
+            if ($task.State -in @(2,4)) {
+                # It was not removed, so leave it the way it was found.
+                $task.Enabled = $true
+                throw 'Still busy'
+            }
             if (Find-ManagedTask) { $root.DeleteTask($name,0) }
         }
     }
@@ -250,6 +257,9 @@ def check(folder, config):
                    cwd=folder, stdout=subprocess.DEVNULL, **_options())
 
 
+LARGEST = 160 * 1024 * 1024
+
+
 def _verify_files(folder, record, complete):
     check_ancestors(folder)
     expected = record['files']
@@ -264,7 +274,7 @@ def _verify_files(folder, record, complete):
         raise ValueError
     for name, digest in expected.items():
         if name in actual:
-            data = _read(folder / name, 160 * 1024 * 1024)
+            data = _read(folder / name, LARGEST)
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError
 
@@ -300,26 +310,58 @@ def _start_worker(exe):
     _verify_files(folder, record, True)
     profile = json.loads(_protect(_read(folder / 'profile.bin'), True))
     stop = folder / 'stop'
-    # One initial startup window after logon. Never restart a stopped core,
-    # change servers, or repair a network after the child has started.
-    deadline = time.monotonic() + 95
+    soon = time.monotonic() + 95
+    started = noticed = told = False
+    failures, occupied = 0, None
     while not stop.exists():
         data = machine_inventory.inspect_machine(profile['port'], managed=True)
-        if eligible(data, profile):
-            break
-        if data['legacy'] or data['cage'] or data['tun_count'] or time.monotonic() >= deadline:
-            return 1
-        for _ in range(10):
-            if stop.exists():
-                return 0
-            time.sleep(.5)
-    if stop.exists():
-        return 0
+        if data.get('legacy_blocks') and not noticed:
+            noticed = True
+            Thread(target=old_rules_notice, args=(stop,), daemon=True).start()
+        if not eligible(data, profile):
+            now = time.monotonic()
+            if data['cage'] or data['tun_count']:
+                # Cage or another tunnel, or the adapter of our own last core that Windows still
+                # lists. Never start beside it and never give up: take over once it is gone.
+                occupied = now if occupied is None else occupied
+                if now - occupied >= 60 and not told:
+                    told = True
+                    Thread(target=waiting_notice, args=(data['cage'],), daemon=True).start()
+            else:
+                occupied = None
+            # The proxy client may be opened long after logon. Keep waiting, less often.
+            busy = occupied is not None and now - occupied >= 60
+            _pause(stop, 5 if not busy and (started or now < soon) else 60)
+            continue
+        occupied = None
+        begin = time.monotonic()
+        try:
+            _run_core(folder, profile, stop)
+            started = True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        failures = 0 if time.monotonic() - begin > 600 else failures + 1
+        _pause(stop, RETRY[min(failures, len(RETRY) - 1)])
+    return 0
+
+
+# Seconds before the next start of a core that ended by itself.
+RETRY = (1, 2, 5, 15, 30, 60)
+
+
+def _pause(stop, seconds):
+    end = time.monotonic() + seconds
+    while not stop.exists() and time.monotonic() < end:
+        time.sleep(.5)
+
+
+def _run_core(folder, profile, stop):
+    """Run one core until it ends or a stop is requested. Same profile, same routes."""
     check_paths()
     config = tunnel.encode(tunnel.configuration(profile['proxy'], profile['core']))
     check(folder, config)
     if stop.exists():
-        return 0
+        return
     with subprocess.Popen(command(folder, 'run'), stdin=subprocess.PIPE, cwd=folder,
                           stdout=subprocess.DEVNULL, **_options()) as child:
         try:
@@ -327,13 +369,76 @@ def _start_worker(exe):
             child.stdin.close()
             while not stop.exists():
                 if child.poll() is not None:
-                    return 1
+                    return
                 time.sleep(.5)
         finally:
             if child.poll() is None:
                 child.terminate()
                 child.wait(timeout=10)
-    return 0
+
+
+_OLD_RULES = ('电脑现在上不了网。电脑里开着环境包旧版的断网规则，可能是它拦住的，也可能是代理、线路或 Wi-Fi 的问题。\n\n'
+              '要停用旧规则试试吗？\n\n'
+              '停用后，没走代理的流量会直接联网，网站能看到真实 IP。敏感的程序请先关掉。'
+              '旧版的局域网 DNS 防护会一起停用。规则不会删除，以后可以用旧版断网开关重新打开。')
+
+
+def _box(text, flags):
+    # Above other windows. This task has no window of its own.
+    return c.WinDLL('user32.dll', winmode=0x800).MessageBoxW(None, text, 'Claude Haven', flags | 0x50000)
+
+
+def waiting_notice(cage):
+    """Once per logon: why the installed tunnel is not running."""
+    who = 'Cage 正在运行' if cage else '另一个虚拟网卡正在使用，或者旧的虚拟网卡还没有消失'
+    _box(f'整机隧道正在等待，现在没有运行。\n\n原因：{who}。\n\n'
+         '没有关闭或改动它。它退出后，整机隧道会在一分钟左右自动接上。', 0x40)
+
+
+def _old_rules():
+    """How many old rules block right now. None when that cannot be read."""
+    try:
+        return machine_inventory.inspect_machine(managed=True).get('legacy_blocks')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def old_rules_notice(stop):
+    """Say what may keep the computer offline, and lift the old rules only on a click."""
+    for _ in range(3):
+        _pause(stop, 20)
+        if stop.exists() or net_probe.probe() == 'ok':
+            return
+    if _box(_OLD_RULES, 0x134) != 6:  # Yes or No, No is the default.
+        return
+    # The question may have been open for hours. Act only if it still describes this computer.
+    if stop.exists():
+        return
+    for _ in range(3):
+        count = _old_rules()
+        if count is not None:
+            break
+        _pause(stop, 5)
+    if count == 0 or net_probe.probe() == 'ok':
+        _box('现在的情况已经变了，旧规则没有在拦网络，所以没有做任何改动。', 0x40)
+        return
+    if count is None:  # Unknown is not a reason to switch any protection off.
+        _box('没能读到旧规则现在的状态，所以没有做任何改动。\n\n'
+             '请重启电脑再试一次。还是不行的话，可以用旧版断网开关自己关掉它。', 0x30)
+        return
+    if stop.exists():  # Asked again here: reading and testing took a while. Nothing may follow a stop.
+        return
+    try:
+        ps(v2rayn_recovery.UNLOCK)
+    except (OSError, subprocess.SubprocessError):
+        _box('没能确认旧规则已经停用。请打开「终端管理员」，粘贴下面这行再按回车：\n\n'
+             + v2rayn_recovery.UNLOCK, 0x30)
+        return
+    _box('旧规则已停用，可以上网了。' if net_probe.probe() == 'ok' else
+         '旧规则已停用，但网还没通。请看一下代理客户端和 Wi-Fi。', 0x40)
+
+
+LOCK_AT = 1 << 30
 
 
 def worker(exe):
@@ -343,8 +448,9 @@ def worker(exe):
     path = home() / 'profile.bin'
     checked_stat(path)
     with path.open('r+b') as stream:
-        # Lock a byte past EOF so reads of the protected blob are unaffected.
-        stream.seek(65537)
+        # Lock a byte past EOF. Windows refuses every read whose requested length reaches a
+        # locked byte, even past EOF, so it must lie beyond the largest read (_verify_files).
+        stream.seek(LOCK_AT)
         msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
         return _start_worker(exe)
 

@@ -8,6 +8,7 @@ import queue
 import ssl
 import sys
 import threading
+import time
 
 import haven_guard
 import machine_inventory
@@ -95,6 +96,18 @@ def _exit():
         conn.close()
 
 
+def _settled(read, seconds=30):
+    """One unanswered request right after the start must not undo a good tunnel."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            return read()
+        except (OSError, http.client.HTTPException):
+            if time.monotonic() >= end:
+                raise
+        time.sleep(1)
+
+
 def _apply(exe, data, proxy, change_zone, step):
     profile, expected = None, None
     if proxy:
@@ -106,7 +119,7 @@ def _apply(exe, data, proxy, change_zone, step):
             expected = haven_guard._read_exit(data['port'])
 
     def verify():
-        observed = _exit()
+        observed = _settled(_exit)
         if expected is not None and observed != expected:
             raise ValueError
 
