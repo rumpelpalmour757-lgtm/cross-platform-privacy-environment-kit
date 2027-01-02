@@ -389,13 +389,17 @@ def online():
         return False
 
 
-def press_yes():
-    """The person's own Yes in the box that the background protection shows before it starts."""
+def press(button, name, seen):
+    """The person's own click in a box of the background protection, once its words could be read."""
     user = c.WinDLL('user32')
+    user.FindWindowW.restype = user.GetDlgItem.restype = c.c_void_p
     for _ in range(360):
         if box := user.FindWindowW('#32770', TITLE):
-            screen('background-question')
-            user.PostMessageW(c.c_void_p(box), 0x111, 6, 0)
+            screen(name)
+            words = c.create_unicode_buffer(2000)
+            user.GetWindowTextW(c.c_void_p(user.GetDlgItem(c.c_void_p(box), 0xFFFF)), words, len(words))
+            seen.append(words.value)
+            user.PostMessageW(c.c_void_p(box), 0x111, button, 0)
             return
         time.sleep(.25)
 
@@ -612,7 +616,7 @@ def recovery():
                 runs()
                 print('PASS the release button opens the network, and the page shows what Windows reports', flush=True)
                 # No proxy runs here, so switching on must hold back, and say why instead of calling it done.
-                threading.Thread(target=press_yes, daemon=True).start()
+                threading.Thread(target=press, args=(6, 'background-question', said := []), daemon=True).start()
                 seen = tour('protect')
                 assert seen['guard'] == ['没开', '还没生效'] and '原因：' in seen['toast'] and '代理' in seen['shown'], seen
                 assert '已经打开' not in seen['toast'] and leak_guard.state() == 'off' and online(), seen
@@ -620,8 +624,11 @@ def recovery():
                 (folder / 'settings.json').write_text('{')
                 seen = tour('state')
                 assert seen['guard'] == '待核实' and seen['shown'].count('设置文件读不出来') == 2, seen
+                # It also says in a box that the other choices are lost. The window waits for the OK.
+                threading.Thread(target=press, args=(1, 'background-lost', said := []), daemon=True).start()
                 seen = tour('release')
                 assert '已经解除' in seen['toast'] and seen['guard'] == ['待核实', '没开'] and '设置文件' not in seen['shown'], seen
+                assert len(said) == 1 and '原来的设置文件读不出来' in said[0] and '实际状态：没有开启' in said[0], said
                 print('PASS damaged settings are shown as unread, not as switched off, and the release button clears them', flush=True)
                 arm()
                 run(FOLDER / '卸载.exe', 0)
