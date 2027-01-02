@@ -40,7 +40,7 @@ FILES = (
     'windows_haven.py', 'protected_apps.py', 'taipei_time.py', 'exit_check.py',
     'tun_diagnostics.py', 'tun_tcp.py', 'tun_observe.py', 'v2rayn_watch.py',
     'v2rayn_recovery.py', 'wifi_observation.py', 'network_monitor.py',
-    'network_recovery.py', 'leak_guard.py', 'live_network.py', 'inspect_unix_network.py', 'config_snapshot.py',
+    'network_recovery.py', 'leak_guard.py', 'leak_drill.py', 'live_network.py', 'inspect_unix_network.py', 'config_snapshot.py',
     'build_routing.py', 'routing_review.py', 'routing_validation.py',
     'audit_account_export.py', 'audit_client_boundary.py', 'client_review.py',
     'claude_local_data.py', 'environment_report.py', 'risk_model.py', 'share_report.py',
