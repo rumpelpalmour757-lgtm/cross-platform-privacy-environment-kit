@@ -520,7 +520,7 @@ class FilesTests(unittest.TestCase):
             self.assertEqual(nr._readable(self.files, lambda: False, read), dict(mode='watch', protect='strict'))
         self.assertEqual(told, [])
 
-    def replay(self, samples, stop_at=None, mode='recover'):
+    def replay(self, samples, stop_at=None, mode='recover', probe=lambda: 'ok', rules=lambda: False):
         """The real loop on a fake clock. samples: (time, reason). Nothing arrives in between."""
         clock, stop, restarts, left = Mock(t=0.0), Event(), [], list(samples)
         clock.time = clock.monotonic = lambda: clock.t
@@ -539,7 +539,7 @@ class FilesTests(unittest.TestCase):
             return (at, Reading(why) if why != 'ready' else Reading('ready', 1, int(at) * 200, 0, 0), BOTH, 42, False, (), False)
         self.files.write('settings.json', {'mode': mode})
         with (patch.object(nr, 'Thread'), patch.object(nr, 'time', clock), patch.object(nr.Inbox, 'get', get),
-              patch.object(nr, '_rules_on', lambda: False), patch.object(nr.net_probe, 'probe', lambda: 'ok'),
+              patch.object(nr, '_rules_on', rules), patch.object(nr.net_probe, 'probe', probe),
               patch.object(nr, '_reload', lambda *_: restarts.append(clock.t) or 'requested')):
             self.assertEqual(nr.run(self.files, stop), 0)
         return restarts
@@ -557,14 +557,27 @@ class FilesTests(unittest.TestCase):
         samples = [*[(t, 'ready') for t in range(10, 61, 10)], *[(t, 'core') for t in range(70, 121, 10)]]
         self.assertEqual(self.replay(samples), [90])
         for stop_at in (70, 80, 90):
+            self.files.write('history.json', [])
             self.assertEqual(self.replay(samples, stop_at=stop_at), [])
-        # The stop arrives while the name cache is being cleared, just before the restart.
-        mark = self.files.folder / 'stop'
-        world = [*[(t, 'ready') for t in range(10, 61, 10)], *[(t, 'ready') for t in range(70, 200, 10)]]
-        with (patch.object(nr.v2rayn, '_powershell', lambda _: mark.touch() or 'cleared'),
-              patch.object(nr.Recovery, '_judge', lambda self, now, *_: 'ok' if now < 65 else 'dns')):
-            self.assertEqual(self.replay(world), [])
-        self.assertTrue(mark.exists())
+            self.assertEqual(nr.history(self.files), [])  # Not even begun.
+        # The stop arrives inside the last step: while the name cache is cleared, or during the
+        # connection test or the look at the old rules, each of them right before the restart.
+        mark, world = self.files.folder / 'stop', [(t, 'ready') for t in range(10, 200, 10)]
+        for moment in (None, 'flush', 'probe', 'rules'):
+            with self.subTest(moment=moment):
+                mark.unlink(missing_ok=True)
+                flushed = []
+
+                def at(name, answer):
+                    if name == 'flush':
+                        flushed.append(1)
+                    if name == moment and flushed:
+                        mark.touch()
+                    return answer
+                with (patch.object(nr.v2rayn, '_powershell', lambda _: at('flush', 'cleared')),
+                      patch.object(nr.Recovery, '_judge', lambda _, now, *__: 'ok' if now < 65 else 'dns')):
+                    restarts = self.replay(world, probe=lambda: at('probe', 'dns'), rules=lambda: at('rules', False))
+                self.assertEqual((bool(restarts), mark.exists(), bool(flushed)), (not moment, bool(moment), True))
 
     def test_shared_adapter_numbers_are_kept_without_names(self):
         twin = dict(id=10, kind='other', state='Up', hidden=True, ref='0a1b2c3d')
