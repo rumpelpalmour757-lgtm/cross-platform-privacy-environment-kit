@@ -248,7 +248,8 @@ class SetupTests(unittest.TestCase):
     def test_nothing_is_installed_without_a_press(self):
         state = core.State(Path('/nonexistent/state.json'))
         with patch.object(core, 'claude_program', lambda: None), patch.object(core, 'running_client', lambda: None), \
-                patch.object(core, 'client_settings', lambda _: None), patch.object(core, 'install_claude') as install:
+                patch.object(core, 'client_settings', lambda _: None), patch.object(core, '_proxy_programs', lambda _: []), \
+                patch.object(core, 'install_claude') as install:
             rows = core.setup(state)
         install.assert_not_called()
         self.assertEqual((rows['missing'], rows['install']), (2, ['claude']))
@@ -477,17 +478,17 @@ class BothProtectionsTests(unittest.TestCase):
 
     def test_the_state_is_read_from_the_package(self):
         def answer(**now):
-            return SimpleNamespace(status=lambda: {'state': 'off', **now}, HOLDS={'cage': 'Cage 正在运行'},
+            return SimpleNamespace(status=lambda: {'state': 'off', 'mode': 'off', **now}, HOLDS={'cage': 'Cage 正在运行'},
                                    STATES={'off': '没有开启', 'ok': '正常', 'paused': '暂停判断', 'settings': '设置读不出来，请重新选'}, CAUSES={'two': '有两条隧道'})
         with patch.object(core, 'WINDOWS', True):
             with patch.dict(sys.modules, {'network_recovery': answer(leak='strict', protect='strict', hold=None)}):
                 self.assertEqual(core.strong(), {'leak': 'strict', 'protect': 'strict', 'starting': False, 'why': '',
-                                                 'recovery': {'state': 'off', 'value': '没有开启', 'note': ''}})
+                                                 'recovery': {'state': 'off', 'value': '没有开启', 'note': '', 'mode': 'off'}})
             for state, cause, expected in (('ok', None, ('ok', '正常', '')), ('paused', 'two', ('warn', '暂停判断', '有两条隧道')),
                                            ('settings', None, ('warn', '需要留意', '设置读不出来，请重新选')),
                                            ('new', 'new', ('unknown', '待核实', '没能确认是什么原因'))):
                 with patch.dict(sys.modules, {'network_recovery': answer(leak='off', protect='off', hold=None, state=state, cause=cause)}):
-                    self.assertEqual(tuple(core.strong()['recovery'].values()), expected)
+                    self.assertEqual(tuple(core.strong()['recovery'].values()), (*expected, 'off'))
             with patch.dict(sys.modules, {'network_recovery': answer(leak='off', protect='strict', hold='cage')}):
                 self.assertEqual(core.strong()['why'], 'Cage 正在运行')
             with patch.dict(sys.modules, {'network_recovery': answer(leak='off', protect='strict', hold='new')}):
@@ -513,6 +514,65 @@ class BothProtectionsTests(unittest.TestCase):
                 newer = core.strong()
                 self.assertEqual((newer['protect'], core.protection('absent', newer)), (protect, guard))
                 self.assertEqual('设置文件读不出来' in newer['why'] and '设置文件读不出来' in newer['recovery']['note'], protect is None)
+
+
+class RecoverySwitchTests(unittest.TestCase):
+    """Automatic recovery: on after one yes, never beside Cage, and only called on when Windows shows it."""
+    def press(self, on, modes, *, cage=False, code=0):
+        states = iter([{'recovery': {'mode': m, 'value': '没有开启'}} for m in modes])
+        with patch.object(core, 'strong', side_effect=lambda: next(states)), patch.object(core, '_cage', return_value=cage), \
+                patch.object(core, '_background', return_value=code) as command:
+            return core.set_recovery(on), [c.args[0] for c in command.call_args_list]
+
+    def test_only_what_was_read_back_counts(self):
+        self.assertEqual([self.press(True, ['off', 'recover'])[0]['done'], self.press(False, ['recover', 'off'])[0]['done']], [True, True])
+        self.assertEqual(self.press(True, ['off', 'recover'])[1] + self.press(False, ['recover', 'off'])[1], ['--recovery-on', '--recovery-off'])
+        for code, words in ((None, '没有得到许可'), (2, '没有得到许可'), (1, '没有打开成功'), (0, '没有打开成功')):
+            answer = self.press(True, ['off', 'off'], code=code)[0]
+            self.assertFalse(answer['done'])
+            self.assertIn(words, answer['text'])
+        self.assertFalse(self.press(False, ['recover', None], code=0)[0]['done'])  # Unread is not off.
+
+    def test_never_beside_cage_and_off_always_works(self):
+        for cage in (True, None):
+            answer, commands = self.press(True, ['off'], cage=cage)
+            self.assertEqual((answer['done'], commands), (False, []))
+            self.assertIn('Cage', answer['text'])
+            self.assertEqual(self.press(False, ['recover', 'off'], cage=cage)[1], ['--recovery-off'])
+
+    def test_the_first_run_offers_it_only_where_it_can_work(self):
+        def row(client, mode, cage=False):
+            with patch.object(core, 'WINDOWS', True), patch.object(core, 'system_name', return_value=('Windows 11', True)), \
+                    patch.object(core, 'running_client', return_value=client), patch.object(core, 'claude_program', return_value=Path('x')), \
+                    patch.object(core, 'client_settings', return_value=None), patch.object(core, '_proxy_programs', return_value=[]), \
+                    patch.object(core, 'strong', return_value={'recovery': {'mode': mode}}), patch.object(core, '_cage', return_value=cage):
+                answer = core.setup({})
+            return next((r['state'] for r in answer['rows'] if r['name'] == '掉线自动恢复'), None), 'recovery' in answer['install']
+        self.assertEqual(row('v2rayN', 'off'), ('add', True))
+        self.assertEqual(row(None, 'off'), ('add', True))  # v2rayN is installed in the same step.
+        self.assertEqual(row('v2rayN', 'recover'), ('ok', False))
+        self.assertEqual(row('Clash Verge', 'off'), (None, False))
+        for mode, cage in (('off', True), ('off', None), (None, False)):
+            self.assertEqual(row('v2rayN', mode, cage), ('warn', False))
+
+    def test_the_strong_protection_is_offered_once_and_only_when_it_can_work(self):
+        good = dict(newer={'leak': 'off', 'protect': 'off'}, rules='absent', client='v2rayN', cage=False, asked=False, windows=True)
+
+        def offer(**change):
+            now = {**good, **change}
+            with patch.object(core, 'WINDOWS', now['windows']), patch.object(core, 'strong', return_value=now['newer']), \
+                    patch.object(core, 'guard_state', return_value=now['rules']), patch.object(core, 'running_client', return_value=now['client']), \
+                    patch.object(core, '_cage', return_value=now['cage']):
+                return core.guard_offer({'asked': now['asked']})
+        self.assertTrue(offer())
+        for change in (dict(asked=True), dict(windows=False), dict(newer=None), dict(newer={'leak': None, 'protect': 'off'}),
+                       dict(newer={'leak': 'normal', 'protect': 'normal'}), dict(rules='on'), dict(rules=None), dict(client='Clash Verge'),
+                       dict(client=None), dict(cage=True), dict(cage=None)):
+            self.assertFalse(offer(**change), change)
+        with TemporaryDirectory() as folder:
+            api = haven_window.Api(core.State(Path(folder) / 'state.json'))
+            api.guard_asked()
+            self.assertTrue(core.State(Path(folder) / 'state.json')['asked'])
 
 
 class OfflineCheckTests(unittest.TestCase):
@@ -704,8 +764,8 @@ class MovedToolsTests(unittest.TestCase):
 
     def test_first_run_names_an_older_edition_that_is_still_there(self):
         with TemporaryDirectory() as folder, patch.object(core, 'WINDOWS', True), patch.object(core, 'system_name', return_value=('Windows 11', True)), \
-                patch.object(core, 'running_client', return_value='v2rayN'), patch.object(core, 'claude_program', return_value=Path('x')), \
-                patch.object(core, 'client_settings', return_value=None), patch.dict(os.environ, ProgramFiles=folder):
+                patch.object(core, 'running_client', return_value='Clash'), patch.object(core, 'claude_program', return_value=Path('x')), \
+                patch.object(core, 'client_settings', return_value=None), patch.object(core, '_proxy_programs', return_value=[]), patch.dict(os.environ, ProgramFiles=folder):
             self.assertEqual(core.setup({})['rows'][-1]['note'], '没有残留')
             (Path(folder) / 'Claude Haven Workbench').mkdir()
             self.assertEqual(core.setup({})['rows'][-1]['state'], 'warn')

@@ -74,7 +74,7 @@ def freeze(toolkit, work, mac):
                          "shadowrocket-local-proxy.conf") for x in ("--add-data", f"{toolkit / 'mobile' / name}:mobile")),
         "--add-data", f"{toolkit / 'LICENSE'}:.", "--add-data", f"{toolkit / 'THIRD-PARTY-NOTICES.md'}:.",
     ]
-    for name in ("pywebview", "bottle", "proxy_tools", "typing_extensions", "truststore",
+    for name in ("pywebview", "bottle", "proxy_tools", "typing_extensions", "truststore", "PyYAML",
                  *(("pyobjc-core",) if mac else ("pythonnet", "clr_loader", "cffi"))):
         command.extend(["--copy-metadata", name])  # Their licence texts travel with the application.
     if not mac:

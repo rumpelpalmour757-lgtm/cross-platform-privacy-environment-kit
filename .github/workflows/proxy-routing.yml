@@ -1,0 +1,31 @@
+name: 接上已有代理软件实跑
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths: [proxy_routing.py, v2rayn_setup.py, build_routing.py, haven_core.py, tools/ci/proxy_routing_live.py, .github/workflows/proxy-routing.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    # 别人的 fork 里不跑。
+    if: github.repository == 'rumpelpalmour757-lgtm/claude-haven'
+    name: v2rayN、Clash Verge、Clash Party
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: 安装用到的库
+        run: >-
+          python -I -B -m pip install --disable-pip-version-check --only-binary=:all: PyYAML==6.0.3 truststore==0.10.5 pillow==12.2.0
+      - name: 真的软件，假的线路
+        run: python -I -B -X utf8 tools/ci/proxy_routing_live.py

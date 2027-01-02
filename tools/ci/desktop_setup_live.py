@@ -314,21 +314,44 @@ def startup():
 
 
 def first_run():
-    """Claude Code from its official address: a failure leaves nothing, then a real installation."""
+    """A computer with nothing on it: v2rayN with the repository's routing, the automatic recovery, Claude Code.
+
+    Claude Code cannot be downloaded the first time. That leaves nothing of it, and keeps what did succeed."""
+    import network_recovery
+    import proxy_routing
+    v2rayn, said = LOCAL / 'Programs/v2rayN', []
+    assert not v2rayn.exists() and network_recovery.status()['mode'] == 'off'
     assert not CLAUDE.exists() and not (LOCAL / 'Claude Haven').exists()
     before = HOSTS.read_bytes()
     HOSTS.write_bytes(before + b'\r\n127.0.0.1 claude.ai\r\n')
     try:
-        text = tour('install')['toast']
+        threading.Thread(target=press, args=(6, 'recovery-question', said), daemon=True).start()
+        seen = tour('install')
     finally:
         HOSTS.write_bytes(before)
-    assert '没装上' in text and not CLAUDE.exists() and not (Path.home() / '.local/share/claude').exists(), text
+    text = seen['toast']
+    assert 'v2rayN 装好了' in text and '自动恢复已经打开' in text and len(said) == 1 and '不换节点' in said[0], (text, said)
+    assert dict(map(tuple, seen['rows'])) == {'系统': 'ok', '运行环境': 'ok', '代理软件': 'ok', '生态分流': 'ok', 'Claude Code': 'add',
+                                              '掉线自动恢复': 'ok', '旧版本': 'ok'}, seen
+    row = {'id': 'v2rayn', 'name': 'v2rayN', 'running': True, 'folder': v2rayn / 'guiConfigs', 'can': 'put'}
+    assert proxy_routing.state(row)['on'], proxy_routing.state(row)
+    assert network_recovery.status()['mode'] == 'recover'
+    print('PASS the first run installs v2rayN with the routing of this repository, and the automatic recovery', flush=True)
+    assert 'Claude Code 没装上' in text and not CLAUDE.exists() and not (Path.home() / '.local/share/claude').exists(), text
     print('PASS a failed Claude Code installation leaves nothing behind', flush=True)
     text = tour('install')['toast']
-    assert '装好了' in text, text
+    assert text.startswith('Claude Code 装好了'), text
     version = subprocess.run([CLAUDE, '--version'], capture_output=True, check=True, timeout=60).stdout.decode()
     assert str(CLAUDE.parent).casefold() in powershell("[Environment]::GetEnvironmentVariable('Path','User')").casefold()
     print('PASS Claude Code installed from the official source:', version.strip(), flush=True)
+    seen = tour('recovery')
+    assert seen['toast'] == '自动恢复已经关了。' and network_recovery.status()['mode'] == 'off', seen
+    print('PASS the switch turns the automatic recovery off again', flush=True)
+    subprocess.run(['taskkill', '/T', '/F', '/IM', 'v2rayN.exe'], check=True, capture_output=True)
+    time.sleep(2)
+    shutil.rmtree(v2rayn)
+    (Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs/v2rayN.lnk').unlink()
+    shutil.rmtree(network_recovery.home(), ignore_errors=True)  # Only there when it has seen a break meanwhile.
 
 
 def guards():
