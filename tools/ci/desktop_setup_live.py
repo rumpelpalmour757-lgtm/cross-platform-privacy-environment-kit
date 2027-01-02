@@ -390,7 +390,9 @@ def online():
 
 
 def press(button, name, seen):
-    """The person's own click in a box of the background protection, once its words could be read."""
+    """The person's own click in a box of the background protection, once its words could be read.
+
+    6 is Yes. A box that only informs is closed like with its OK: button None."""
     user = c.WinDLL('user32')
     user.FindWindowW.restype = user.GetDlgItem.restype = c.c_void_p
     for _ in range(360):
@@ -399,7 +401,9 @@ def press(button, name, seen):
             words = c.create_unicode_buffer(2000)
             user.GetWindowTextW(c.c_void_p(user.GetDlgItem(c.c_void_p(box), 0xFFFF)), words, len(words))
             seen.append(words.value)
-            user.PostMessageW(c.c_void_p(box), 0x111, button, 0)
+            user.PostMessageW(c.c_void_p(box), 0x111 if button else 0x10, button or 0, 0)
+            time.sleep(1)
+            assert not user.IsWindow(c.c_void_p(box)), ('The box is still open', words.value)
             return
         time.sleep(.25)
 
@@ -625,7 +629,7 @@ def recovery():
                 seen = tour('state')
                 assert seen['guard'] == '待核实' and seen['shown'].count('设置文件读不出来') == 2, seen
                 # It also says in a box that the other choices are lost. The window waits for the OK.
-                threading.Thread(target=press, args=(1, 'background-lost', said := []), daemon=True).start()
+                threading.Thread(target=press, args=(None, 'background-lost', said := []), daemon=True).start()
                 seen = tour('release')
                 assert '已经解除' in seen['toast'] and seen['guard'] == ['待核实', '没开'] and '设置文件' not in seen['shown'], seen
                 assert len(said) == 1 and '原来的设置文件读不出来' in said[0] and '实际状态：没有开启' in said[0], said
