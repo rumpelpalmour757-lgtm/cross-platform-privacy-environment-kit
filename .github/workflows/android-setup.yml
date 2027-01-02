@@ -1,0 +1,46 @@
+name: 安卓手机部署实跑
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mobile/android_setup.py'
+      - 'tools/ci/android_live.py'
+      - '.github/workflows/android-setup.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    if: github.repository == 'rumpelpalmour757-lgtm/claude-haven'
+    name: 安卓模拟器，安装、导入规则、换网与重启
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 列出官方发布页的文件和摘要
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/2dust/v2rayNG/releases/latest --jq '.tag_name, .published_at, (.assets[] | [.name, .size, .digest] | @tsv)'
+      - name: 启动安卓模拟器
+        run: |
+          set -euo pipefail
+          trap 'tail -40 "$RUNNER_TEMP/emulator.log"' ERR
+          # avdmanager and the emulator do not agree on a default folder.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir "$ANDROID_AVD_HOME"
+          sudo chmod 666 /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --install "$image" emulator platform-tools >/dev/null || true
+          echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -cores 4 -memory 4096 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+      - name: 安装、扫码导入、断线恢复与回滚
+        run: python3 -B tools/ci/android_live.py
+      - name: 失败时看模拟器自己的记录
+        if: failure()
+        run: tail -60 "$RUNNER_TEMP/emulator.log"; "$ANDROID_HOME/platform-tools/adb" devices; pgrep -af qemu | cut -c1-200 || true
